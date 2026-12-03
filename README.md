@@ -1,7 +1,10 @@
 # dashsmith
 
-Dashboards as code. Each dashboard is a folder: SQL queries and one HTML page. dashsmith runs the queries on
-your warehouse on a schedule, as a service account, stores the results and serves the pages behind your login.
+A safe, company-wide home for the dashboards you build with AI.
+
+Built a dashboard as a claude.ai artifact? Move it here: the same page, refreshed every day by a service
+account, behind your company login, versioned in git. Or write your own from scratch: SQL, an HTML page, Python
+when you need it.
 
 ```
 dashboards/
@@ -12,11 +15,10 @@ dashboards/
     index.html           # the page: your markup, d3 and the `dash` runtime
 ```
 
-- **Anyone can open it, whenever.** Queries run on the schedule, not when someone opens the page, so pages load
-  instantly and nobody needs warehouse access or a personal token.
+- **Anyone in the company can open it.** Queries run on the schedule, not when someone opens the page, so
+  pages load instantly and nobody needs warehouse access or a personal token.
 - **Plain files in git.** Review a dashboard like code; an AI assistant writes one as easily as you do.
-- **Any page you want.** No widget grid: the page is HTML with d3. The `dash` runtime matches the claude.ai
-  Dashboard artifact, so a page built there moves over almost unchanged.
+- **Any page you want.** No widget grid: the page is HTML with d3 and the `dash` runtime.
 - **Python when SQL is not enough.** A transform reads other datasets and returns rows: a forecast, a model,
   rules over several result sets.
 - **Your warehouse.** ClickHouse and BigQuery built in; other sources are plugins (see
@@ -36,6 +38,20 @@ dashsmith serve          # http://127.0.0.1:8000
 `init` creates a project that reads ClickHouse's public playground, so it works without credentials: a
 `dashsmith.yml`, a first dashboard, a `Dockerfile` and a `CLAUDE.md` that teaches an AI assistant how to write
 dashboards here.
+
+## From a claude.ai artifact
+
+An artifact queries the warehouse with its author's connection every time it opens, so it stops when their
+access does and colleagues without warehouse access see nothing. On dashsmith the same page reads results a
+service account computed on a schedule.
+
+1. Each query the artifact runs becomes `queries/<dataset>.sql`; scripts that post-process results become
+   `transforms/<name>.py`.
+2. The artifact's page becomes `index.html`. `dash.data`, `dash.draw`, `dash.calc`, `dash.params`,
+   `dash.setParams` and `dash.setLink` work as in the artifact.
+3. `dashsmith validate --run <folder>` runs everything; compare the numbers, then open the page.
+
+Step by step: [docs/porting-artifacts.md](docs/porting-artifacts.md).
 
 ## Configuration
 
