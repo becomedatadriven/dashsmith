@@ -1,0 +1,52 @@
+<style>
+.gs h1{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);margin:0 0 4px}
+.gs .lede{color:var(--color-fg-muted);margin:0 0 var(--cds-gap-lg)}
+.gs .legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin:0 0 8px}
+.gs .legend i{display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.gs .chart{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:12px;min-height:320px}
+.gs .chart svg{display:block}
+.gs .axis text{fill:var(--cds-text-secondary);font-size:var(--cds-font-size-caption)}
+.gs .axis line,.gs .axis path{stroke:var(--cds-chart-axis)}
+.gs .grid line{stroke:var(--cds-chart-grid)}
+.gs .note{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+</style>
+
+<div class="gs">
+  <h1>GitHub stars</h1>
+  <p class="lede">New stars per year over the last ten complete years, from the public GitHub events dataset on play.clickhouse.com. Years in UTC; the year in progress is left out.</p>
+  <div class="legend" data-draw="legend"></div>
+  <div class="chart" data-draw="chart">Loading…</div>
+  <p class="note">Edit <code>queries/stars_yearly.sql</code> to follow other repositories.</p>
+</div>
+
+<script>
+const repos = (rows) => Array.from(new Set(rows.map((r) => r.repo))).sort();
+
+dash.draw('legend', (el) => {
+  const q = dash.data('stars_yearly'); if (q.status !== 'ok') { el.replaceChildren(); return; }
+  el.replaceChildren(...repos(q.data).map((r, i) => {
+    const s = document.createElement('span'); const k = document.createElement('i');
+    k.style.background = dash.colors[i % dash.colors.length]; s.append(k, r); return s;
+  }));
+});
+
+dash.draw('chart', (el) => {
+  const q = dash.data('stars_yearly');
+  if (q.status === 'loading') { el.textContent = 'Loading…'; return; }
+  if (q.status === 'error') { el.textContent = 'Failed to load: ' + q.error; return; }
+  el.replaceChildren();
+  const w = Math.max(240, el.clientWidth - 24), h = 300, m = {t: 10, r: 24, b: 28, l: 52};
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h);
+  const x = d3.scaleLinear().domain(d3.extent(q.data, (r) => r.year)).range([m.l, w - m.r]);
+  const y = d3.scaleLinear().domain([0, d3.max(q.data, (r) => r.stars) || 1]).nice().range([h - m.b, m.t]);
+  svg.append('g').attr('class', 'grid').selectAll('line').data(y.ticks(5)).join('line')
+    .attr('x1', m.l).attr('x2', w - m.r).attr('y1', y).attr('y2', y);
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${h - m.b})`).call(d3.axisBottom(x).ticks(Math.min(10, Math.floor(w / 60))).tickFormat(d3.format('d')).tickSizeOuter(0));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(5).tickSizeOuter(0));
+  const line = d3.line().x((r) => x(r.year)).y((r) => y(r.stars));
+  repos(q.data).forEach((repo, i) => {
+    svg.append('path').datum(q.data.filter((r) => r.repo === repo)).attr('fill', 'none')
+      .attr('stroke', dash.colors[i % dash.colors.length]).attr('stroke-width', 2).attr('d', line);
+  });
+});
+</script>

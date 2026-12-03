@@ -1,0 +1,5 @@
+FROM ghcr.io/becomedatadriven/dashsmith:{{version}}
+# Python packages your transforms import, if any:
+# RUN pip install --no-cache-dir numpy
+COPY dashsmith.yml /srv/project/
+COPY dashboards /srv/project/dashboards

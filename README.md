@@ -1,0 +1,98 @@
+# dashsmith
+
+Dashboards as code. Each dashboard is a folder: SQL queries and one HTML page. dashsmith runs the queries on
+your warehouse on a schedule, as a service account, stores the results and serves the pages behind your login.
+
+```
+dashboards/
+  revenue/
+    dashboard.yml        # title, owner, refresh cron
+    queries/daily.sql    # one dataset per query
+    transforms/model.py  # optional: Python on top of the query results
+    index.html           # the page: your markup, d3 and the `dash` runtime
+```
+
+- **Anyone can open it, whenever.** Queries run on the schedule, not when someone opens the page, so pages load
+  instantly and nobody needs warehouse access or a personal token.
+- **Plain files in git.** Review a dashboard like code; an AI assistant writes one as easily as you do.
+- **Any page you want.** No widget grid: the page is HTML with d3. The `dash` runtime matches the claude.ai
+  Dashboard artifact, so a page built there moves over almost unchanged.
+- **Python when SQL is not enough.** A transform reads other datasets and returns rows: a forecast, a model,
+  rules over several result sets.
+- **Your warehouse.** ClickHouse and BigQuery built in; other sources are plugins (see
+  [docs/sources.md](docs/sources.md)).
+- **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
+  (Google, Okta, Entra…) built in.
+
+## Quick start
+
+```bash
+pip install dashsmith
+dashsmith init my-dashboards
+cd my-dashboards
+dashsmith serve          # http://127.0.0.1:8000
+```
+
+`init` creates a project that reads ClickHouse's public playground, so it works without credentials: a
+`dashsmith.yml`, a first dashboard, a `Dockerfile` and a `CLAUDE.md` that teaches an AI assistant how to write
+dashboards here.
+
+## Configuration
+
+`dashsmith.yml` at the project root; `${VAR}` and `${VAR:-default}` read the environment, so secrets stay out of
+the file.
+
+```yaml
+title: Data dashboards
+repo_url: https://github.com/acme/dashboards   # optional: a link in the top bar
+
+default_source: warehouse
+sources:
+  warehouse:
+    type: clickhouse
+    host: ${CLICKHOUSE_HOST}
+    user: ${CLICKHOUSE_USER}
+    password: ${CLICKHOUSE_PASSWORD}
+    secure: true
+  bq:
+    type: bigquery                 # pip install "dashsmith[bigquery]"
+    credentials_json: ${BIGQUERY_CREDENTIALS_JSON}
+    project: acme-analytics
+
+auth:
+  mode: proxy                      # none | proxy | oidc
+  allowed_domains: [acme.com]
+```
+
+`queries/<name>.sql` runs on the default source; `queries/<name>.bq.sql` on the source named `bq`.
+
+Full reference: [docs/configuration.md](docs/configuration.md). Authentication:
+[docs/auth.md](docs/auth.md). The page runtime: [docs/runtime.md](docs/runtime.md). Moving a claude.ai
+artifact over: [docs/porting-artifacts.md](docs/porting-artifacts.md).
+
+## Deploy
+
+Build your project's image on the published one:
+
+```dockerfile
+FROM ghcr.io/becomedatadriven/dashsmith:0.1.0
+COPY dashsmith.yml /srv/project/
+COPY dashboards /srv/project/dashboards
+```
+
+The container listens on port 8000 and keeps results in `/data` (mount a volume so a restart serves the last
+results at once). Put it behind your proxy or set `auth.mode: oidc`.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `dashsmith serve [--only a,b] [--no-scheduler]` | the web app and the refresh scheduler |
+| `dashsmith validate [--run] [folders…]` | checks every dashboard loads; `--run` also runs its queries and transforms |
+| `dashsmith init [dir]` | a new project |
+| `dashsmith sources` | the installed source types, plugins included |
+
+## License
+
+Apache-2.0. Built by the data team at [Sweatcoin](https://sweatco.in), part of
+[becomedatadriven](https://github.com/becomedatadriven).

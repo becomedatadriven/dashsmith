@@ -1,0 +1,113 @@
+# Dashboards
+
+Each dashboard is a folder of queries and one HTML page. [dashsmith](https://github.com/becomedatadriven/dashsmith)
+runs the queries on the project's data sources on each dashboard's schedule, as the service account in
+`dashsmith.yml`, stores the results, and serves the pages. Nobody's personal login is involved, so a dashboard
+keeps updating whoever opens it and whenever they do.
+
+## Add a dashboard
+
+```
+dashboards/
+  my-dashboard/              # the URL is /d/my-dashboard/
+    dashboard.yml
+    index.html
+    queries/
+      daily_users.sql        # dataset "daily_users", on the default source
+      gcp_billing.bq.sql     # dataset "gcp_billing", on the source named "bq" in dashsmith.yml
+    transforms/              # optional
+      forecast.py            # dataset "forecast", computed in Python from other datasets
+      _helpers.py            # a module the transforms import; not a dataset
+```
+
+Every dashboard stands on its own: its own SQL, its own page, its own look. No dashboard is a template for
+another, and nothing is shared between them except dashsmith and its `dash` runtime.
+
+1. `dashboard.yml`:
+
+   ```yaml
+   title: My dashboard
+   description: One line shown on the home page.
+   owner: you@example.com
+   refresh: "30 7 * * *"        # cron, UTC: when the queries run
+   datasets:                    # optional, per dataset
+     daily_users:
+       description: What one row is.
+       stale_after_hours: 30    # the page flags data older than this (default 30)
+     monthly_revenue:
+       refresh: "0 9 2 * *"     # this dataset's own cron, instead of the dashboard's
+   ```
+
+   Pick the cron from how often the data changes: after the pipelines that load it. Between runs the page
+   serves the stored result; "Refresh now" on the page re-runs every dataset of the dashboard.
+
+2. One query file per dataset: a single `SELECT` in the source's dialect, without `FORMAT`. Queries run
+   read-only, one at a time; each carries the dashboard and dataset (`dashsmith:<folder>/<dataset>`) so it can
+   be found in the database's query log. Filter on partition columns so a query reads days, not whole tables.
+
+3. Optional `transforms/<name>.py`, for what SQL cannot do well (a model, a projection, rules that need
+   several result sets together). The page reads a transform like any other dataset.
+
+   ```python
+   INPUTS = ["daily_users", "revenue"]  # datasets it reads: queries or other transforms
+
+
+   def build(daily_users, revenue):  # each argument is that dataset's rows (list of dicts)
+       return [{"day": r["day"], "arpu": ...} for r in revenue]
+   ```
+
+   - A transform runs after its inputs, on their stored rows; whenever an input is refreshed, every transform
+     that reads it runs again.
+   - `from ._helpers import x` imports another file of the same `transforms/` folder.
+   - A transform that raises keeps serving its last rows and shows the error, like a failed query.
+   - Packages a transform imports go in the project's image (see `Dockerfile`).
+
+4. `index.html` is a fragment (no `<html>`/`<head>`): your markup, `<style>` and `<script>`. It gets the whole
+   width below the top bar. [d3 v7](https://d3js.org) and the `dash` runtime are already loaded:
+
+   | Call | Does |
+   |---|---|
+   | `dash.data('daily_users')` | `{status: 'loading' \| 'ok' \| 'error', data: [rows…], error}` |
+   | `dash.draw('name', el => …)` | runs for every `data-draw="name"` element whenever data, parameters or the element's width change |
+   | `dash.calc('name', {inputs: ['a', 'b'], fn: (a, b) => rows})` | a derived dataset, read with `dash.data('name')` |
+   | `dash.params()` / `dash.setParams({platform: 'IOS'})` | page parameters, kept in the URL so links share the view |
+   | `dash.setLink('tab')` | the `#fragment` of the page's URL, e.g. the open tab |
+   | `dash.colors` | the chart palette, light or dark |
+
+   The API matches the claude.ai Dashboard artifact, so an artifact's page moves over almost unchanged. Each
+   inline `<script>` runs in its own scope; what scripts share goes on `window`. dashsmith's stylesheet defines
+   colour, spacing and chart variables (`--color-fg`, `--color-panel`, `--cds-chart-1`…) with light and dark
+   values; use them or bring your own.
+
+## Page rules
+
+Whatever the design, every page:
+
+- **Keeps its CSS to itself.** The page shares the document with the top bar and the sidebar: put everything
+  under one root element (`<div class="my-dash">…`) and scope every selector to it. Never style `body`,
+  `html`, `header`, `nav` or bare tags such as `button`.
+- **Handles every state.** Each dataset is `loading`, `ok` or `error`; draw something for each, never a blank
+  area or an exception.
+- **Works in light and dark mode** and **at phone width** (no horizontal scroll; wide tables in an
+  `overflow-x: auto` container; charts sized from their element's width).
+- **Lets the database do the work.** Aggregate in SQL and send only the rows the page draws.
+- **Says what the numbers are.** Units, the time zone (UTC) and the day the data runs to.
+- **Loads nothing from outside.** d3 and `dash` are already on the page.
+
+## Run locally
+
+```bash
+pip install dashsmith             # "dashsmith[bigquery]" for BigQuery sources
+dashsmith validate                # what CI checks: every folder loads, every page reads known datasets
+dashsmith validate --run my-dash  # run its queries and transforms, print rows and timing
+dashsmith serve --only my-dash    # http://127.0.0.1:8000/d/my-dash/
+```
+
+The sources read their credentials from the environment (see `dashsmith.yml`). Results are cached in `.cache/`.
+
+## Rules when working in this repo
+
+- Prove a new or changed query on the database (`dashsmith validate --run <folder>`) and open the page
+  locally, with no errors in the browser console, before saying it works.
+- No hard-coded "last day" dates in SQL: derive them in the query, since it runs unattended every day.
+- Keep each query well under a minute.

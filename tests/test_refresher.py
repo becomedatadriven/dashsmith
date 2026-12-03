@@ -1,0 +1,95 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+from dashsmith.refresher import Refresher
+from dashsmith.sources import QueryError
+from dashsmith.store import Store
+from tests.conftest import FakeSource, load_root, write_dashboard
+
+
+def make(tmp_path, fake, **kw):
+    write_dashboard(tmp_path / "dashboards", queries={"a": "SELECT 1", "b": "SELECT 2"}, **kw)
+    dashboards = load_root(tmp_path / "dashboards")
+    return Refresher(dashboards, Store(tmp_path / "cache"), {"warehouse": fake}), dashboards["demo"]
+
+
+def test_run_stores_rows(tmp_path):
+    fake = FakeSource({"SELECT 1": [{"x": 1}, {"x": 2}]})
+    r, d = make(tmp_path, fake)
+    r.run_dataset(d, "a")
+    entry = r.store.read("demo", "a")
+    assert entry["rows"] == [{"x": 1}, {"x": 2}]
+    assert entry["error"] is None
+    assert entry["source_hash"] == d.datasets["a"].source_hash
+    assert fake.calls[0][1] == "demo/a"
+
+
+def test_failure_keeps_last_good_rows(tmp_path):
+    fake = FakeSource({"SELECT 1": [{"x": 1}]})
+    r, d = make(tmp_path, fake)
+    r.run_dataset(d, "a")
+    fake.results["SELECT 1"] = QueryError("Code: 241. MEMORY_LIMIT_EXCEEDED")
+    r.run_dataset(d, "a")
+    entry = r.store.read("demo", "a")
+    assert entry["rows"] == [{"x": 1}]
+    assert "MEMORY_LIMIT_EXCEEDED" in entry["error"]
+
+
+def test_outdated_after_sql_change_or_missed_schedule(tmp_path):
+    r, d = make(tmp_path, FakeSource())
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+    assert r.outdated(d, now) == ["a", "b"]
+    for name in ("a", "b"):
+        r.run_dataset(d, name)
+    assert r.outdated(d, datetime.now(UTC)) == []
+
+    entry = r.store.read("demo", "a")
+    r.store.write("demo", "a", {**entry, "source_hash": "other"})
+    assert r.outdated(d, datetime.now(UTC)) == ["a"]
+
+    # The 06:00 run of tomorrow has not happened for b.
+    assert "b" in r.outdated(d, datetime.now(UTC) + timedelta(days=2))
+
+
+def test_worker_runs_queue_and_dedupes(tmp_path):
+    fake = FakeSource()
+    r, _ = make(tmp_path, fake)
+
+    async def go():
+        worker = asyncio.create_task(r.worker())
+        assert r.enqueue("demo") is True
+        assert r.enqueue("demo") is False
+        await r._queue.join()
+        worker.cancel()
+
+    asyncio.run(go())
+    assert [c[1] for c in fake.calls] == ["demo/a", "demo/b"]
+    assert r.queued == set()
+
+
+def test_schedule_queues_only_due_datasets(tmp_path):
+    folder = tmp_path / "dashboards"
+    write_dashboard(folder, queries={"daily": "SELECT 1", "monthly": "SELECT 2"})
+    (folder / "demo" / "dashboard.yml").write_text(
+        "title: x\nowner: y\nrefresh: '15 8 * * *'\ndatasets:\n  monthly:\n    refresh: '0 9 2 * *'\n"
+    )
+    r = Refresher(load_root(folder), Store(tmp_path / "cache"), {"warehouse": FakeSource()})
+    r.schedule(datetime(2026, 12, 3, 7, 0, tzinfo=UTC))
+    assert r.queued == set()
+    r.schedule(datetime(2026, 12, 3, 8, 16, tzinfo=UTC))
+    assert r._pending == {"demo": {"daily"}}
+    assert r.next_run("demo", "monthly") == datetime(2027, 1, 2, 9, 0, tzinfo=UTC)
+    assert r.next_run("demo") == datetime(2026, 12, 4, 8, 15, tzinfo=UTC)
+
+
+def test_enqueue_merges_into_pending_run(tmp_path):
+    r, _ = make(tmp_path, FakeSource())
+
+    async def go():
+        assert r.enqueue("demo", ["a"]) is True
+        assert r.enqueue("demo", ["a"]) is False
+        assert r.enqueue("demo", ["b"]) is True
+        assert r._queue.qsize() == 1
+
+    asyncio.run(go())
+    assert r._pending == {"demo": {"a", "b"}}

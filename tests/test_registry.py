@@ -1,0 +1,126 @@
+from pathlib import Path
+
+import pytest
+
+from dashsmith.config import Settings
+from dashsmith.registry import DashboardError
+from dashsmith.validate import validate
+from tests.conftest import load, load_root, write_dashboard
+
+SCAFFOLD = Path(__file__).resolve().parent.parent / "src" / "dashsmith" / "scaffold" / "dashboards"
+
+
+def check(root: Path) -> int:
+    settings = Settings(
+        root=root,
+        dashboards_dir=root,
+        default_source="warehouse",
+        sources={"warehouse": {"type": "fake"}, "bq": {"type": "fake"}},
+    )
+    return validate(settings, [])
+
+
+def test_loads_folder(tmp_path):
+    folder = write_dashboard(tmp_path, queries={"a": "SELECT 1;\n", "b": "SELECT 2"})
+    d = load(folder)
+    assert d.slug == "demo"
+    assert list(d.datasets) == ["a", "b"]
+    assert d.datasets["a"].sql == "SELECT 1"
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (lambda f: (f / "index.html").unlink(), "index.html is missing"),
+        (lambda f: (f / "queries" / "rows.sql").unlink(), "at least one .sql"),
+        (lambda f: (f / "queries" / "Bad-Name.sql").write_text("SELECT 1"), "snake_case"),
+        (lambda f: (f / "queries" / "rows.sql").write_text("SELECT 1 FORMAT CSV"), "must not set FORMAT"),
+        (lambda f: (f / "dashboard.yml").write_text("title: x\nowner: y\nrefresh: 'every day'\n"), "cron"),
+        (lambda f: (f / "dashboard.yml").write_text("title: x\nrefresh: '0 6 * * *'\n"), "'owner'"),
+        (
+            lambda f: (f / "dashboard.yml").write_text("title: x\nowner: y\nrefresh: '0 6 * * *'\ncolour: red\n"),
+            "unknown keys",
+        ),
+    ],
+)
+def test_rejects_broken_folder(tmp_path, change, message):
+    folder = write_dashboard(tmp_path)
+    change(folder)
+    with pytest.raises(DashboardError, match=message):
+        load(folder)
+
+
+def test_dataset_settings_must_match_a_query(tmp_path):
+    folder = write_dashboard(tmp_path)
+    (folder / "dashboard.yml").write_text(
+        "title: x\nowner: y\nrefresh: '0 6 * * *'\ndatasets:\n  ghost:\n    stale_after_hours: 3\n"
+    )
+    with pytest.raises(DashboardError, match="no query or transform"):
+        load(folder)
+
+
+def test_load_all_reports_every_broken_folder(tmp_path):
+    write_dashboard(tmp_path, "good")
+    (write_dashboard(tmp_path, "bad-one") / "index.html").unlink()
+    (write_dashboard(tmp_path, "bad-two") / "dashboard.yml").unlink()
+    with pytest.raises(DashboardError) as exc:
+        load_root(tmp_path)
+    assert "bad-one" in str(exc.value) and "bad-two" in str(exc.value)
+
+
+def test_validate_flags_unknown_dataset_reference(tmp_path, capsys):
+    folder = write_dashboard(tmp_path)
+    (folder / "index.html").write_text("<script>dash.data('nope')</script>")
+    assert check(tmp_path) == 1
+    assert "dash.data('nope')" in capsys.readouterr().err
+
+
+def test_validate_accepts_calc_reference(tmp_path):
+    folder = write_dashboard(tmp_path)
+    (folder / "index.html").write_text("<script>dash.calc('sum', {inputs: ['rows']}); dash.data('sum')</script>")
+    assert check(tmp_path) == 0
+
+
+def test_scaffold_dashboards_are_valid():
+    settings = Settings(
+        root=SCAFFOLD,
+        dashboards_dir=SCAFFOLD,
+        default_source="clickhouse",
+        sources={"clickhouse": {"type": "clickhouse"}},
+    )
+    assert validate(settings, []) == 0
+
+
+def test_query_on_another_source(tmp_path):
+    folder = write_dashboard(tmp_path)
+    (folder / "queries" / "billing.bq.sql").write_text("SELECT 2")
+    d = load(folder)
+    assert d.datasets["rows"].source_name == "warehouse"
+    assert d.datasets["billing"].source_name == "bq"
+    assert d.datasets["billing"].sql == "SELECT 2"
+
+
+def test_query_on_an_undefined_source(tmp_path):
+    folder = write_dashboard(tmp_path)
+    (folder / "queries" / "x.snow.sql").write_text("SELECT 2")
+    with pytest.raises(DashboardError, match="source 'snow'"):
+        load(folder)
+
+
+def test_dataset_refresh_overrides_dashboard_cron(tmp_path):
+    folder = write_dashboard(tmp_path, queries={"daily": "SELECT 1", "monthly": "SELECT 2"})
+    (folder / "dashboard.yml").write_text(
+        "title: x\nowner: y\nrefresh: '15 8 * * *'\ndatasets:\n  monthly:\n    refresh: '0 9 2 * *'\n"
+    )
+    d = load(folder)
+    assert d.datasets["daily"].refresh == "15 8 * * *"
+    assert d.datasets["monthly"].refresh == "0 9 2 * *"
+
+
+def test_dataset_refresh_must_be_cron(tmp_path):
+    folder = write_dashboard(tmp_path)
+    (folder / "dashboard.yml").write_text(
+        "title: x\nowner: y\nrefresh: '15 8 * * *'\ndatasets:\n  rows:\n    refresh: monthly\n"
+    )
+    with pytest.raises(DashboardError, match="dataset rows"):
+        load(folder)

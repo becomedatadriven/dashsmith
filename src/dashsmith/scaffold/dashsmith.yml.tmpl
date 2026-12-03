@@ -1,0 +1,44 @@
+# dashsmith project file. Values may read the environment: ${VAR} or ${VAR:-default}.
+title: Dashboards
+# Optional: a link to this project's repository in the top bar.
+repo_url: ""
+
+dashboards_dir: dashboards
+cache_dir: .cache
+
+# Where queries run. queries/<name>.sql runs on default_source; queries/<name>.<source>.sql on <source>.
+# `dashsmith sources` lists the installed types; plugins add more (Snowflake, Postgres, ...).
+default_source: clickhouse
+sources:
+  clickhouse:
+    type: clickhouse
+    # The public ClickHouse playground, so the example dashboard works out of the box.
+    # Point these at your warehouse, ideally a read-only service account:
+    host: ${CLICKHOUSE_HOST:-play.clickhouse.com}
+    port: ${CLICKHOUSE_PORT:-443}
+    secure: ${CLICKHOUSE_SECURE:-true}
+    user: ${CLICKHOUSE_USER:-explorer}
+    password: ${CLICKHOUSE_PASSWORD:-}
+    max_execution_time: 900
+#  bq:
+#    type: bigquery                      # pip install "dashsmith[bigquery]"
+#    credentials_json: ${GOOGLE_CREDENTIALS_JSON}
+#    max_bytes_billed: 50000000000       # a query over 50 GB fails instead of billing more
+
+# Who may see the dashboards: none | proxy | oidc.
+auth:
+  mode: none
+#  mode: proxy                           # a reverse proxy signs people in
+#  proxy:
+#    email_header: X-Forwarded-Email     # oauth2-proxy; Cloudflare Access: Cf-Access-Authenticated-User-Email
+#    cloudflare:                         # behind Cloudflare Access: verify its signed JWT too
+#      team_domain: yourteam.cloudflareaccess.com
+#      audience: ${CF_ACCESS_AUD}
+#  mode: oidc                            # pip install "dashsmith[oidc]"; the app signs people in itself
+#  oidc:
+#    issuer: https://accounts.google.com
+#    client_id: ${OIDC_CLIENT_ID}
+#    client_secret: ${OIDC_CLIENT_SECRET}
+#    session_secret: ${DASHSMITH_SESSION_SECRET}   # any long random string
+#  allowed_domains: [example.com]
+#  allowed_emails: []

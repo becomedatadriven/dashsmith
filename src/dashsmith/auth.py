@@ -1,0 +1,180 @@
+"""Who may see the dashboards.
+
+- none:  everyone (local development, or a network that is already private).
+- proxy: a reverse proxy signs people in and passes their email in a header. Behind Cloudflare Access the
+         signed JWT it adds is verified too, since a header alone can be forged by anyone who reaches the app
+         without going through the proxy.
+- oidc:  the app signs people in itself with any OpenID Connect provider (Google, Okta, Entra ID, ...); the
+         session is a signed cookie. Needs the `oidc` extra.
+
+In every mode but none, allowed_domains / allowed_emails (when set) decide who of the signed-in people gets in.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+from dataclasses import dataclass
+from urllib.parse import quote
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+
+from dashsmith.config import AuthConfig
+
+log = logging.getLogger("dashsmith.auth")
+
+# Paths anyone may reach: the load balancer's probe, the page assets, the sign-in flow itself.
+PUBLIC_PREFIXES = ("/health", "/static/", "/auth/")
+
+
+@dataclass(frozen=True)
+class User:
+    email: str
+
+
+class Unauthenticated(Exception):
+    pass
+
+
+class Forbidden(Exception):
+    pass
+
+
+def allowed(config: AuthConfig, email: str) -> bool:
+    if not config.allowed_domains and not config.allowed_emails:
+        return True
+    email = email.lower()
+    return email in config.allowed_emails or email.rsplit("@", 1)[-1] in config.allowed_domains
+
+
+class CloudflareVerifier:
+    """Checks the Cf-Access-Jwt-Assertion token against the team's signing keys and the application's audience."""
+
+    def __init__(self, team_domain: str, audience: str):
+        import jwt
+
+        self._jwt = jwt
+        team = team_domain.removeprefix("https://").rstrip("/")
+        self.issuer = f"https://{team}"
+        self.audience = audience
+        self._keys = jwt.PyJWKClient(f"{self.issuer}/cdn-cgi/access/certs", cache_keys=True)
+
+    def email(self, token: str) -> str:
+        try:
+            key = self._keys.get_signing_key_from_jwt(token)
+            claims = self._jwt.decode(token, key.key, algorithms=["RS256"], audience=self.audience, issuer=self.issuer)
+        except self._jwt.PyJWTError as exc:
+            raise Unauthenticated(f"Cloudflare Access token rejected: {exc}") from exc
+        email = claims.get("email")
+        if not email:
+            # A service token signs in with no email: it identifies itself by its common name.
+            email = claims.get("common_name") or ""
+        if not email:
+            raise Unauthenticated("Cloudflare Access token carries no email")
+        return email
+
+
+class Auth:
+    def __init__(self, config: AuthConfig):
+        self.config = config
+        self.cloudflare = (
+            CloudflareVerifier(config.cloudflare_team_domain, config.cloudflare_audience)
+            if config.mode == "proxy" and config.cloudflare_team_domain
+            else None
+        )
+        self.oauth = None
+        if config.mode == "oidc":
+            try:
+                from authlib.integrations.starlette_client import OAuth
+            except ImportError as exc:  # pragma: no cover - depends on the install
+                raise RuntimeError('auth.mode oidc needs the oidc extra: pip install "dashsmith[oidc]"') from exc
+            self.oauth = OAuth()
+            self.oauth.register(
+                "oidc",
+                server_metadata_url=config.issuer.rstrip("/") + "/.well-known/openid-configuration",
+                client_id=config.client_id,
+                client_secret=config.client_secret,
+                client_kwargs={"scope": config.scopes},
+            )
+
+    def user(self, request: Request) -> User | None:
+        """The signed-in user, None in mode none; raises Unauthenticated or Forbidden otherwise."""
+        mode = self.config.mode
+        if mode == "none":
+            return None
+        if mode == "proxy":
+            if self.cloudflare:
+                token = request.headers.get("cf-access-jwt-assertion") or request.cookies.get("CF_Authorization")
+                if not token:
+                    raise Unauthenticated("no Cloudflare Access token")
+                email = self.cloudflare.email(token)
+            else:
+                email = request.headers.get(self.config.email_header, "")
+                if not email:
+                    raise Unauthenticated(f"no {self.config.email_header} header from the proxy")
+        else:
+            email = (request.session.get("user") or {}).get("email", "")
+            if not email:
+                raise Unauthenticated("not signed in")
+        if not allowed(self.config, email):
+            raise Forbidden(email)
+        return User(email=email)
+
+    def install(self, app: FastAPI) -> None:
+        """The access check on every request, and for oidc the session and the /auth routes."""
+
+        @app.middleware("http")
+        async def require_user(request: Request, call_next) -> Response:
+            path = request.url.path
+            if path.startswith(PUBLIC_PREFIXES):
+                return await call_next(request)
+            try:
+                request.state.user = self.user(request)
+            except Unauthenticated as exc:
+                if self.config.mode == "oidc" and not path.startswith("/api/"):
+                    return RedirectResponse(f"/auth/login?next={quote(str(request.url.path))}", status_code=302)
+                log.info("refused %s: %s", path, exc)
+                return JSONResponse({"detail": "sign-in required"}, status_code=401)
+            except Forbidden as exc:
+                log.info("forbidden %s for %s", path, exc)
+                page = f"<p>{html.escape(str(exc))} has no access to these dashboards.</p>"
+                return HTMLResponse(page, status_code=403)
+            return await call_next(request)
+
+        if self.oauth is None:
+            return
+        from starlette.middleware.sessions import SessionMiddleware
+
+        # Added after require_user, so it runs first and the session is there when require_user reads it.
+        app.add_middleware(
+            SessionMiddleware,
+            secret_key=self.config.session_secret,
+            session_cookie="dashsmith_session",
+            same_site="lax",
+            https_only=True,
+            max_age=7 * 24 * 3600,
+        )
+        client = self.oauth.oidc
+
+        @app.get("/auth/login", include_in_schema=False)
+        async def login(request: Request, next: str = "/"):
+            request.session["next"] = next if next.startswith("/") and not next.startswith("//") else "/"
+            return await client.authorize_redirect(request, str(request.url_for("auth_callback")))
+
+        @app.get("/auth/callback", name="auth_callback", include_in_schema=False)
+        async def callback(request: Request):
+            token = await client.authorize_access_token(request)
+            info = token.get("userinfo") or await client.userinfo(token=token)
+            email = (info or {}).get("email", "")
+            if not email or info.get("email_verified") is False:
+                return HTMLResponse("<p>Your provider gave no verified email.</p>", status_code=403)
+            if not allowed(self.config, email):
+                return HTMLResponse(f"<p>{html.escape(email)} has no access to these dashboards.</p>", status_code=403)
+            request.session["user"] = {"email": email}
+            return RedirectResponse(request.session.pop("next", "/"), status_code=302)
+
+        @app.get("/auth/logout", include_in_schema=False)
+        async def logout(request: Request):
+            request.session.clear()
+            return RedirectResponse("/", status_code=302)

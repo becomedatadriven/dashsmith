@@ -1,0 +1,9 @@
+title: GitHub stars
+description: New stars per year for a few open-source data tools, from ClickHouse's public GitHub events.
+owner: you@example.com
+refresh: "0 6 * * *"
+
+datasets:
+  stars_yearly:
+    description: New stars (WatchEvent) per repository and calendar year, over the last ten complete years.
+    stale_after_hours: 48

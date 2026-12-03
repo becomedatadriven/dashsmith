@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ project.title }}</title>
+<link rel="icon" href="{{ static('favicon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ static('dash.css') }}">
+<script src="{{ static('d3.v7.min.js') }}"></script>
+<script id="dash-index" type="application/json">{{ index | safe }}</script>
+<script src="{{ static('nav.js') }}" defer></script>
+</head>
+<body>
+<header class="app-bar">
+  <div class="bar-left"><span class="crumb">{{ project.title }}</span></div>
+  {% include '_search_button.html' %}
+  <div class="bar-right">
+  {% include '_bar_right.html' %}
+  </div>
+</header>
+<main class="page">
+  <div class="home-list">
+  {% for d in dashboards %}
+    {% set times = d.datasets | map(attribute='refreshed_at') | select | sort | list %}
+    {% set failed = d.datasets | selectattr('error') | list %}
+    <a class="home-card" href="/d/{{ d.slug }}/">
+      <h2>{{ d.title }}</h2>
+      {% if d.description %}<p>{{ d.description }}</p>{% endif %}
+      <div class="meta">
+        {{ d.owner }} · refreshes <code>{{ d.refresh }}</code> UTC ·
+        {% if times %}data from {{ times[0][:16] | replace('T', ' ') }} UTC{% else %}not loaded yet{% endif %}
+        {% if failed %}<span class="err"> · {{ failed | length }} failed</span>{% endif %}
+      </div>
+    </a>
+  {% else %}
+    <p>No dashboards yet.</p>
+  {% endfor %}
+  </div>
+</main>
+{% include '_palette.html' %}
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ dashboard.title }} · {{ project.title }}</title>
+<link rel="icon" href="{{ static('favicon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ static('dash.css') }}">
+<script src="{{ static('d3.v7.min.js') }}"></script>
+<script id="dash-manifest" type="application/json">{{ manifest | safe }}</script>
+<script id="dash-index" type="application/json">{{ index | safe }}</script>
+<script src="{{ static('dash.js') }}"></script>
+<script src="{{ static('chrome.js') }}" defer></script>
+<script src="{{ static('nav.js') }}" defer></script>
+</head>
+<body>
+<nav id="nav" class="nav" aria-label="Dashboards">
+  <div class="nav-head"><a class="nav-home" href="/">{{ project.title }}</a></div>
+  <ul class="nav-list">
+  {% for d in nav %}
+    <li><a href="/d/{{ d.slug }}/" title="{{ d.description or d.title }}"{% if d.slug == dashboard.slug %} aria-current="page"{% endif %}>{{ d.title }}</a></li>
+  {% endfor %}
+  </ul>
+</nav>
+<div class="nav-backdrop" data-nav-toggle></div>
+<div class="shell">
+<header class="app-bar">
+  <div class="bar-left">
+    <button class="icon-btn nav-toggle" type="button" data-nav-toggle title="Dashboards" aria-label="Show or hide the dashboards list" aria-controls="nav" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><line x1="8" y1="4" x2="8" y2="16"/></svg>
+    </button>
+    <span class="crumb">{{ dashboard.title }}</span>
+  </div>
+  {% include '_search_button.html' %}
+  <div class="bar-right">
+    <span id="dash-status">Loading…</span>
+    <button id="dash-refresh" class="pill-btn" type="button" title="Run this dashboard's queries now">Refresh now</button>
+    {% include '_bar_right.html' %}
+  </div>
+</header>
+<main class="page">
+{{ page | safe }}
+</main>
+</div>
+{% include '_palette.html' %}
+</body>
+</html>

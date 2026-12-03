@@ -1,0 +1,10 @@
+# dashsmith 0.1.0
+
+First release.
+
+- Dashboards as folders: `dashboard.yml`, `queries/*.sql`, optional `transforms/*.py`, one `index.html`.
+- Refresh on a cron per dashboard or per dataset; results stored and served from disk; "Refresh now" per dashboard.
+- Sources: ClickHouse and BigQuery built in; more through the `dashsmith.sources` entry points.
+- Authentication: none, a reverse proxy (with Cloudflare Access JWT verification) or OIDC.
+- The `dash` page runtime, compatible with the claude.ai Dashboard artifact.
+- `dashsmith init | serve | validate [--run] | sources`.

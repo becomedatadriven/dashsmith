@@ -1,0 +1,78 @@
+# Configuration
+
+A project is a folder with a `dashsmith.yml` and a `dashboards/` folder. `dashsmith init` creates one.
+
+## dashsmith.yml
+
+Any value may read the environment: `${VAR}` fails when `VAR` is unset, `${VAR:-default}` falls back. Secrets
+belong in the environment, not in the file.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `title` | `Dashboards` | The home page title and the browser tab |
+| `repo_url` | none | A link in the top bar; a GitHub URL shows the GitHub mark |
+| `dashboards_dir` | `dashboards` | Relative to the file |
+| `cache_dir` | `.cache` | Where results are stored; `DASHSMITH_CACHE_DIR` overrides it |
+| `default_source` | the only source, if there is one | The source `queries/<name>.sql` runs on |
+| `sources` | none | Name → `{type, ...options}`; see [sources.md](sources.md) |
+| `auth` | `{mode: none}` | See [auth.md](auth.md) |
+| `scheduler` | `true` | `false` refreshes only at start-up and on "Refresh now" |
+
+## Environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DASHSMITH_CONFIG` | `./dashsmith.yml` | The project file |
+| `DASHSMITH_HOST` / `DASHSMITH_PORT` | `127.0.0.1` / `8000` | Where `dashsmith serve` listens (the image: `0.0.0.0`) |
+| `DASHSMITH_CACHE_DIR` | `cache_dir` | Where results are stored (the image: `/data`) |
+
+## A dashboard
+
+```
+dashboards/<folder>/          # the folder name is the URL: /d/<folder>/
+  dashboard.yml
+  index.html
+  queries/<name>.sql          # dataset <name> on default_source
+  queries/<name>.<source>.sql # dataset <name> on <source>
+  transforms/<name>.py        # dataset <name> computed in Python
+```
+
+`dashboard.yml`:
+
+```yaml
+title: Revenue
+description: One line on the home page.
+owner: ana@acme.com
+refresh: "30 7 * * *"          # cron in UTC for every dataset
+datasets:
+  daily:
+    description: One row per day and platform.
+    stale_after_hours: 30      # the page flags older data (default 30)
+  monthly:
+    refresh: "0 9 2 * *"       # this dataset's own cron
+```
+
+Folder names are lowercase letters, digits and `-`; dataset names are `snake_case`. A query is one statement
+without `FORMAT`.
+
+## When datasets run
+
+- On each dataset's cron.
+- At start-up, every dataset with no result, a changed query or transform, or a missed scheduled run.
+- On "Refresh now" (`POST /api/dashboards/<folder>/refresh`): every dataset of the dashboard.
+- A transform after its inputs, and again whenever one of them is refreshed.
+
+One dataset runs at a time. A failed run keeps serving the last good rows and shows the error.
+
+## Transforms
+
+```python
+INPUTS = ["daily", "targets"]  # datasets it reads
+
+
+def build(daily, targets):  # each is a list of dicts
+    return [...]  # a list of dicts
+```
+
+Files starting with `_` are helper modules (`from ._model import fit`), not datasets. Packages they import go in
+your image (`RUN pip install numpy`).

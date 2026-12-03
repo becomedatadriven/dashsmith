@@ -1,0 +1,147 @@
+"""The project file, dashsmith.yml: where the dashboards are, the data sources, authentication, the page chrome.
+
+Any string value may use ${VAR} or ${VAR:-default}; it is read from the environment when the file loads,
+so secrets stay out of the file.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+TOP_KEYS = {"title", "repo_url", "dashboards_dir", "cache_dir", "default_source", "sources", "auth", "scheduler"}
+AUTH_MODES = {"none", "proxy", "oidc"}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def expand(value: Any, where: str = "", strict: bool = True) -> Any:
+    """Replace ${VAR} and ${VAR:-default} in every string, recursively.
+
+    An unset VAR with no default is an error, or an empty string when strict is False (checks that need
+    the project's shape but none of its secrets, e.g. `dashsmith validate` in CI)."""
+    if isinstance(value, dict):
+        return {k: expand(v, f"{where}.{k}" if where else str(k), strict) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand(v, f"{where}[{i}]", strict) for i, v in enumerate(value)]
+    if not isinstance(value, str):
+        return value
+
+    def sub(m: re.Match) -> str:
+        name, default = m.group(1), m.group(2)
+        if name in os.environ:
+            return os.environ[name]
+        if default is not None:
+            return default
+        if not strict:
+            return ""
+        raise ConfigError(f"{where}: environment variable {name} is not set and has no default")
+
+    return ENV.sub(sub, value)
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    mode: str = "none"
+    allowed_domains: tuple[str, ...] = ()
+    allowed_emails: tuple[str, ...] = ()
+    # proxy: the header the reverse proxy sets to the signed-in user's email.
+    email_header: str = "X-Forwarded-Email"
+    # proxy behind Cloudflare Access: verify its signed JWT, not only the header.
+    cloudflare_team_domain: str = ""
+    cloudflare_audience: str = ""
+    # oidc
+    issuer: str = ""
+    client_id: str = ""
+    client_secret: str = ""
+    session_secret: str = ""
+    scopes: str = "openid email profile"
+
+
+@dataclass(frozen=True)
+class Settings:
+    root: Path
+    title: str = "Dashboards"
+    repo_url: str = ""
+    dashboards_dir: Path = Path("dashboards")
+    cache_dir: Path = Path(".cache")
+    default_source: str = ""
+    sources: dict[str, dict] = field(default_factory=dict)
+    auth: AuthConfig = field(default_factory=AuthConfig)
+    scheduler: bool = True
+    # Restricts the app to these dashboards (folder names); empty is all.
+    only: frozenset[str] = frozenset()
+
+
+def load_settings(
+    path: Path | None = None, *, only: set[str] | None = None, scheduler: bool | None = None, strict: bool = True
+) -> Settings:
+    """Read dashsmith.yml (DASHSMITH_CONFIG, or ./dashsmith.yml); paths in it are relative to its folder."""
+    path = Path(path or os.environ.get("DASHSMITH_CONFIG", "dashsmith.yml")).resolve()
+    if not path.is_file():
+        raise ConfigError(f"{path} not found: run `dashsmith init` to create one")
+    raw = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path} must be a mapping")
+    unknown = set(raw) - TOP_KEYS
+    if unknown:
+        raise ConfigError(f"{path}: unknown keys {sorted(unknown)}")
+    raw = expand(raw, strict=strict)
+    root = path.parent
+
+    sources = raw.get("sources") or {}
+    if not isinstance(sources, dict) or not all(isinstance(v, dict) and v.get("type") for v in sources.values()):
+        raise ConfigError(f"{path}: sources must map a name to a mapping with a 'type'")
+    default_source = str(raw.get("default_source") or (next(iter(sources)) if len(sources) == 1 else ""))
+    if default_source and default_source not in sources:
+        raise ConfigError(f"{path}: default_source '{default_source}' is not one of the sources {sorted(sources)}")
+
+    auth_raw = raw.get("auth") or {"mode": "none"}
+    mode = str(auth_raw.get("mode", "none"))
+    if mode not in AUTH_MODES:
+        raise ConfigError(f"{path}: auth.mode must be one of {sorted(AUTH_MODES)}")
+    proxy = auth_raw.get("proxy") or {}
+    cloudflare = proxy.get("cloudflare") or {}
+    oidc = auth_raw.get("oidc") or {}
+    auth = AuthConfig(
+        mode=mode,
+        allowed_domains=tuple(d.lower().lstrip("@") for d in auth_raw.get("allowed_domains") or ()),
+        allowed_emails=tuple(e.lower() for e in auth_raw.get("allowed_emails") or ()),
+        email_header=str(proxy.get("email_header", AuthConfig.email_header)),
+        cloudflare_team_domain=str(cloudflare.get("team_domain", "")),
+        cloudflare_audience=str(cloudflare.get("audience", "")),
+        issuer=str(oidc.get("issuer", "")),
+        client_id=str(oidc.get("client_id", "")),
+        client_secret=str(oidc.get("client_secret", "")),
+        session_secret=str(oidc.get("session_secret", "")),
+        scopes=str(oidc.get("scopes", AuthConfig.scopes)),
+    )
+    if strict and mode == "oidc" and not all([auth.issuer, auth.client_id, auth.client_secret, auth.session_secret]):
+        raise ConfigError(f"{path}: auth.oidc needs issuer, client_id, client_secret and session_secret")
+    if bool(auth.cloudflare_team_domain) != bool(auth.cloudflare_audience):
+        raise ConfigError(f"{path}: auth.proxy.cloudflare needs both team_domain and audience")
+
+    sched = raw.get("scheduler", True)
+    if scheduler is not None:
+        sched = scheduler
+    return Settings(
+        root=root,
+        title=str(raw.get("title") or Settings.title),
+        repo_url=str(raw.get("repo_url") or ""),
+        dashboards_dir=(root / str(raw.get("dashboards_dir", "dashboards"))).resolve(),
+        # DASHSMITH_CACHE_DIR wins over the file: the container image points it at its /data volume.
+        cache_dir=(root / (os.environ.get("DASHSMITH_CACHE_DIR") or str(raw.get("cache_dir", ".cache")))).resolve(),
+        default_source=default_source,
+        sources=sources,
+        auth=auth,
+        scheduler=bool(sched) if not isinstance(sched, str) else sched.lower() not in ("0", "false", "no"),
+        only=frozenset(only or ()),
+    )

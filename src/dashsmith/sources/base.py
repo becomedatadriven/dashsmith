@@ -1,0 +1,63 @@
+"""What a data source is: something that runs a query and returns rows as JSON objects."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any, ClassVar
+
+
+class QueryError(RuntimeError):
+    """A query that failed. The message is shown on the page, so it should say what the database said."""
+
+
+class SourceConfigError(ValueError):
+    """A source's options in dashsmith.yml are missing or wrong."""
+
+
+class Source(ABC):
+    """A data source a dashboard's query files run against.
+
+    A plugin subclasses this, sets `type`, and registers the class under the `dashsmith.sources`
+    entry-point group; a source in dashsmith.yml with that `type` is then built with from_config.
+    Queries run one at a time, in a worker thread, so a source may block and need not be thread-safe.
+    """
+
+    #: The value of `type:` in dashsmith.yml that selects this class.
+    type: ClassVar[str]
+
+    def __init__(self, name: str):
+        self.name = name
+
+    @classmethod
+    @abstractmethod
+    def from_config(cls, name: str, options: dict[str, Any]) -> Source:
+        """Build the source from its mapping in dashsmith.yml (environment variables already expanded).
+
+        Raise SourceConfigError for missing or invalid options.
+        """
+
+    @abstractmethod
+    def query(self, sql: str, label: str) -> list[dict[str, Any]]:
+        """Run one read-only query and return its rows, each a dict of JSON-serialisable values.
+
+        `label` names the dashboard and dataset ("<dashboard>/<dataset>"): attach it to the query where the
+        database keeps one (a comment, a query tag, a job label) so the query can be found in its logs.
+        Raise QueryError with the database's message on failure.
+        """
+
+    def close(self) -> None:  # noqa: B027 - optional hook
+        """Release connections; called once when the app stops."""
+
+
+def option(options: dict[str, Any], key: str, source: str, *, default: Any = ..., cast=str) -> Any:
+    """One option of a source, cast, with a SourceConfigError naming the source and key when it is missing."""
+    if key not in options or options[key] in (None, ""):
+        if default is ...:
+            raise SourceConfigError(f"source '{source}': option '{key}' is required")
+        return default
+    try:
+        if cast is bool and isinstance(options[key], str):
+            return options[key].strip().lower() in ("1", "true", "yes", "on")
+        return cast(options[key])
+    except (TypeError, ValueError) as exc:
+        raise SourceConfigError(f"source '{source}': option '{key}' is not a valid {cast.__name__}") from exc

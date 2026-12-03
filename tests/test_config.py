@@ -1,0 +1,59 @@
+import pytest
+
+from dashsmith.config import ConfigError, expand, load_settings
+
+
+def write(tmp_path, text):
+    path = tmp_path / "dashsmith.yml"
+    path.write_text(text)
+    return path
+
+
+def test_expand_reads_the_environment(monkeypatch):
+    monkeypatch.setenv("HOST", "ch.example.com")
+    monkeypatch.delenv("MISSING", raising=False)
+    assert expand({"h": "${HOST}", "p": "${PORT:-8443}"}) == {"h": "ch.example.com", "p": "8443"}
+    with pytest.raises(ConfigError, match="MISSING"):
+        expand("${MISSING}")
+    assert expand("${MISSING}", strict=False) == ""
+
+
+def test_settings_resolve_paths_and_single_source(tmp_path):
+    path = write(tmp_path, "title: Acme\nsources:\n  wh:\n    type: clickhouse\n    host: x\n")
+    s = load_settings(path)
+    assert s.title == "Acme"
+    assert s.default_source == "wh"
+    assert s.dashboards_dir == (tmp_path / "dashboards").resolve()
+    assert s.auth.mode == "none"
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("colour: red\n", "unknown keys"),
+        ("sources:\n  wh: {host: x}\n", "'type'"),
+        ("default_source: nope\nsources:\n  wh: {type: clickhouse}\n", "default_source 'nope'"),
+        ("auth:\n  mode: magic\n", "auth.mode"),
+        ("auth:\n  mode: oidc\n  oidc:\n    issuer: https://accounts.google.com\n", "auth.oidc needs"),
+        ("auth:\n  mode: proxy\n  proxy:\n    cloudflare:\n      team_domain: t.cloudflareaccess.com\n", "both"),
+    ],
+)
+def test_rejects_broken_settings(tmp_path, text, message):
+    with pytest.raises(ConfigError, match=message):
+        load_settings(write(tmp_path, text))
+
+
+def test_auth_settings(tmp_path):
+    s = load_settings(
+        write(
+            tmp_path,
+            "auth:\n  mode: proxy\n  allowed_domains: ['@Acme.com']\n  proxy:\n    email_header: X-Email\n",
+        )
+    )
+    assert s.auth.allowed_domains == ("acme.com",)
+    assert s.auth.email_header == "X-Email"
+
+
+def test_cache_dir_from_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("DASHSMITH_CACHE_DIR", "/data")
+    assert str(load_settings(write(tmp_path, "cache_dir: here\n")).cache_dir) == "/data"

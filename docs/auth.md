@@ -1,0 +1,63 @@
+# Authentication
+
+`auth.mode` decides who may open the dashboards. In `proxy` and `oidc` mode, `allowed_domains` and
+`allowed_emails` narrow it further; with neither set, everyone who signs in gets in.
+
+`/health` and `/static/` are always public.
+
+## none
+
+Everyone. For local work, or a network that is already private.
+
+## proxy
+
+A reverse proxy signs people in and passes their email in a header: oauth2-proxy, Pomerium, an ingress with
+external auth, Cloudflare Access.
+
+```yaml
+auth:
+  mode: proxy
+  allowed_domains: [acme.com]
+  proxy:
+    email_header: X-Forwarded-Email      # the default; oauth2-proxy sets it
+```
+
+The app trusts the header, so it must be reachable only through the proxy.
+
+### Behind Cloudflare Access
+
+Cloudflare signs a JWT for every request. With `cloudflare` set, dashsmith verifies that token against your
+team's keys and the application's audience tag, and reads the email from it; the header is not used.
+
+```yaml
+auth:
+  mode: proxy
+  proxy:
+    cloudflare:
+      team_domain: acme.cloudflareaccess.com
+      audience: ${CF_ACCESS_AUD}         # the Application Audience (AUD) tag
+```
+
+A service token signs in with no email; its common name stands in for one, so list it in `allowed_emails`.
+
+## oidc
+
+dashsmith signs people in itself with an OpenID Connect provider: Google, Okta, Microsoft Entra ID, Auth0,
+Keycloak. Needs `pip install "dashsmith[oidc]"` (the image has it).
+
+```yaml
+auth:
+  mode: oidc
+  allowed_domains: [acme.com]
+  oidc:
+    issuer: https://accounts.google.com
+    client_id: ${OIDC_CLIENT_ID}
+    client_secret: ${OIDC_CLIENT_SECRET}
+    session_secret: ${DASHSMITH_SESSION_SECRET}   # a long random string
+```
+
+Register `https://<your host>/auth/callback` as the redirect URI. Sessions last seven days in a signed,
+HTTPS-only cookie. Only a verified email gets in.
+
+Google: an OAuth client of type "Web application" in Google Cloud. For a Workspace domain, `allowed_domains`
+is what keeps other Google accounts out.
