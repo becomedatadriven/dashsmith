@@ -35,6 +35,17 @@ cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
 ```
 
+`all` installs every extra; pick only the ones you use instead, e.g. `dashsmith[postgres]` or
+`dashsmith[bigquery,postgres]`. ClickHouse needs none.
+
+| Extra | Installs | For |
+|---|---|---|
+| `postgres` | psycopg | `type: postgres` |
+| `bigquery` | google-auth | `type: bigquery` |
+| `oidc` | authlib | `auth.mode: oidc` |
+
+`dashsmith sources` lists every source type and names the extra a missing driver needs.
+
 `init` creates a project that reads ClickHouse's public playground, so it works without credentials: a
 `dashsmith.yml`, a first dashboard, a `Dockerfile` and a `CLAUDE.md` that teaches an AI assistant how to write
 dashboards here.

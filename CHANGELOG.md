@@ -2,6 +2,8 @@
 
 - A `postgres` source (the `postgres` extra; the image has it): each query in its own read-only transaction,
   labelled with `application_name`, under a `statement_timeout`. See [docs/sources.md](docs/sources.md).
+- `dashsmith sources` names the extra a source's missing driver needs; the README lists the extras, so an
+  install takes only the ones it uses (`dashsmith[postgres]`, `dashsmith[bigquery,postgres]`).
 
 # dashsmith 0.1.1
 

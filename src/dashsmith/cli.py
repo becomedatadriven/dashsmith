@@ -75,7 +75,11 @@ def cmd_sources(args) -> int:
     from dashsmith.sources import available
 
     for kind, cls in sorted(available().items()):
-        doc = (cls.__doc__ or "").strip().split("\n")[0]
+        missing = cls.missing_extra()
+        if missing:
+            doc = f'not installed: pip install "dashsmith[{missing}]"'
+        else:
+            doc = (cls.__doc__ or "").strip().split("\n")[0]
         print(f"{kind:12} {cls.__module__}.{cls.__name__}  {doc}")
     return 0
 

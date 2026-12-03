@@ -47,6 +47,7 @@ class Postgres(Source):
     open between queries and opened again once when the server has closed it."""
 
     type = "postgres"
+    requires = ("psycopg", "postgres")
 
     def __init__(self, name: str, conninfo: str, params: dict[str, Any], statement_timeout: int, search_path: str):
         super().__init__(name)
