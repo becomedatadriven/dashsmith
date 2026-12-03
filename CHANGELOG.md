@@ -1,4 +1,4 @@
-# Unreleased
+# dashsmith 0.2.0
 
 - A `postgres` source (the `postgres` extra; the image has it): each query in its own read-only transaction,
   labelled with `application_name`, under a `statement_timeout`. See [docs/sources.md](docs/sources.md).
