@@ -7,7 +7,7 @@ dashboards_dir: dashboards
 cache_dir: .cache
 
 # Where queries run. queries/<name>.sql runs on default_source; queries/<name>.<source>.sql on <source>.
-# `dashsmith sources` lists the installed types; plugins add more (Snowflake, Postgres, ...).
+# `dashsmith sources` lists the installed types; plugins add more (Snowflake, ...).
 default_source: clickhouse
 sources:
   clickhouse:
@@ -24,6 +24,10 @@ sources:
 #    type: bigquery                      # needs the bigquery extra
 #    credentials_json: ${GOOGLE_CREDENTIALS_JSON}
 #    max_bytes_billed: 50000000000       # a query over 50 GB fails instead of billing more
+#  pg:
+#    type: postgres                      # needs the postgres extra
+#    dsn: ${DATABASE_URL}                # or host, port, dbname, user, password
+#    sslmode: require
 
 # Who may see the dashboards: none | proxy | oidc.
 auth:

@@ -55,6 +55,7 @@ class BigQuery(Source):
     timeout (900 s). Jobs carry the labels app=dashsmith and dataset=<dashboard>_<dataset>."""
 
     type = "bigquery"
+    requires = ("google.oauth2", "bigquery")
 
     def __init__(self, name: str, credentials: dict, project: str, location: str, max_bytes_billed: int, timeout: int):
         super().__init__(name)

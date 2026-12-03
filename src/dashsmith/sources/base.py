@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from importlib.util import find_spec
 from typing import Any, ClassVar
 
 
@@ -24,6 +25,20 @@ class Source(ABC):
 
     #: The value of `type:` in dashsmith.yml that selects this class.
     type: ClassVar[str]
+    #: The driver module the source imports and the dashsmith extra that installs it, e.g. ("psycopg", "postgres").
+    requires: ClassVar[tuple[str, str] | None] = None
+
+    @classmethod
+    def missing_extra(cls) -> str | None:
+        """The extra to install when the source's driver is missing, else None."""
+        if cls.requires is None:
+            return None
+        module, extra = cls.requires
+        try:
+            found = find_spec(module) is not None
+        except ModuleNotFoundError:  # the parent package of a dotted module is missing
+            found = False
+        return None if found else extra
 
     def __init__(self, name: str):
         self.name = name

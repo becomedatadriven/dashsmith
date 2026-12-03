@@ -28,3 +28,23 @@ def test_sources_lists_builtins(capsys):
     assert main(["sources"]) == 0
     out = capsys.readouterr().out
     assert "clickhouse" in out and "bigquery" in out
+
+
+def test_sources_names_the_extra_a_missing_driver_needs(capsys, monkeypatch):
+    from dashsmith.sources.postgres import Postgres
+
+    monkeypatch.setattr(Postgres, "requires", ("dashsmith_no_such_driver", "postgres"))
+    assert main(["sources"]) == 0
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("postgres"))
+    assert 'not installed: pip install "dashsmith[postgres]"' in line
+
+
+def test_a_dotted_driver_whose_package_is_missing_is_missing():
+    from dashsmith.sources.bigquery import BigQuery
+
+    assert BigQuery.missing_extra() is None
+    BigQuery.requires = ("dashsmith_no_such_package.oauth2", "bigquery")
+    try:
+        assert BigQuery.missing_extra() == "bigquery"
+    finally:
+        BigQuery.requires = ("google.oauth2", "bigquery")

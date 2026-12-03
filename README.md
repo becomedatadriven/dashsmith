@@ -21,7 +21,7 @@ dashboards/
 - **Any page you want.** No widget grid: the page is HTML with d3 and the `dash` runtime.
 - **Python when SQL is not enough.** A transform reads other datasets and returns rows: a forecast, a model,
   rules over several result sets.
-- **Your warehouse.** ClickHouse and BigQuery built in; other sources are plugins (see
+- **Your warehouse.** ClickHouse, BigQuery and Postgres built in; other sources are plugins (see
   [docs/sources.md](docs/sources.md)).
 - **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
   (Google, Okta, Entra…) built in.
@@ -34,6 +34,17 @@ dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
 ```
+
+`all` installs every extra; pick only the ones you use instead, e.g. `dashsmith[postgres]` or
+`dashsmith[bigquery,postgres]`. ClickHouse needs none.
+
+| Extra | Installs | For |
+|---|---|---|
+| `postgres` | psycopg | `type: postgres` |
+| `bigquery` | google-auth | `type: bigquery` |
+| `oidc` | authlib | `auth.mode: oidc` |
+
+`dashsmith sources` lists every source type and names the extra a missing driver needs.
 
 `init` creates a project that reads ClickHouse's public playground, so it works without credentials: a
 `dashsmith.yml`, a first dashboard, a `Dockerfile` and a `CLAUDE.md` that teaches an AI assistant how to write
@@ -74,6 +85,10 @@ sources:
     type: bigquery                 # the bigquery extra
     credentials_json: ${BIGQUERY_CREDENTIALS_JSON}
     project: acme-analytics
+  app:
+    type: postgres                 # the postgres extra
+    dsn: ${APP_DATABASE_URL}
+    sslmode: require
 
 auth:
   mode: proxy                      # none | proxy | oidc
