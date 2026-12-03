@@ -62,7 +62,8 @@ PgBouncer in transaction mode too.
 | `statement_timeout` | 900 | seconds |
 | `search_path` | the role's | e.g. `reporting, public`, so queries name views without their schema |
 
-Each query runs in its own read-only transaction, so a write fails even for a role that may write. It sets
+A dataset is a single statement, and it runs in its own read-only transaction, so a write fails even for a role
+that may write. It sets
 `application_name` to `dashsmith:<folder>/<dataset>` and starts with the same comment, so `pg_stat_activity`
 and the server's log show which dashboard ran it:
 
@@ -80,7 +81,8 @@ GRANT SELECT ON ALL TABLES IN SCHEMA reporting TO dashsmith;
 ALTER DEFAULT PRIVILEGES IN SCHEMA reporting GRANT SELECT ON TABLES TO dashsmith;
 ```
 
-Numerics arrive in the page as numbers (`NaN` and infinities as `null`), dates and timestamps as ISO strings,
+Numerics arrive in the page as numbers, i.e. floats, so a value past 15 significant digits loses precision
+(`NaN` and infinities arrive as `null`), dates and timestamps as ISO strings,
 intervals as seconds, arrays and `json` as lists and objects.
 
 ## A source of your own

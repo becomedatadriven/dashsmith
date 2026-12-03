@@ -41,10 +41,10 @@ class Postgres(Source):
     """Options: dsn (a libpq connection string or postgresql:// URL), or host, port (5432), dbname, user,
     password, sslmode (prefer); statement_timeout (900 s), search_path.
 
-    Each query runs in its own read-only transaction with statement_timeout and application_name
-    dashsmith:<dashboard>/<dataset>, and starts with a /* dashsmith:<dashboard>/<dataset> */ comment, so it
-    can be found in pg_stat_activity and the server's log. The connection is opened at the first query, kept
-    open between queries and opened again once when the server has closed it."""
+    A dataset is one statement. Each query runs in its own read-only transaction with statement_timeout and
+    application_name dashsmith:<dashboard>/<dataset>, and starts with a /* dashsmith:<dashboard>/<dataset> */
+    comment, so it can be found in pg_stat_activity and the server's log. The connection is opened at the first
+    query, kept open between queries and opened again once when the server has closed it."""
 
     type = "postgres"
     requires = ("psycopg", "postgres")
@@ -124,8 +124,9 @@ class Postgres(Source):
                     settings["search_path"] = self.search_path
                 for key, value in settings.items():
                     cur.execute("SELECT set_config(%s, %s, true)", (key, value))
-                # Without parameters the text goes to the server as written: a % in it is a literal %.
-                cur.execute(f"/* dashsmith:{label} */\n{sql}")
+                # The extended protocol (binary=True) takes a single statement, so no COMMIT inside the text can
+                # end the read-only transaction. Without parameters a % in the text is a literal %.
+                cur.execute(f"/* dashsmith:{label} */\n{sql}", binary=True)
                 if cur.description is None:
                     raise QueryError("the query returned no rows: a dataset is one SELECT")
                 rows = cur.fetchall()

@@ -198,6 +198,15 @@ def test_postgres_labels_the_query_and_runs_read_only(postgres):
         postgres.query("CREATE TABLE dashsmith_must_not_exist (x int)", "demo/write")
 
 
+def test_postgres_takes_a_single_statement(postgres):
+    """A COMMIT inside the text would end the read-only transaction: only one statement is accepted."""
+    with pytest.raises(QueryError, match="multiple commands"):
+        postgres.query("SELECT 1 AS a; COMMIT; CREATE TABLE dashsmith_must_not_exist (x int); SELECT 2", "demo/many")
+    assert postgres.query("SELECT to_regclass('dashsmith_must_not_exist') IS NULL AS absent", "demo/check") == [
+        {"absent": True}
+    ]
+
+
 def test_postgres_error_keeps_the_connection_usable(postgres):
     with pytest.raises(QueryError, match="does not exist"):
         postgres.query("SELECT * FROM no_such_table", "demo/missing")
