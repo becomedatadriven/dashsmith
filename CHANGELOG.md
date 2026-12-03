@@ -1,3 +1,8 @@
+# dashsmith 0.1.1
+
+- A source that cannot be built (a missing credential, an unreadable key) no longer stops the app: the datasets
+  on it fail with the reason, every other dashboard runs. `dashsmith validate --run` reports it the same way.
+
 # dashsmith 0.1.0
 
 First release.

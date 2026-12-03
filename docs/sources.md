@@ -3,6 +3,10 @@
 Each entry under `sources` is a name and a `type`, plus that type's options. `dashsmith sources` lists the
 installed types.
 
+A source whose options fail (a missing key, unreadable credentials) does not stop the app: the datasets on it
+fail with the reason and every other dashboard runs. Write `${VAR:-}` for a credential that may be absent, e.g.
+on a laptop without the BigQuery key.
+
 ## clickhouse
 
 | Option | Default | |

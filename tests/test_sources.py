@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from dashsmith.sources import SourceConfigError, available, build_sources
+from dashsmith.sources import QueryError, SourceConfigError, Unavailable, available, build_sources
 from dashsmith.sources.bigquery import BigQuery, job_label, to_rows
 from dashsmith.sources.clickhouse import ClickHouse, error_text
 
@@ -103,3 +103,14 @@ def test_bigquery_rows_take_their_types_from_the_schema():
 def test_bigquery_job_label():
     assert job_label("dashsmith:Infra-Costs/gcp_monthly") == "dashsmith_infra-costs_gcp_monthly"
     assert len(job_label("x" * 100)) == 63
+
+
+def test_a_source_that_fails_to_build_is_unavailable_when_not_strict():
+    config = {"wh": {"type": "clickhouse", "host": "ch"}, "bq": {"type": "bigquery", "credentials_json": ""}}
+    with pytest.raises(SourceConfigError):
+        build_sources(config)
+    sources = build_sources(config, strict=False)
+    assert isinstance(sources["wh"], ClickHouse)
+    assert isinstance(sources["bq"], Unavailable)
+    with pytest.raises(QueryError, match="source 'bq' is not available: .*credentials_json"):
+        sources["bq"].query("SELECT 1", "demo/x")

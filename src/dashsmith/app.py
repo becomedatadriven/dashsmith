@@ -66,7 +66,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        sources = sources_factory() if sources_factory else build_sources(settings.sources)
+        sources = sources_factory() if sources_factory else build_sources(settings.sources, strict=False)
         dashboards = load_all(
             settings.dashboards_dir, set(settings.only) or None, set(sources), settings.default_source
         )
