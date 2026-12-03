@@ -21,7 +21,7 @@ sources:
     password: ${CLICKHOUSE_PASSWORD:-}
     max_execution_time: 900
 #  bq:
-#    type: bigquery                      # pip install "dashsmith[bigquery]"
+#    type: bigquery                      # needs the bigquery extra
 #    credentials_json: ${GOOGLE_CREDENTIALS_JSON}
 #    max_bytes_billed: 50000000000       # a query over 50 GB fails instead of billing more
 
@@ -34,7 +34,7 @@ auth:
 #    cloudflare:                         # behind Cloudflare Access: verify its signed JWT too
 #      team_domain: yourteam.cloudflareaccess.com
 #      audience: ${CF_ACCESS_AUD}
-#  mode: oidc                            # pip install "dashsmith[oidc]"; the app signs people in itself
+#  mode: oidc                            # needs the oidc extra; the app signs people in itself
 #  oidc:
 #    issuer: https://accounts.google.com
 #    client_id: ${OIDC_CLIENT_ID}

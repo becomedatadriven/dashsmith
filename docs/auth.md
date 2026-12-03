@@ -43,7 +43,7 @@ A service token signs in with no email; its common name stands in for one, so li
 ## oidc
 
 dashsmith signs people in itself with an OpenID Connect provider: Google, Okta, Microsoft Entra ID, Auth0,
-Keycloak. Needs `pip install "dashsmith[oidc]"` (the image has it).
+Keycloak. Needs the `oidc` extra (the image has it).
 
 ```yaml
 auth:

@@ -27,7 +27,7 @@ dashboards/
 ## Quick start
 
 ```bash
-pip install dashsmith
+pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.1.0"
 dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
@@ -55,7 +55,7 @@ sources:
     password: ${CLICKHOUSE_PASSWORD}
     secure: true
   bq:
-    type: bigquery                 # pip install "dashsmith[bigquery]"
+    type: bigquery                 # the bigquery extra
     credentials_json: ${BIGQUERY_CREDENTIALS_JSON}
     project: acme-analytics
 

@@ -29,7 +29,7 @@ query text stays. Put the limits in the user's profile instead.
 
 ## bigquery
 
-Needs `pip install "dashsmith[bigquery]"` (the image has it).
+Needs the `bigquery` extra (the image has it).
 
 | Option | Default | |
 |---|---|---|
