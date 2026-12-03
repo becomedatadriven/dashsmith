@@ -7,7 +7,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 authors = [{ name = "becomedatadriven" }]
-keywords = ["dashboards", "analytics", "clickhouse", "bigquery", "bi", "data"]
+keywords = ["dashboards", "analytics", "clickhouse", "bigquery", "postgres", "bi", "data"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Web Environment",
@@ -34,7 +34,8 @@ dependencies = [
 [project.optional-dependencies]
 bigquery = ["google-auth>=2.30", "requests>=2.32"]
 oidc = ["authlib>=1.3", "itsdangerous>=2.2"]
-all = ["dashsmith[bigquery,oidc]"]
+postgres = ["psycopg[binary]>=3.2"]
+all = ["dashsmith[bigquery,oidc,postgres]"]
 
 [project.scripts]
 dashsmith = "dashsmith.cli:main"

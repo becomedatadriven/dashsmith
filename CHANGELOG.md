@@ -1,3 +1,8 @@
+# Unreleased
+
+- A `postgres` source (the `postgres` extra; the image has it): each query in its own read-only transaction,
+  labelled with `application_name`, under a `statement_timeout`. See [docs/sources.md](docs/sources.md).
+
 # dashsmith 0.1.1
 
 - A source that cannot be built (a missing credential, an unreadable key) no longer stops the app: the datasets

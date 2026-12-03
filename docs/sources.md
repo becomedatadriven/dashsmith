@@ -46,6 +46,43 @@ Needs the `bigquery` extra (the image has it).
 The account needs `roles/bigquery.jobUser` on the project and `roles/bigquery.dataViewer` on the datasets. Jobs
 carry the labels `app=dashsmith` and `dataset=<folder>_<dataset>`.
 
+## postgres
+
+Needs the `postgres` extra (the image has it). It prepares no statements on the server, so it works through
+PgBouncer in transaction mode too.
+
+| Option | Default | |
+|---|---|---|
+| `dsn` | none | a libpq connection string or `postgresql://` URL; the options below override its keys |
+| `host` | required without `dsn` | |
+| `port` | 5432 | |
+| `dbname` | required without `dsn` | |
+| `user` / `password` | libpq's defaults | ideally a read-only role |
+| `sslmode` | `prefer` | `require` for a managed server (Azure, RDS, Cloud SQL) |
+| `statement_timeout` | 900 | seconds |
+| `search_path` | the role's | e.g. `reporting, public`, so queries name views without their schema |
+
+Each query runs in its own read-only transaction, so a write fails even for a role that may write. It sets
+`application_name` to `dashsmith:<folder>/<dataset>` and starts with the same comment, so `pg_stat_activity`
+and the server's log show which dashboard ran it:
+
+```sql
+SELECT application_name, state, now() - query_start AS running FROM pg_stat_activity
+WHERE application_name LIKE 'dashsmith:%'
+```
+
+A read-only role for dashsmith:
+
+```sql
+CREATE ROLE dashsmith LOGIN PASSWORD '...';
+GRANT USAGE ON SCHEMA reporting TO dashsmith;
+GRANT SELECT ON ALL TABLES IN SCHEMA reporting TO dashsmith;
+ALTER DEFAULT PRIVILEGES IN SCHEMA reporting GRANT SELECT ON TABLES TO dashsmith;
+```
+
+Numerics arrive in the page as numbers (`NaN` and infinities as `null`), dates and timestamps as ISO strings,
+intervals as seconds, arrays and `json` as lists and objects.
+
 ## A source of your own
 
 A source is a class with a `type`, a `from_config` and a `query` that returns rows as dicts. Publish it as a

@@ -1,4 +1,4 @@
-"""Data sources: the built-in ClickHouse and BigQuery, and any plugin under the `dashsmith.sources` entry points."""
+"""Data sources: the built-in ClickHouse, BigQuery and Postgres, and plugins under the `dashsmith.sources` group."""
 
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ def available() -> dict[str, type[Source]]:
     """Source classes by `type`: the built-ins, then plugins, which may replace a built-in of the same type."""
     from dashsmith.sources.bigquery import BigQuery
     from dashsmith.sources.clickhouse import ClickHouse
+    from dashsmith.sources.postgres import Postgres
 
-    types: dict[str, type[Source]] = {ClickHouse.type: ClickHouse, BigQuery.type: BigQuery}
+    types: dict[str, type[Source]] = {ClickHouse.type: ClickHouse, BigQuery.type: BigQuery, Postgres.type: Postgres}
     for ep in entry_points(group=ENTRY_POINT_GROUP):
         cls = ep.load()
         if not (isinstance(cls, type) and issubclass(cls, Source)):
