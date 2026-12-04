@@ -57,3 +57,17 @@ def test_auth_settings(tmp_path):
 def test_cache_dir_from_the_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHSMITH_CACHE_DIR", "/data")
     assert str(load_settings(write(tmp_path, "cache_dir: here\n")).cache_dir) == "/data"
+
+
+def test_theme_defaults_to_auto_and_is_checked(tmp_path):
+    from dashsmith.config import ConfigError, load_settings
+
+    (tmp_path / "dashboards").mkdir()
+    path = tmp_path / "dashsmith.yml"
+    path.write_text("title: x\n")
+    assert load_settings(path).theme == "auto"
+    path.write_text("theme: Light\n")
+    assert load_settings(path).theme == "light"
+    path.write_text("theme: sepia\n")
+    with pytest.raises(ConfigError, match="theme must be one of"):
+        load_settings(path)

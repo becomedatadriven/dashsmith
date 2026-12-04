@@ -1,3 +1,9 @@
+# Unreleased
+
+- A theme button in the top bar: auto (the system's), light or dark, kept in each person's browser. `theme` in
+  dashsmith.yml is the default until they pick one. The theme is on `<html data-theme>`; a page's own colours
+  for dark mode go under `:root[data-theme="dark"]`, not under `prefers-color-scheme` (docs/runtime.md).
+
 # dashsmith 0.3.0
 
 - `timezone` in dashboard.yml: its crons are wall-clock times in that IANA zone, daylight saving included.

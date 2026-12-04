@@ -1,6 +1,6 @@
 /* Design tokens every dashboard page can use. The names match the claude.ai Dashboard artifact. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --font-anthropic-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-anthropic-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -45,29 +45,28 @@
   --cds-chart-6: #c9a227;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #1c1b19;
-    --color-fg: #ecebe6;
-    --color-fg-muted: #a3a19a;
-    --color-panel: #262522;
-    --color-border-line: #3a3935;
-    --color-ok: #5cbf7d;
-    --color-warn: #e0a040;
-    --color-bad: #f06b62;
-    --color-accent: #8aa2ff;
-    --cds-shadow-popover: 0 6px 24px rgb(0 0 0 / 0.5);
-    --cds-chart-axis: #55534d;
-    --cds-chart-grid: #2f2e2a;
-    --cds-chart-reference: #8a877f;
-    --cds-chart-status-critical: #f06b62;
-    --cds-chart-1: #8aa2ff;
-    --cds-chart-2: #f0a35a;
-    --cds-chart-3: #4fc4a0;
-    --cds-chart-4: #a8a497;
-    --cds-chart-5: #c690e3;
-    --cds-chart-6: #e2c457;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #1c1b19;
+  --color-fg: #ecebe6;
+  --color-fg-muted: #a3a19a;
+  --color-panel: #262522;
+  --color-border-line: #3a3935;
+  --color-ok: #5cbf7d;
+  --color-warn: #e0a040;
+  --color-bad: #f06b62;
+  --color-accent: #8aa2ff;
+  --cds-shadow-popover: 0 6px 24px rgb(0 0 0 / 0.5);
+  --cds-chart-axis: #55534d;
+  --cds-chart-grid: #2f2e2a;
+  --cds-chart-reference: #8a877f;
+  --cds-chart-status-critical: #f06b62;
+  --cds-chart-1: #8aa2ff;
+  --cds-chart-2: #f0a35a;
+  --cds-chart-3: #4fc4a0;
+  --cds-chart-4: #a8a497;
+  --cds-chart-5: #c690e3;
+  --cds-chart-6: #e2c457;
 }
 
 * { box-sizing: border-box; }
@@ -218,6 +217,12 @@ kbd {
 }
 .icon-btn:hover, .nav-open .nav-toggle { background: color-mix(in srgb, var(--color-fg) 8%, transparent); color: var(--color-fg); }
 .icon-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+/* The theme button shows the person's choice: auto, light or dark. */
+.theme-btn svg { display: none; }
+:root:not([data-theme-choice]) .theme-btn .t-auto,
+:root[data-theme-choice="auto"] .theme-btn .t-auto,
+:root[data-theme-choice="light"] .theme-btn .t-light,
+:root[data-theme-choice="dark"] .theme-btn .t-dark { display: block; }
 .icon-btn svg.gh { width: 18px; height: 18px; fill: currentColor; stroke: none; }
 
 .nav-backdrop { display: none; }

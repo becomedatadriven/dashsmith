@@ -141,6 +141,7 @@
   };
   window.dash = dash;
 
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
+  // A new theme changes the CSS variables dash.colors reads: draw again with them.
+  window.addEventListener('dashsmith:theme', redraw);
   document.addEventListener('DOMContentLoaded', loadAll);
 })();
