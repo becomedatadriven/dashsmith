@@ -32,3 +32,19 @@ dashsmith's stylesheet defines variables with light and dark values; use them or
 
 Scope every selector under one root element of the page: the document also holds the top bar, the sidebar and
 the search palette.
+
+## Light and dark
+
+The theme is on `<html>` as `data-theme="light"` or `data-theme="dark"`. Each person picks auto (the system's),
+light or dark with the button in the top bar, kept in their browser; until they do, `theme` in `dashsmith.yml`
+decides. The variables above switch with it, and `dash.draw` runs again with the new `dash.colors`.
+
+A colour of the page's own that differs by theme goes under the attribute, never under
+`@media (prefers-color-scheme: dark)`, which follows the system and not the button:
+
+```css
+.my-dash { --accent: #2a78d6; }
+:root[data-theme="dark"] .my-dash { --accent: #8aa2ff; }
+```
+
+A page that draws outside `dash.draw` listens for the change: `window.addEventListener('dashsmith:theme', …)`.

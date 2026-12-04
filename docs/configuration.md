@@ -11,6 +11,7 @@ belong in the environment, not in the file.
 |---|---|---|
 | `title` | `Dashboards` | The home page title and the browser tab |
 | `repo_url` | none | A link in the top bar; a GitHub URL shows the GitHub mark |
+| `theme` | `auto` | What people see until they pick a theme with the top bar's button: `auto` (the system's), `light` or `dark` |
 | `dashboards_dir` | `dashboards` | Relative to the file |
 | `cache_dir` | `.cache` | Where results are stored; `DASHSMITH_CACHE_DIR` overrides it |
 | `default_source` | the only source, if there is one | The source `queries/<name>.sql` runs on |

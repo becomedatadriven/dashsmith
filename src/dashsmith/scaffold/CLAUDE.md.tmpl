@@ -92,7 +92,9 @@ Whatever the design, every page:
 - **Handles every state.** Each dataset is `loading`, `ok` or `error`; draw something for each, never a blank
   area or an exception.
 - **Works in light and dark mode** and **at phone width** (no horizontal scroll; wide tables in an
-  `overflow-x: auto` container; charts sized from their element's width).
+  `overflow-x: auto` container; charts sized from their element's width). A colour of the page's own that
+  differs by theme goes under `:root[data-theme="dark"] .my-dash`, never under
+  `@media (prefers-color-scheme: dark)`: people switch the theme with the top bar's button.
 - **Lets the database do the work.** Aggregate in SQL and send only the rows the page draws.
 - **Says what the numbers are.** Units, the time zone (UTC) and the day the data runs to.
 - **Loads nothing from outside.** d3 and `dash` are already on the page.

@@ -72,6 +72,7 @@ the file.
 ```yaml
 title: Data dashboards
 repo_url: https://github.com/acme/dashboards   # optional: a link in the top bar
+theme: light                       # auto (default) | light | dark, until a person picks one
 
 default_source: warehouse
 sources:

@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme-default="{{ theme_default }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ project.title }}</title>
 <link rel="icon" href="{{ static('favicon.svg') }}" type="image/svg+xml">
+<script src="{{ static('theme.js') }}"></script>
 <link rel="stylesheet" href="{{ static('dash.css') }}">
 <script src="{{ static('d3.v7.min.js') }}"></script>
 <script id="dash-index" type="application/json">{{ index | safe }}</script>

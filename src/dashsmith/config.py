@@ -15,8 +15,19 @@ from typing import Any
 import yaml
 
 ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
-TOP_KEYS = {"title", "repo_url", "dashboards_dir", "cache_dir", "default_source", "sources", "auth", "scheduler"}
+TOP_KEYS = {
+    "title",
+    "repo_url",
+    "theme",
+    "dashboards_dir",
+    "cache_dir",
+    "default_source",
+    "sources",
+    "auth",
+    "scheduler",
+}
 AUTH_MODES = {"none", "proxy", "oidc"}
+THEMES = {"auto", "light", "dark"}
 
 
 class ConfigError(ValueError):
@@ -73,6 +84,8 @@ class Settings:
     root: Path
     title: str = "Dashboards"
     repo_url: str = ""
+    # The theme a person sees until they pick one: auto (the system's), light or dark.
+    theme: str = "auto"
     dashboards_dir: Path = Path("dashboards")
     cache_dir: Path = Path(".cache")
     default_source: str = ""
@@ -132,6 +145,10 @@ def load_settings(
     if bool(auth.cloudflare_team_domain) != bool(auth.cloudflare_audience):
         raise ConfigError(f"{path}: auth.proxy.cloudflare needs both team_domain and audience")
 
+    theme = str(raw.get("theme") or Settings.theme).strip().lower()
+    if theme not in THEMES:
+        raise ConfigError(f"{path}: theme must be one of {sorted(THEMES)}")
+
     sched = raw.get("scheduler", True)
     if scheduler is not None:
         sched = scheduler
@@ -139,6 +156,7 @@ def load_settings(
         root=root,
         title=str(raw.get("title") or Settings.title),
         repo_url=str(raw.get("repo_url") or ""),
+        theme=theme,
         dashboards_dir=(root / str(raw.get("dashboards_dir", "dashboards"))).resolve(),
         # DASHSMITH_CACHE_DIR wins over the file: the container image points it at its /data volume.
         cache_dir=(root / (os.environ.get("DASHSMITH_CACHE_DIR") or str(raw.get("cache_dir", ".cache")))).resolve(),

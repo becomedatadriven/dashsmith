@@ -63,6 +63,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
     templates.env.globals["static"] = lambda name: f"/static/{name}?v={version}"
     templates.env.globals["project"] = {"title": settings.title, "repo_url": settings.repo_url}
     templates.env.globals["auth_mode"] = settings.auth.mode
+    templates.env.globals["theme_default"] = settings.theme
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
