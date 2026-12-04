@@ -29,7 +29,7 @@ dashboards/
 ## Quick start
 
 ```bash
-pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.2.0"
+pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.3.0"
 dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
@@ -106,7 +106,7 @@ artifact over: [docs/porting-artifacts.md](docs/porting-artifacts.md).
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.2.0
+FROM ghcr.io/becomedatadriven/dashsmith:0.3.0
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```
