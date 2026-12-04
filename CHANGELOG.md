@@ -1,4 +1,4 @@
-# Unreleased
+# dashsmith 0.4.0
 
 - A theme button in the top bar: auto (the system's), light or dark, kept in each person's browser. `theme` in
   dashsmith.yml is the default until they pick one. The theme is on `<html data-theme>`; a page's own colours
