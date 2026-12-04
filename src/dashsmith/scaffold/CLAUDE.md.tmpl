@@ -37,8 +37,8 @@ another, and nothing is shared between them except dashsmith and its `dash` runt
        stale_after_hours: 30    # the page flags data older than this (default 30)
      monthly_revenue:
        refresh: "0 9 2 * *"     # this dataset's own cron, instead of the dashboard's
-     usage:
-       sources: [dev, prod]     # queries/usage.sql on each source: datasets usage_dev, usage_prod
+     orders:
+       sources: [eu, us]        # queries/orders.sql on each source: datasets orders_eu, orders_us
    ```
 
    Pick the cron from how often the data changes: after the pipelines that load it. Between runs the page

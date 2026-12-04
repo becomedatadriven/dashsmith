@@ -51,15 +51,15 @@ datasets:
     stale_after_hours: 30      # the page flags older data (default 30)
   monthly:
     refresh: "0 9 2 * *"       # this dataset's own cron
-  usage:
-    sources: [dev, prod]       # queries/usage.sql on each source: datasets usage_dev and usage_prod
+  orders:
+    sources: [eu, us]          # queries/orders.sql on each source: datasets orders_eu and orders_us
 ```
 
 `timezone` is an IANA name; a cron in it follows daylight saving, so `0 5 * * *` with
 `America/Los_Angeles` runs at 05:00 there all year. The top bar shows the next run in UTC.
 
 `sources` runs one query file on several sources, one dataset per source named `<query>_<source>`.
-Each refreshes and fails on its own, so one unreachable database leaves the others' rows on the page.
+For the same tables in several databases (regions, shards, one database per customer); each refreshes and fails on its own, so one unreachable database leaves the others' rows on the page.
 
 Folder names are lowercase letters, digits and `-`; dataset names are `snake_case`. A query is one statement
 without `FORMAT`.
