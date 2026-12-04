@@ -110,6 +110,8 @@
     try {
       const res = await fetch(`/api/dashboards/${manifest.slug}/datasets/${name}`, {credentials: 'same-origin'});
       const body = await res.json();
+      // A dataset whose first run has not finished stays loading; the top bar reloads it when the run ends.
+      if (res.ok && body.status === 'pending') { datasets.set(name, {status: 'loading', data: null}); redraw(); return; }
       if (!res.ok || body.status !== 'ok') throw new Error(body.error || body.detail || res.statusText);
       datasets.set(name, {status: 'ok', data: body.rows, error: body.error, refreshedAt: body.refreshed_at, stale: body.stale});
     } catch (err) {

@@ -59,5 +59,24 @@ auth:
 Register `https://<your host>/auth/callback` as the redirect URI. Sessions last seven days in a signed,
 HTTPS-only cookie. Only a verified email gets in.
 
+`email_claims` (default `[email]`) lists the claims the email is read from; the first one present wins.
+
+Microsoft Entra ID: an app registration with "Accounts in this organizational directory only", a web redirect
+URI `https://<your host>/auth/callback`, and a client secret. The issuer is
+`https://login.microsoftonline.com/<tenant id>/v2.0`. Entra puts `email` in the token only for people whose
+account has a mailbox address; `preferred_username` (the sign-in name, `name@company.com`) is always there:
+
+```yaml
+  oidc:
+    issuer: https://login.microsoftonline.com/${ENTRA_TENANT_ID}/v2.0
+    client_id: ${OIDC_CLIENT_ID}
+    client_secret: ${OIDC_CLIENT_SECRET}
+    session_secret: ${DASHSMITH_SESSION_SECRET}
+    email_claims: [email, preferred_username]
+```
+
+With a single-tenant registration only people of that directory can sign in. To let in only a group, set
+"Assignment required" on the app's enterprise application and assign the group to it.
+
 Google: an OAuth client of type "Web application" in Google Cloud. For a Workspace domain, `allowed_domains`
 is what keeps other Google accounts out.

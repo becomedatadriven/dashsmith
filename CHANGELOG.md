@@ -1,3 +1,11 @@
+# Unreleased
+
+- `timezone` in dashboard.yml: its crons are wall-clock times in that IANA zone, daylight saving included.
+- `sources` on a dataset: one query file runs on several sources, one dataset per source (`<query>_<source>`),
+  each refreshed and failing on its own.
+- `auth.oidc.email_claims`: the claims the email is read from, e.g. `[email, preferred_username]` for
+  Microsoft Entra ID accounts without a mailbox address. docs/auth.md has an Entra section.
+
 # dashsmith 0.2.0
 
 - A `postgres` source (the `postgres` extra; the image has it): each query in its own read-only transaction,

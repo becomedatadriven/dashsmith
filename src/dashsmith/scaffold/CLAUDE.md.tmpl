@@ -29,13 +29,16 @@ another, and nothing is shared between them except dashsmith and its `dash` runt
    title: My dashboard
    description: One line shown on the home page.
    owner: you@example.com
-   refresh: "30 7 * * *"        # cron, UTC: when the queries run
+   refresh: "30 7 * * *"        # cron: when the queries run
+   timezone: UTC                # optional: the crons are wall-clock times in this IANA zone
    datasets:                    # optional, per dataset
      daily_users:
        description: What one row is.
        stale_after_hours: 30    # the page flags data older than this (default 30)
      monthly_revenue:
        refresh: "0 9 2 * *"     # this dataset's own cron, instead of the dashboard's
+     orders:
+       sources: [eu, us]        # queries/orders.sql on each source: datasets orders_eu, orders_us
    ```
 
    Pick the cron from how often the data changes: after the pipelines that load it. Between runs the page

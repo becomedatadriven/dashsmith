@@ -133,6 +133,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
             "description": dashboard.description,
             "owner": dashboard.owner,
             "refresh": dashboard.refresh,
+            "timezone": dashboard.timezone,
             "next_run": next_run.isoformat() if next_run else None,
             "queued": dashboard.slug in refresher.queued,
             "running": running[1] if running and running[0] == dashboard.slug else None,

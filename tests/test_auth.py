@@ -88,3 +88,26 @@ def test_oidc_redirects_pages_and_refuses_api(project):
         r = c.get("/d/demo/", follow_redirects=False)
         assert r.status_code == 302 and r.headers["location"] == "/auth/login?next=/d/demo/"
         assert c.get("/api/dashboards").status_code == 401
+
+
+def test_email_comes_from_the_first_claim_that_holds_one():
+    from dashsmith.auth import signed_in_email
+
+    entra = ("email", "preferred_username")
+    assert signed_in_email({"preferred_username": "ana@acme.com"}, entra) == "ana@acme.com"
+    assert signed_in_email({"email": "a@acme.com", "preferred_username": "b@acme.com"}, entra) == "a@acme.com"
+    assert signed_in_email({"email": "a@acme.com", "email_verified": False}, ("email",)) == ""
+    assert signed_in_email({"preferred_username": "ana@acme.com"}, ("email",)) == ""
+    assert signed_in_email({"preferred_username": "not-an-address"}, entra) == ""
+
+
+def test_email_claims_are_read_from_the_config(tmp_path):
+    from dashsmith.config import load_settings
+
+    (tmp_path / "dashboards").mkdir()
+    (tmp_path / "dashsmith.yml").write_text(
+        "auth:\n  mode: oidc\n  oidc:\n    issuer: https://login.microsoftonline.com/t/v2.0\n"
+        "    client_id: c\n    client_secret: s\n    session_secret: x\n"
+        "    email_claims: [email, preferred_username]\n"
+    )
+    assert load_settings(tmp_path / "dashsmith.yml").auth.email_claims == ("email", "preferred_username")

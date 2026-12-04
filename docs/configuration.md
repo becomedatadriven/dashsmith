@@ -43,14 +43,23 @@ dashboards/<folder>/          # the folder name is the URL: /d/<folder>/
 title: Revenue
 description: One line on the home page.
 owner: ana@acme.com
-refresh: "30 7 * * *"          # cron in UTC for every dataset
+refresh: "30 7 * * *"          # cron for every dataset
+timezone: Europe/London        # the crons are wall-clock times here (default UTC)
 datasets:
   daily:
     description: One row per day and platform.
     stale_after_hours: 30      # the page flags older data (default 30)
   monthly:
     refresh: "0 9 2 * *"       # this dataset's own cron
+  orders:
+    sources: [eu, us]          # queries/orders.sql on each source: datasets orders_eu and orders_us
 ```
+
+`timezone` is an IANA name; a cron in it follows daylight saving, so `0 5 * * *` with
+`America/Los_Angeles` runs at 05:00 there all year. The top bar shows the next run in UTC.
+
+`sources` runs one query file on several sources, one dataset per source named `<query>_<source>`.
+For the same tables in several databases (regions, shards, one database per customer); each refreshes and fails on its own, so one unreachable database leaves the others' rows on the page.
 
 Folder names are lowercase letters, digits and `-`; dataset names are `snake_case`. A query is one statement
 without `FORMAT`.

@@ -9,6 +9,7 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
@@ -23,12 +24,14 @@ def now_utc() -> datetime:
     return datetime.now(UTC)
 
 
-def previous_fire(cron: str, at: datetime) -> datetime:
-    return croniter(cron, at).get_prev(datetime)
+def previous_fire(cron: str, at: datetime, timezone: str = "UTC") -> datetime:
+    """The cron's last fire at or before `at`, with the cron read as wall-clock time in `timezone`; in UTC."""
+    return croniter(cron, at.astimezone(ZoneInfo(timezone))).get_prev(datetime).astimezone(UTC)
 
 
-def next_fire(cron: str, at: datetime) -> datetime:
-    return croniter(cron, at).get_next(datetime)
+def next_fire(cron: str, at: datetime, timezone: str = "UTC") -> datetime:
+    """The cron's first fire after `at`, with the cron read as wall-clock time in `timezone`; in UTC."""
+    return croniter(cron, at.astimezone(ZoneInfo(timezone))).get_next(datetime).astimezone(UTC)
 
 
 class Refresher:
@@ -56,7 +59,7 @@ class Refresher:
             if (
                 entry is None
                 or entry.get("source_hash") != dataset.source_hash
-                or datetime.fromisoformat(entry["attempted_at"]) < previous_fire(dataset.refresh, at)
+                or datetime.fromisoformat(entry["attempted_at"]) < previous_fire(dataset.refresh, at, dataset.timezone)
                 or any((entries[i] or {}).get("refreshed_at", "") > entry["attempted_at"] for i in dataset.inputs)
             ):
                 names.append(name)
@@ -158,10 +161,10 @@ class Refresher:
             for name, dataset in dashboard.datasets.items():
                 key = (slug, name)
                 if key not in self._next:
-                    self._next[key] = next_fire(dataset.refresh, at)
+                    self._next[key] = next_fire(dataset.refresh, at, dataset.timezone)
                 elif at >= self._next[key]:
                     due.append(name)
-                    self._next[key] = next_fire(dataset.refresh, at)
+                    self._next[key] = next_fire(dataset.refresh, at, dataset.timezone)
             if due:
                 self.enqueue(slug, due, reason="schedule")
 
