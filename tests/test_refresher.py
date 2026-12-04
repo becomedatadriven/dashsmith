@@ -93,3 +93,27 @@ def test_enqueue_merges_into_pending_run(tmp_path):
 
     asyncio.run(go())
     assert r._pending == {"demo": {"a", "b"}}
+
+
+def test_cron_in_a_time_zone_follows_daylight_saving(tmp_path):
+    folder = tmp_path / "dashboards"
+    write_dashboard(folder, refresh="0 5,12 * * *", timezone="America/Los_Angeles")
+    r = Refresher(load_root(folder), Store(tmp_path / "cache"), {"warehouse": FakeSource()})
+    # Winter (PST, UTC-8): 05:00 and 12:00 in Los Angeles are 13:00 and 20:00 UTC.
+    r.schedule(datetime(2026, 12, 4, 12, 0, tzinfo=UTC))
+    assert r.next_run("demo") == datetime(2026, 12, 4, 13, 0, tzinfo=UTC)
+    r.schedule(datetime(2026, 12, 4, 13, 1, tzinfo=UTC))
+    assert r._pending == {"demo": {"rows"}}
+    assert r.next_run("demo") == datetime(2026, 12, 4, 20, 0, tzinfo=UTC)
+    # Summer (PDT, UTC-7): 12:00 and 19:00 UTC.
+    r2 = Refresher(load_root(folder), Store(tmp_path / "cache2"), {"warehouse": FakeSource()})
+    r2.schedule(datetime(2027, 7, 1, 11, 0, tzinfo=UTC))
+    assert r2.next_run("demo") == datetime(2027, 7, 1, 12, 0, tzinfo=UTC)
+
+
+def test_previous_fire_in_a_time_zone():
+    from dashsmith.refresher import previous_fire
+
+    at = datetime(2026, 12, 4, 15, 0, tzinfo=UTC)  # 07:00 in Los Angeles
+    assert previous_fire("0 5,12 * * *", at, "America/Los_Angeles") == datetime(2026, 12, 4, 13, 0, tzinfo=UTC)
+    assert previous_fire("0 5,12 * * *", at) == datetime(2026, 12, 4, 12, 0, tzinfo=UTC)

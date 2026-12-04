@@ -9,14 +9,15 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from croniter import croniter
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DATASET_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
-ALLOWED_KEYS = {"title", "description", "owner", "refresh", "datasets"}
-DATASET_KEYS = {"description", "stale_after_hours", "refresh"}
+ALLOWED_KEYS = {"title", "description", "owner", "refresh", "timezone", "datasets"}
+DATASET_KEYS = {"description", "stale_after_hours", "refresh", "sources"}
 DEFAULT_STALE_AFTER_HOURS = 30
 
 
@@ -35,12 +36,14 @@ class Dataset:
     source: str
     description: str
     stale_after_hours: float
-    # Cron in UTC: the dataset's own, or the dashboard's.
+    # Cron: the dataset's own, or the dashboard's, read in `timezone`.
     refresh: str
     inputs: tuple[str, ...] = ()
     build: Callable[..., list[dict]] | None = None
     # For a query: the name of the source in dashsmith.yml it runs on.
     source_name: str = ""
+    # The IANA time zone the cron is read in.
+    timezone: str = "UTC"
 
     @property
     def sql(self) -> str:
@@ -59,6 +62,8 @@ class Dashboard:
     owner: str
     refresh: str
     page: str
+    # The IANA time zone every cron of the dashboard is read in.
+    timezone: str = "UTC"
     # In run order: every dataset comes after the ones it reads.
     datasets: dict[str, Dataset] = field(default_factory=dict)
 
@@ -145,6 +150,13 @@ def load_dashboard(folder: Path, sources: set[str] | None = None, default_source
             raise DashboardError(f"{slug}: dashboard.yml needs a non-empty '{key}'")
     if not croniter.is_valid(meta["refresh"]):
         raise DashboardError(f"{slug}: refresh '{meta['refresh']}' is not a 5-field cron expression")
+    timezone = str(meta.get("timezone") or "UTC").strip()
+    try:
+        ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise DashboardError(
+            f"{slug}: timezone '{timezone}' is not an IANA time zone, e.g. America/Los_Angeles"
+        ) from exc
 
     page_path = folder / "index.html"
     if not page_path.is_file():
@@ -166,29 +178,54 @@ def load_dashboard(folder: Path, sources: set[str] | None = None, default_source
     )
 
     datasets: dict[str, Dataset] = {}
+    described: set[str] = set()
     for path in sql_files + transform_files:
         name = path.stem
-        source_name = ""
+        extra = overrides.get(name.partition(".")[0]) or {}
+        if not isinstance(extra, dict):
+            raise DashboardError(f"{slug}: the settings of dataset {name} must be a mapping")
+        fan_out = extra.get("sources")
+        # (dataset name, source) pairs this file makes: one, or one per source listed under `sources`.
+        targets: list[tuple[str, str]]
         if path.suffix == ".py":
             kind = "python"
+            if fan_out is not None:
+                raise DashboardError(f"{slug}: transform {name} runs on no source; 'sources' is for queries")
+            targets = [(name, "")]
         else:
             kind = "query"
-            name, _, source_name = name.partition(".")
-            source_name = source_name or default_source
-            if not source_name:
-                raise DashboardError(
-                    f"{slug}: {path.name} names no source and dashsmith.yml sets no default_source; "
-                    f"name it {name}.<source>.sql"
-                )
-            if sources is not None and source_name not in sources:
-                raise DashboardError(
-                    f"{slug}: {path.name} runs on source '{source_name}', which dashsmith.yml does not define "
-                    f"(sources: {sorted(sources)})"
-                )
+            name, _, named_source = name.partition(".")
+            if fan_out is not None:
+                if named_source:
+                    raise DashboardError(
+                        f"{slug}: {path.name} names its source and dashboard.yml lists sources for it; "
+                        f"keep one: queries/{name}.sql with 'sources', or one file per source"
+                    )
+                if not isinstance(fan_out, list) or not fan_out or not all(isinstance(s, str) for s in fan_out):
+                    raise DashboardError(f"{slug}: 'sources' of dataset {name} must be a list of source names")
+                targets = [(f"{name}_{s}", s) for s in fan_out]
+            else:
+                source_name = named_source or default_source
+                if not source_name:
+                    raise DashboardError(
+                        f"{slug}: {path.name} names no source and dashsmith.yml sets no default_source; "
+                        f"name it {name}.<source>.sql"
+                    )
+                targets = [(name, source_name)]
+            for _, source_name in targets:
+                if sources is not None and source_name not in sources:
+                    raise DashboardError(
+                        f"{slug}: {path.name} runs on source '{source_name}', which dashsmith.yml does not define "
+                        f"(sources: {sorted(sources)})"
+                    )
         if not DATASET_RE.match(name):
             raise DashboardError(f"{slug}: {path.parent.name}/{path.name} must be named like snake_case{path.suffix}")
-        if name in datasets:
-            raise DashboardError(f"{slug}: {name} is both a query and a transform")
+        described.add(name)
+        for target, _ in targets:
+            if not DATASET_RE.match(target):
+                raise DashboardError(f"{slug}: dataset {target} of {path.name} is not snake_case: rename the source")
+            if target in datasets:
+                raise DashboardError(f"{slug}: two files make dataset {target}")
         inputs: tuple[str, ...] = ()
         build = None
         if kind == "query":
@@ -200,25 +237,26 @@ def load_dashboard(folder: Path, sources: set[str] | None = None, default_source
         else:
             source = path.read_text()
             inputs, build = load_transform(slug, path)
-        extra = overrides.get(name) or {}
         unknown = set(extra) - DATASET_KEYS
         if unknown:
             raise DashboardError(f"{slug}: unknown keys for dataset {name}: {sorted(unknown)}")
         refresh = str(extra.get("refresh", meta["refresh"])).strip()
         if not croniter.is_valid(refresh):
             raise DashboardError(f"{slug}: refresh '{refresh}' of dataset {name} is not a 5-field cron expression")
-        datasets[name] = Dataset(
-            name=name,
-            kind=kind,
-            source=source,
-            description=str(extra.get("description", "")),
-            stale_after_hours=float(extra.get("stale_after_hours", DEFAULT_STALE_AFTER_HOURS)),
-            refresh=refresh,
-            inputs=inputs,
-            build=build,
-            source_name=source_name,
-        )
-    missing = set(overrides) - set(datasets)
+        for target, source_name in targets:
+            datasets[target] = Dataset(
+                name=target,
+                kind=kind,
+                source=source,
+                description=str(extra.get("description", "")),
+                stale_after_hours=float(extra.get("stale_after_hours", DEFAULT_STALE_AFTER_HOURS)),
+                refresh=refresh,
+                inputs=inputs,
+                build=build,
+                source_name=source_name,
+                timezone=timezone,
+            )
+    missing = set(overrides) - described
     if missing:
         raise DashboardError(f"{slug}: dashboard.yml describes datasets with no query or transform: {sorted(missing)}")
     datasets = run_order(slug, datasets)
@@ -231,6 +269,7 @@ def load_dashboard(folder: Path, sources: set[str] | None = None, default_source
         refresh=meta["refresh"].strip(),
         page=page_path.read_text(),
         datasets=datasets,
+        timezone=timezone,
     )
 
 

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from dashsmith.config import Settings
-from dashsmith.registry import DashboardError
+from dashsmith.registry import DashboardError, load_dashboard
 from dashsmith.validate import validate
 from tests.conftest import load, load_root, write_dashboard
 
@@ -123,4 +123,41 @@ def test_dataset_refresh_must_be_cron(tmp_path):
         "title: x\nowner: y\nrefresh: '15 8 * * *'\ndatasets:\n  rows:\n    refresh: monthly\n"
     )
     with pytest.raises(DashboardError, match="dataset rows"):
+        load(folder)
+
+
+def fan_out(tmp_path, datasets_yaml: str, queries: dict[str, str] | None = None):
+    folder = write_dashboard(tmp_path, queries=queries or {"usage": "SELECT 1 AS x"})
+    (folder / "dashboard.yml").write_text(f"title: x\nowner: y\nrefresh: '0 6 * * *'\ndatasets:\n{datasets_yaml}")
+    return load_dashboard(folder, {"dev", "prod", "warehouse"}, "warehouse")
+
+
+def test_one_query_runs_on_each_listed_source(tmp_path):
+    d = fan_out(tmp_path, "  usage:\n    description: per env\n    sources: [dev, prod]\n")
+    assert list(d.datasets) == ["usage_dev", "usage_prod"]
+    assert [(ds.source_name, ds.sql, ds.description) for ds in d.datasets.values()] == [
+        ("dev", "SELECT 1 AS x", "per env"),
+        ("prod", "SELECT 1 AS x", "per env"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("datasets_yaml", "queries", "message"),
+    [
+        ("  usage:\n    sources: [dev, nowhere]\n", None, "source 'nowhere'"),
+        ("  usage:\n    sources: dev\n", None, "must be a list"),
+        ("  usage:\n    sources: [dev]\n", {"usage.prod": "SELECT 1"}, "names its source"),
+        ("  usage:\n    sources: [dev]\n", {"usage": "SELECT 1", "usage_dev": "SELECT 2"}, "two files make"),
+    ],
+)
+def test_listed_sources_are_checked(tmp_path, datasets_yaml, queries, message):
+    with pytest.raises(DashboardError, match=message):
+        fan_out(tmp_path, datasets_yaml, queries)
+
+
+def test_timezone_is_checked_and_reaches_every_dataset(tmp_path):
+    folder = write_dashboard(tmp_path, timezone="America/Los_Angeles")
+    assert {ds.timezone for ds in load(folder).datasets.values()} == {"America/Los_Angeles"}
+    (folder / "dashboard.yml").write_text("title: x\nowner: y\nrefresh: '0 6 * * *'\ntimezone: Mars/Olympus\n")
+    with pytest.raises(DashboardError, match="IANA"):
         load(folder)

@@ -72,7 +72,7 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
     sources = build_sources(settings.sources, strict=False) if run else {}
     try:
         for d in dashboards.values():
-            print(f"{d.slug}: {len(d.datasets)} datasets, refresh '{d.refresh}' UTC")
+            print(f"{d.slug}: {len(d.datasets)} datasets, refresh '{d.refresh}' {d.timezone}")
             if run:
                 ok = run_dashboard(d, sources) and ok
     finally:
