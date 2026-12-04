@@ -127,27 +127,27 @@ def test_dataset_refresh_must_be_cron(tmp_path):
 
 
 def fan_out(tmp_path, datasets_yaml: str, queries: dict[str, str] | None = None):
-    folder = write_dashboard(tmp_path, queries=queries or {"usage": "SELECT 1 AS x"})
+    folder = write_dashboard(tmp_path, queries=queries or {"orders": "SELECT 1 AS x"})
     (folder / "dashboard.yml").write_text(f"title: x\nowner: y\nrefresh: '0 6 * * *'\ndatasets:\n{datasets_yaml}")
-    return load_dashboard(folder, {"dev", "prod", "warehouse"}, "warehouse")
+    return load_dashboard(folder, {"eu", "us", "warehouse"}, "warehouse")
 
 
 def test_one_query_runs_on_each_listed_source(tmp_path):
-    d = fan_out(tmp_path, "  usage:\n    description: per env\n    sources: [dev, prod]\n")
-    assert list(d.datasets) == ["usage_dev", "usage_prod"]
+    d = fan_out(tmp_path, "  orders:\n    description: per region\n    sources: [eu, us]\n")
+    assert list(d.datasets) == ["orders_eu", "orders_us"]
     assert [(ds.source_name, ds.sql, ds.description) for ds in d.datasets.values()] == [
-        ("dev", "SELECT 1 AS x", "per env"),
-        ("prod", "SELECT 1 AS x", "per env"),
+        ("eu", "SELECT 1 AS x", "per region"),
+        ("us", "SELECT 1 AS x", "per region"),
     ]
 
 
 @pytest.mark.parametrize(
     ("datasets_yaml", "queries", "message"),
     [
-        ("  usage:\n    sources: [dev, nowhere]\n", None, "source 'nowhere'"),
-        ("  usage:\n    sources: dev\n", None, "must be a list"),
-        ("  usage:\n    sources: [dev]\n", {"usage.prod": "SELECT 1"}, "names its source"),
-        ("  usage:\n    sources: [dev]\n", {"usage": "SELECT 1", "usage_dev": "SELECT 2"}, "two files make"),
+        ("  orders:\n    sources: [eu, nowhere]\n", None, "source 'nowhere'"),
+        ("  orders:\n    sources: eu\n", None, "must be a list"),
+        ("  orders:\n    sources: [eu]\n", {"orders.us": "SELECT 1"}, "names its source"),
+        ("  orders:\n    sources: [eu]\n", {"orders": "SELECT 1", "orders_eu": "SELECT 2"}, "two files make"),
     ],
 )
 def test_listed_sources_are_checked(tmp_path, datasets_yaml, queries, message):
