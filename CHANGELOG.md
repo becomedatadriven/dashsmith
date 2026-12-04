@@ -1,10 +1,12 @@
-# Unreleased
+# dashsmith 0.3.0
 
 - `timezone` in dashboard.yml: its crons are wall-clock times in that IANA zone, daylight saving included.
 - `sources` on a dataset: one query file runs on several sources, one dataset per source (`<query>_<source>`),
   each refreshed and failing on its own.
 - `auth.oidc.email_claims`: the claims the email is read from, e.g. `[email, preferred_username]` for
   Microsoft Entra ID accounts without a mailbox address. docs/auth.md has an Entra section.
+- `dash.data` reports a dataset whose first run has not finished as `loading`, not as an error; the page picks
+  it up when the run ends.
 
 # dashsmith 0.2.0
 
