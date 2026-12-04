@@ -75,6 +75,18 @@ class CloudflareVerifier:
         return email
 
 
+def signed_in_email(claims: dict, email_claims: tuple[str, ...]) -> str:
+    """The email of the person the provider signed in: the first of email_claims that holds an address.
+    An `email` the provider marks unverified (email_verified false) is skipped."""
+    for claim in email_claims:
+        value = claims.get(claim)
+        if claim == "email" and claims.get("email_verified") is False:
+            continue
+        if isinstance(value, str) and "@" in value:
+            return value
+    return ""
+
+
 class Auth:
     def __init__(self, config: AuthConfig):
         self.config = config
@@ -166,8 +178,8 @@ class Auth:
         async def callback(request: Request):
             token = await client.authorize_access_token(request)
             info = token.get("userinfo") or await client.userinfo(token=token)
-            email = (info or {}).get("email", "")
-            if not email or info.get("email_verified") is False:
+            email = signed_in_email(info or {}, self.config.email_claims)
+            if not email:
                 return HTMLResponse("<p>Your provider gave no verified email.</p>", status_code=403)
             if not allowed(self.config, email):
                 return HTMLResponse(f"<p>{html.escape(email)} has no access to these dashboards.</p>", status_code=403)

@@ -64,6 +64,8 @@ class AuthConfig:
     client_secret: str = ""
     session_secret: str = ""
     scopes: str = "openid email profile"
+    # The claims the signed-in person's email is read from, the first one present wins.
+    email_claims: tuple[str, ...] = ("email",)
 
 
 @dataclass(frozen=True)
@@ -123,6 +125,7 @@ def load_settings(
         client_secret=str(oidc.get("client_secret", "")),
         session_secret=str(oidc.get("session_secret", "")),
         scopes=str(oidc.get("scopes", AuthConfig.scopes)),
+        email_claims=tuple(str(c) for c in oidc.get("email_claims") or AuthConfig.email_claims),
     )
     if strict and mode == "oidc" and not all([auth.issuer, auth.client_id, auth.client_secret, auth.session_secret]):
         raise ConfigError(f"{path}: auth.oidc needs issuer, client_id, client_secret and session_secret")
