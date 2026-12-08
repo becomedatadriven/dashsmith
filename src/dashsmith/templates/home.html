@@ -38,9 +38,9 @@
   {% if show_spaces %}
   {% set n = members | length %}
   <section class="home-group home-span-{{ n if n <= 6 else 'all' }}" data-space="{{ space.name }}">
-    <h2 class="home-space">{{ space.title }}</h2>
+    <h2 class="home-space"><button class="home-space-toggle" aria-expanded="true" aria-controls="space-{{ space.name }}"><svg class="home-space-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>{{ space.title }}<span class="home-space-count"> ({{ n }})</span></button></h2>
     {% if space.description %}<p>{{ space.description }}</p>{% endif %}
-    <div class="home-list">{% for d in members %}{{ card(d) }}{% endfor %}</div>
+    <div class="home-list" id="space-{{ space.name }}">{% for d in members %}{{ card(d) }}{% endfor %}</div>
   </section>
   {% else %}
   <div class="home-list">{% for d in members %}{{ card(d) }}{% endfor %}</div>
@@ -51,5 +51,6 @@
 {% if show_spaces %}</div>{% endif %}
 </main>
 {% include '_palette.html' %}
+{% if show_spaces %}<script src="{{ static('home.js') }}"></script>{% endif %}
 </body>
 </html>

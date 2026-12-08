@@ -212,6 +212,24 @@ kbd {
 .home-space { margin: 0 0 4px; font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); }
 .home-group > p { margin: 0 0 12px; color: var(--color-fg-muted); }
 .home-group > .home-space:not(:has(+ p)) { margin-bottom: 12px; }
+/* A space folds on a click of its name: it keeps one column and shows its name with its dashboard count. */
+.home-space-toggle {
+  display: inline-flex; align-items: center; gap: 6px; margin-left: -4px; padding: 0 6px 0 2px; border: 0;
+  border-radius: 6px; background: none; font: inherit; color: inherit; cursor: pointer; text-align: left;
+}
+.home-space-toggle:hover { background: color-mix(in srgb, var(--color-fg) 6%, transparent); }
+.home-space-chevron {
+  flex: none; width: 16px; height: 16px; fill: none; stroke: var(--color-fg-muted); stroke-width: 1.75;
+  stroke-linecap: round; stroke-linejoin: round; transition: transform 0.25s ease;
+}
+.home-space-toggle:hover .home-space-chevron { stroke: var(--color-fg); }
+.home-space-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; border-radius: 4px; }
+.home-space-count { display: none; margin-left: -2px; color: var(--color-fg-muted); font-weight: 400; }
+.home-group.folded { grid-column: span 1; grid-template-rows: auto; align-self: start; }
+.home-group.folded > p, .home-group.folded > .home-list { display: none; }
+.home-group.folded > .home-space { margin-bottom: 0; }
+.home-group.folded .home-space-chevron { transform: rotate(-90deg); }
+.home-group.folded .home-space-count { display: inline; }
 .home-card:hover { border-color: var(--color-accent); }
 .home-card h2 { margin: 0 0 6px; font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); }
 .home-card p { margin: 0 0 10px; color: var(--color-fg-muted); }
