@@ -1,6 +1,6 @@
-# dashsmith, Streamlit, Evidence, Lightdash
+# dashsmith, Streamlit, Evidence, Lightdash, Tableau, Looker
 
-Four good tools that answer different questions. This page says where dashsmith fits and where another one is the
+Good tools that answer different questions. This page says where dashsmith fits and where another one is the
 better choice.
 
 | | dashsmith | Streamlit | Evidence | Lightdash |
@@ -37,6 +37,23 @@ better choice.
   HTML, not Markdown.)
 - **The data must be current to the second.** dashsmith serves the last scheduled run; a monitoring tool such as
   Grafana suits per-second metrics.
+
+## Tableau, Looker, Power BI
+
+The BI suites sit further from dashsmith than the tools above, but they are what most teams already run.
+
+| | dashsmith | Tableau | Looker | Power BI |
+|---|---|---|---|---|
+| A dashboard is | a folder of SQL, HTML and optional Python | a workbook built by drag and drop | tiles on LookML explores | a report built by drag and drop, measures in DAX |
+| What an agent must learn | nothing beyond SQL, HTML and Python | calculated fields, workbook XML or the REST API | LookML and the Looker API | DAX, Power Query M and the report format |
+| Charts | anything a browser can draw | Tableau's marks, extensions for more | Looker's visualizations, custom ones in JavaScript | Power BI's visuals, custom ones in TypeScript |
+| Lives in | git, reviewed as a pull request | the Tableau server, versioned there | LookML in git, dashboards in the Looker instance | the Power BI service, `.pbip` files in git |
+| Cost | free, one Python app | per seat | per instance and seat | per seat |
+
+Pick one of them when many people who do not write code build their own reports, when a governed semantic
+layer shared by every report matters more than any one page, or when the company already pays for it and its
+dashboards are good enough. dashsmith fits next to them for the pages an agent should write and change in a pull
+request, and for the charts and Python their catalogue does not cover.
 
 ## Running them side by side
 

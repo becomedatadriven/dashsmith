@@ -1,3 +1,9 @@
+# dashsmith 0.8.1
+
+- The package summary on PyPI and `dashsmith --help` read "Dashboards as code that your coding agent writes.", the
+  README tagline.
+- `docs/comparison.md` compares dashsmith with Tableau, Looker and Power BI.
+
 # dashsmith 0.8.0
 
 - `dashsmith export <dir> [--base /path/] [--only a,b]` writes a static copy of the dashboards open to everyone,

@@ -92,7 +92,7 @@ def cmd_sources(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="dashsmith", description="Dashboards as code, refreshed on a schedule.")
+    parser = argparse.ArgumentParser(prog="dashsmith", description="Dashboards as code that your coding agent writes.")
     parser.add_argument("--version", action="version", version=f"dashsmith {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 

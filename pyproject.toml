@@ -1,7 +1,7 @@
 [project]
 name = "dashsmith"
 dynamic = ["version"]
-description = "Dashboards as code that your coding agent writes: SQL and one HTML page per dashboard, refreshed on a schedule."
+description = "Dashboards as code that your coding agent writes."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
