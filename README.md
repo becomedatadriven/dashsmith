@@ -73,9 +73,6 @@ plain files in your repo, and `dashsmith export` writes them out as a static sit
   </tr>
 </table>
 
-<sub>In the team where it was built, 6 people added 11 dashboards in 6 weeks, most of them as one pull request
-written by a coding agent.</sub>
-
 ## Quick start
 
 ```bash
