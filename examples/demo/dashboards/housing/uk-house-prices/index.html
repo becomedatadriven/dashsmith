@@ -1,0 +1,243 @@
+<style>
+.ukhp { position: relative; max-width: 1400px; margin: 0 auto; }
+.ukhp h1 { margin: 0 0 8px; font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 34px; line-height: 1.15; }
+.ukhp .lede { margin: 0 0 var(--cds-gap-lg); max-width: 80ch; color: var(--color-fg-muted); line-height: 1.55; }
+.ukhp .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 2px solid var(--color-fg); border-bottom: 1px solid var(--color-border-line); margin-bottom: 28px; }
+.ukhp .kpi { padding: 14px 18px 16px 0; min-width: 0; }
+.ukhp .kpi + .kpi { padding-left: 18px; border-left: 1px solid var(--color-border-line); }
+.ukhp .kpi .k { font-size: var(--cds-font-size-caption); text-transform: uppercase; letter-spacing: .06em; color: var(--color-fg-muted); }
+.ukhp .kpi .v { margin-top: 4px; font-family: var(--font-anthropic-serif); font-size: 32px; font-variant-numeric: tabular-nums; }
+.ukhp .kpi .s { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ukhp .layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+.ukhp h2 { margin: 0 0 2px; font-family: var(--font-anthropic-serif); font-weight: 400; font-size: 22px; }
+.ukhp .sub { margin: 0 0 12px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ukhp .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 6px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.ukhp .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.ukhp .chart svg { display: block; overflow: visible; }
+.ukhp .axis text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+.ukhp .axis path, .ukhp .axis line { stroke: var(--cds-chart-axis); }
+.ukhp .grid line { stroke: var(--cds-chart-grid); }
+.ukhp .endlabel { font-size: var(--cds-font-size-caption); font-weight: 600; }
+.ukhp .scroll { overflow-x: auto; }
+.ukhp table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+.ukhp th { text-align: right; font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--color-fg-muted); padding: 0 8px 8px; border-bottom: 1px solid var(--color-fg); white-space: nowrap; }
+.ukhp td { text-align: right; padding: 8px 8px; border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+.ukhp th.l, .ukhp td.l { text-align: left; }
+.ukhp td.rank { color: var(--color-fg-muted); width: 1.6em; padding-left: 0; }
+.ukhp td .county { margin-left: 6px; font-size: 11.5px; font-weight: 400; color: var(--color-fg-muted); }
+.ukhp td.town { font-weight: 600; }
+.ukhp .chg { display: inline-block; min-width: 4.2em; padding: 1px 6px; border-radius: 999px; font-size: 12px; }
+.ukhp .chg.up { color: var(--color-ok); background: color-mix(in srgb, var(--color-ok) 12%, transparent); }
+.ukhp .chg.down { color: var(--color-bad); background: color-mix(in srgb, var(--color-bad) 12%, transparent); }
+.ukhp .chg.flat { color: var(--color-fg-muted); background: color-mix(in srgb, var(--color-fg) 7%, transparent); }
+.ukhp .state { color: var(--color-fg-muted); padding: 24px 0; }
+.ukhp .state.err { color: var(--color-bad); }
+.ukhp .note { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--color-border-line); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); line-height: 1.55; max-width: 100ch; }
+.ukhp .tip {
+  position: absolute; z-index: 5; pointer-events: none; padding: 8px 10px; border-radius: 6px;
+  background: var(--cds-surface-popover); border: 1px solid var(--color-border-line); box-shadow: var(--cds-shadow-popover);
+  font-size: var(--cds-font-size-caption); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.ukhp .tip[hidden] { display: none; }
+.ukhp .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.ukhp .tip table { font-size: 12px; }
+.ukhp .tip td { border: 0; padding: 1px 0 1px 10px; }
+.ukhp .tip td:first-child { padding-left: 0; text-align: left; }
+@media (max-width: 1100px) { .ukhp .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) {
+  .ukhp h1 { font-size: 27px; }
+  .ukhp .kpis { grid-template-columns: minmax(0, 1fr); }
+  .ukhp .kpi + .kpi { padding-left: 0; border-left: 0; border-top: 1px solid var(--color-border-line); }
+  .ukhp .kpi .v { font-size: 26px; }
+  .ukhp .hide-sm { display: none; }
+  .ukhp th, .ukhp td { padding-left: 5px; padding-right: 5px; }
+  .ukhp td .county { display: block; margin-left: 0; }
+}
+</style>
+
+<div class="ukhp">
+  <h1>What a house costs in England and Wales</h1>
+  <p class="lede" data-draw="lede">Median sale price per year, from HM Land Registry's Price Paid Data in the public
+    <code>uk_price_paid</code> dataset on play.clickhouse.com. Prices in GBP, not adjusted for inflation; years are calendar years.</p>
+
+  <div class="kpis" data-draw="kpis"></div>
+
+  <div class="layout">
+    <section>
+      <h2>Median price by property type</h2>
+      <p class="sub">GBP per sale, complete calendar years. Hover for the year's values.</p>
+      <div class="legend" data-draw="legend"></div>
+      <div class="chart" data-draw="chart"><div class="state">Loading…</div></div>
+      <p class="note">A sale is one registered transaction in England or Wales; property type "other" (mostly commercial and
+        bulk sales) is left out of the chart and counted in the national median. Recent months fill in as registrations
+        arrive, so the latest year can still move a little. An alert (<code>alerts/national_price_drop.py</code>) checks
+        the national median after every refresh and fires when it falls more than 5% on the year before.</p>
+    </section>
+    <section>
+      <h2 data-draw="towns-title">The most expensive towns</h2>
+      <p class="sub">Highest median sale price among towns with at least 200 sales in the year, all property types.</p>
+      <div class="scroll" data-draw="towns"><div class="state">Loading…</div></div>
+    </section>
+  </div>
+
+  <div class="tip" hidden></div>
+</div>
+
+<script>
+const root = document.querySelector('.ukhp');
+const tip = root.querySelector('.tip');
+const TYPES = ['detached', 'semi-detached', 'terraced', 'flat'];
+const LABEL = {'detached': 'Detached', 'semi-detached': 'Semi-detached', 'terraced': 'Terraced', 'flat': 'Flat'};
+const gbp = (v) => '£' + d3.format(',')(Math.round(v));
+const gbpShort = (v) => (v === 0 ? '£0' : v >= 1e6 ? '£' + d3.format('.2~f')(v / 1e6) + 'm' : '£' + d3.format(',')(Math.round(v / 1000)) + 'k');
+const change = (a, b) => (b ? a / b - 1 : null);
+const colour = (t) => dash.colors[TYPES.indexOf(t) % dash.colors.length];
+const month = d3.utcFormat('%-d %B %Y');
+const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-'])([a-z])/g, (m, p, c) => p + c.toUpperCase()).replace(/-On-/g, '-on-').replace(/ Upon /g, ' upon ');
+
+function showTip(x, y, html) {
+  tip.innerHTML = html; tip.hidden = false;
+  const box = root.getBoundingClientRect();
+  const w = tip.offsetWidth;
+  let left = x - box.left + 14;
+  if (left + w > box.width) left = x - box.left - w - 14;
+  tip.style.left = Math.max(0, left) + 'px';
+  tip.style.top = (y - box.top - tip.offsetHeight / 2) + 'px';
+}
+function hideTip() { tip.hidden = true; }
+
+function state(el, q) {
+  if (q.status === 'loading') { el.innerHTML = '<div class="state">Loading…</div>'; return true; }
+  if (q.status === 'error') {
+    const d = document.createElement('div'); d.className = 'state err'; d.textContent = 'Could not load: ' + q.error;
+    el.replaceChildren(d); return true;
+  }
+  if (!q.data.length) { el.innerHTML = '<div class="state">No rows.</div>'; return true; }
+  return false;
+}
+
+dash.draw('lede', (el) => {
+  const q = dash.data('national_yearly');
+  if (q.status !== 'ok' || !q.data.length) return;
+  const [a, b] = d3.extent(q.data, (r) => r.year);
+  const through = month(new Date(q.data[0].data_through + 'T00:00:00Z'));
+  el.innerHTML = `Median sale price per year, ${a}–${b}, from HM Land Registry's Price Paid Data in the public
+    <code>uk_price_paid</code> dataset on play.clickhouse.com. Prices in GBP, not adjusted for inflation; dates are
+    calendar days (UTC). The data runs to ${through}; the charts stop at the last complete year, ${b}.`;
+});
+
+dash.draw('kpis', (el) => {
+  const q = dash.data('national_yearly');
+  if (state(el, q)) return;
+  const rows = q.data, last = rows[rows.length - 1], prev = rows[rows.length - 2];
+  const c = prev ? change(last.median_price, prev.median_price) : null;
+  const ten = rows.find((r) => r.year === last.year - 10);
+  const tiles = [
+    [`Median price, ${last.year}`, gbp(last.median_price), 'all property types'],
+    [`Change on ${last.year - 1}`, c == null ? '–' : d3.format('+.1%')(c), prev ? `from ${gbp(prev.median_price)}` : ''],
+    [`Sales in ${last.year}`, d3.format(',')(last.sales), ten ? `${d3.format('+.0%')(change(last.sales, ten.sales))} on ${ten.year}` : ''],
+  ];
+  el.replaceChildren(...tiles.map(([k, v, s]) => {
+    const d = document.createElement('div'); d.className = 'kpi';
+    d.innerHTML = '<div class="k"></div><div class="v"></div><div class="s"></div>';
+    d.children[0].textContent = k; d.children[1].textContent = v; d.children[2].textContent = s;
+    return d;
+  }));
+});
+
+dash.draw('legend', (el) => {
+  const q = dash.data('median_by_type');
+  if (q.status !== 'ok') { el.replaceChildren(); return; }
+  el.replaceChildren(...TYPES.map((t) => {
+    const s = document.createElement('span'); const k = document.createElement('i');
+    k.style.background = colour(t); s.append(k, LABEL[t]); return s;
+  }));
+});
+
+dash.draw('chart', (el) => {
+  const q = dash.data('median_by_type');
+  if (state(el, q)) return;
+  el.replaceChildren();
+  const rows = q.data;
+  const narrow = el.clientWidth < 520;
+  const w = Math.max(260, el.clientWidth), h = narrow ? 260 : 440;
+  const m = {t: 12, r: narrow ? 12 : 104, b: 26, l: 52};
+  const years = Array.from(new Set(rows.map((r) => r.year))).sort((a, b) => a - b);
+  const x = d3.scaleLinear().domain(d3.extent(years)).range([m.l, w - m.r]);
+  const y = d3.scaleLinear().domain([0, d3.max(rows, (r) => r.median_price) || 1]).nice().range([h - m.b, m.t]);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h)
+    .attr('role', 'img').attr('aria-label', 'Median sale price per year by property type');
+  svg.append('g').attr('class', 'grid').selectAll('line').data(y.ticks(5)).join('line')
+    .attr('x1', m.l).attr('x2', w - m.r).attr('y1', y).attr('y2', y);
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${h - m.b})`)
+    .call(d3.axisBottom(x).ticks(Math.min(8, Math.floor(w / 70))).tickFormat(d3.format('d')).tickSizeOuter(0));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`)
+    .call(d3.axisLeft(y).ticks(5).tickFormat(gbpShort).tickSize(0).tickPadding(8)).call((g) => g.select('.domain').remove());
+  const line = d3.line().x((r) => x(r.year)).y((r) => y(r.median_price));
+  const byType = d3.group(rows, (r) => r.type);
+  const ends = [];
+  TYPES.forEach((t) => {
+    const series = (byType.get(t) || []).slice().sort((a, b) => a.year - b.year);
+    if (!series.length) return;
+    svg.append('path').datum(series).attr('fill', 'none').attr('stroke', colour(t)).attr('stroke-width', 2.25)
+      .attr('stroke-linejoin', 'round').attr('d', line);
+    const lastRow = series[series.length - 1];
+    ends.push({t, x: x(lastRow.year), y: y(lastRow.median_price), v: lastRow.median_price});
+  });
+  ends.forEach((e) => svg.append('circle').attr('cx', e.x).attr('cy', e.y).attr('r', 3.5).attr('fill', colour(e.t)));
+  if (!narrow) {
+    // Direct labels at the line ends, nudged apart so they never overlap.
+    ends.sort((a, b) => a.y - b.y);
+    ends.forEach((e, i) => { e.ly = i ? Math.max(e.y, ends[i - 1].ly + 31) : e.y; });
+    const g = svg.append('g');
+    ends.forEach((e) => {
+      const t = g.append('text').attr('class', 'endlabel').attr('x', e.x + 10).attr('y', e.ly - 2).attr('fill', colour(e.t));
+      t.append('tspan').text(LABEL[e.t]);
+      t.append('tspan').attr('x', e.x + 10).attr('dy', 13).attr('font-weight', 400).attr('fill', 'var(--color-fg-muted)').text(gbpShort(e.v));
+    });
+  }
+  const rule = svg.append('line').attr('y1', m.t).attr('y2', h - m.b).attr('stroke', 'var(--cds-chart-reference)')
+    .attr('stroke-dasharray', '3 3').attr('opacity', 0);
+  svg.append('rect').attr('x', m.l).attr('y', m.t).attr('width', w - m.l - m.r).attr('height', h - m.t - m.b)
+    .attr('fill', 'transparent')
+    .on('pointermove pointerdown', (event) => {
+      const [px] = d3.pointer(event);
+      const yr = Math.round(x.invert(px));
+      const at = rows.filter((r) => r.year === yr);
+      if (!at.length) return;
+      rule.attr('x1', x(yr)).attr('x2', x(yr)).attr('opacity', 1);
+      const lines = TYPES.map((t) => at.find((r) => r.type === t)).filter(Boolean)
+        .sort((a, b) => b.median_price - a.median_price)
+        .map((r) => `<tr><td><i style="background:${colour(r.type)}"></i>${LABEL[r.type]}</td><td>${gbp(r.median_price)}</td><td style="color:var(--color-fg-muted)">${d3.format('.3~s')(r.sales)} sales</td></tr>`);
+      showTip(event.clientX, event.clientY, `<b>${yr}</b><table>${lines.join('')}</table>`);
+    })
+    .on('pointerleave', () => { rule.attr('opacity', 0); hideTip(); });
+});
+
+dash.draw('towns-title', (el) => {
+  const q = dash.data('top_towns');
+  el.textContent = q.status === 'ok' && q.data.length ? `The most expensive towns in ${q.data[0].year}` : 'The most expensive towns';
+});
+
+dash.draw('towns', (el) => {
+  const q = dash.data('top_towns');
+  if (state(el, q)) return;
+  const year = q.data[0].year;
+  const table = document.createElement('table');
+  table.innerHTML = `<thead><tr><th class="l"></th><th class="l">Town</th><th>Median ${year}</th><th>vs ${year - 1}</th><th class="hide-sm">Sales</th></tr></thead><tbody></tbody>`;
+  const body = table.querySelector('tbody');
+  q.data.forEach((r, i) => {
+    const tr = document.createElement('tr');
+    const c = change(r.median_price, r.median_price_prev);
+    const cls = c == null || Math.abs(c) < 0.005 ? 'flat' : c > 0 ? 'up' : 'down';
+    tr.innerHTML = `<td class="l rank">${i + 1}</td><td class="l town"></td><td>${gbp(r.median_price)}</td>
+      <td><span class="chg ${cls}">${c == null ? '–' : d3.format('+.1%')(c)}</span></td><td class="hide-sm">${d3.format(',')(r.sales)}</td>`;
+    const town = tr.querySelector('.town');
+    town.textContent = titleCase(r.town);
+    const county = document.createElement('span'); county.className = 'county'; county.textContent = titleCase(r.county);
+    town.append(county);
+    body.append(tr);
+  });
+  el.replaceChildren(table);
+});
+</script>

@@ -16,6 +16,8 @@ under the top bar, full width, with [d3 v7](https://d3js.org) and `dash` already
 | `dash.colors` | the chart palette for the current light or dark theme |
 | `dash.redraw()` / `dash.reload()` | draw again / fetch every dataset again |
 | `dash.manifest` | `{slug, datasets}` |
+| `dash.api(path)` | the URL of an API path, e.g. `dash.api('dashboards/sales')`, on the server or in a static copy |
+| `dash.isStatic` | true on a static copy made by `dashsmith export`: nothing refreshes and there are no alerts |
 
 Each inline `<script>` runs in its own block scope, so two scripts may both declare `const x`. What scripts
 share goes on `window`.

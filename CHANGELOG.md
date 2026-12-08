@@ -1,3 +1,13 @@
+# dashsmith 0.8.0
+
+- `dashsmith export <dir> [--base /path/] [--only a,b]` writes a static copy of the dashboards open to everyone,
+  for any static host: home, pages, each dataset as JSON, the assets. Outdated datasets run first; spaces that
+  `access.yml` restricts are left out; alerts are not evaluated. Exit 1 when a dataset carries an error.
+- Pages take a base path (`<html data-base>`), so a project can be served under a sub-path. `dash.api(path)` and
+  `dash.isStatic` in the runtime.
+- `examples/demo`: three dashboards on the ClickHouse public playground, published daily to GitHub Pages.
+- README rewritten; `docs/export.md` and `docs/comparison.md`.
+
 # dashsmith 0.7.3
 
 - Published on PyPI: `pip install "dashsmith[all]"`. A release tag publishes the package through PyPI trusted

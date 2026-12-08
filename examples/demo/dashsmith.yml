@@ -1,0 +1,28 @@
+# A demo project: three dashboards on the public datasets of the ClickHouse playground (play.clickhouse.com).
+# It needs no credentials: `dashsmith serve` in this folder runs it as it is.
+title: dashsmith demo
+repo_url: https://github.com/becomedatadriven/dashsmith
+theme: auto
+
+dashboards_dir: dashboards
+cache_dir: .cache
+
+default_source: clickhouse
+sources:
+  clickhouse:
+    type: clickhouse
+    host: play.clickhouse.com
+    port: 443
+    secure: true
+    user: explorer
+    password: ""
+    max_execution_time: 120
+
+auth:
+  mode: none
+
+# Alert messages link here. The demo's alert writes to the application log only.
+public_url: http://127.0.0.1:8000
+notifiers:
+  log:
+    type: log

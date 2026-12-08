@@ -1,0 +1,12 @@
+title: US flight punctuality
+description: How often US domestic flights arrive on time, year by year since 2003, and by airline.
+owner: demo@example.com
+refresh: "0 6 * * *"
+
+datasets:
+  ontime_yearly:
+    description: Operated flights, share arriving less than 15 minutes late and mean arrival delay (minutes), per complete calendar year from 2003.
+    stale_after_hours: 48
+  carriers_last_year:
+    description: On-time arrival rate per reporting airline in the last complete year, for airlines with at least 10,000 operated flights.
+    stale_after_hours: 48

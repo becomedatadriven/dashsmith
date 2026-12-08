@@ -1,0 +1,43 @@
+# The public demo: examples/demo exported to a static site on GitHub Pages, every day and on each change.
+name: Demo
+
+on:
+  push:
+    branches: [main]
+    paths: ["examples/demo/**", "src/**", ".github/workflows/demo.yml"]
+  schedule:
+    - cron: "20 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Export
+        working-directory: examples/demo
+        run: uv run dashsmith export "$GITHUB_WORKSPACE/_site" --base "/${GITHUB_REPOSITORY#*/}/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: export
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

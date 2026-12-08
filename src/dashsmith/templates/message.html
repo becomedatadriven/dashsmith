@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme-default="{{ theme_default }}">
+<html lang="en" data-theme-default="{{ theme_default }}" data-base="{{ base }}"{% if static_site %} data-static{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -23,8 +23,8 @@
     <h1>{{ heading }}</h1>
     <p>{{ text }}</p>
     {% if back %}<a class="pill-btn message-home" href="{{ back[0] }}">{{ back[1] }}</a>
-    {% elif home %}<a class="pill-btn message-home" href="/">Go back home</a>{% endif %}
-    {% if user %}<p class="message-user">Signed in as {{ user }}{% if auth_mode == 'oidc' %} · <a href="/auth/logout">Sign out</a>{% endif %}</p>{% endif %}
+    {% elif home %}<a class="pill-btn message-home" href="{{ base }}">Go back home</a>{% endif %}
+    {% if user %}<p class="message-user">Signed in as {{ user }}{% if auth_mode == 'oidc' %} · <a href="{{ base }}auth/logout">Sign out</a>{% endif %}</p>{% endif %}
   </section>
 </main>
 {% include '_palette.html' %}

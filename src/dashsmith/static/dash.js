@@ -10,6 +10,11 @@
 //   dash.setLink(fragment)     -> the #fragment of the page's URL
 (function () {
   const manifest = JSON.parse(document.getElementById('dash-manifest').textContent);
+  // Links start with the page's base path; a static copy (`dashsmith export`) serves the API as .json files.
+  const root = document.documentElement;
+  const base = root.dataset.base || '/';
+  const isStatic = 'static' in root.dataset;
+  const api = (path) => `${base}api/${path}${isStatic ? '.json' : ''}`;
   const datasets = new Map();
   const calcs = new Map();
   const drawers = [];
@@ -108,7 +113,7 @@
   async function load(name) {
     datasets.set(name, {status: 'loading', data: null});
     try {
-      const res = await fetch(`/api/dashboards/${manifest.slug}/datasets/${name}`, {credentials: 'same-origin'});
+      const res = await fetch(api(`dashboards/${manifest.slug}/datasets/${name}`), {credentials: 'same-origin'});
       const body = await res.json();
       // A dataset whose first run has not finished stays loading; the top bar reloads it when the run ends.
       if (res.ok && body.status === 'pending') { datasets.set(name, {status: 'loading', data: null}); redraw(); return; }
@@ -131,6 +136,10 @@
     // Draw everything again now.
     redraw,
     manifest,
+    // The URL of an API path, e.g. api('dashboards/sales'), on the server or in a static copy.
+    api,
+    // True on a static copy: nothing refreshes and there are no alerts.
+    isStatic,
     // Defaults for params(); a page sets them before its first draw.
     setDefaults(obj) { Object.assign(defaults, obj); redraw(); },
     // The #fragment of the page's link, e.g. the open tab, so a shared link opens on it.
