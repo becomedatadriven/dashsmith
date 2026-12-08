@@ -1,3 +1,9 @@
+# dashsmith 0.7.3
+
+- Published on PyPI: `pip install "dashsmith[all]"`. A release tag publishes the package through PyPI trusted
+  publishing, next to the image on GHCR.
+- `dashsmith init` writes a `CLAUDE.md` that installs the same version from PyPI.
+
 # dashsmith 0.7.2
 
 - Home: a space folds on a click of its name. A folded space leaves the grid for one line of folded spaces above
