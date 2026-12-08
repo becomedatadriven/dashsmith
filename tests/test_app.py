@@ -314,13 +314,17 @@ def test_home_space_width_follows_its_dashboard_count(tmp_path):
         write_dashboard(root, slug, space="pair", title=slug)
     for slug in ("t1", "t2", "t3"):
         write_dashboard(root, slug, space="trio", title=slug)
+    write_space(root, "big", title="Big")
+    for i in range(7):
+        write_dashboard(root, f"b{i}", space="big", title=f"b{i}")
     with make_client(tmp_path, FakeSource()) as c:
         home = c.get("/").text
     assert '<div class="home-spaces">' in home
-    assert re.findall(r'class="home-group home-group-(\w+)" data-space="([^"]+)"', home) == [
-        ("one", "default"),
-        ("two", "pair"),
-        ("wide", "trio"),
+    assert re.findall(r'class="home-group home-span-(\w+)" data-space="([^"]+)"', home) == [
+        ("1", "default"),
+        ("all", "big"),
+        ("2", "pair"),
+        ("3", "trio"),
     ]
 
 

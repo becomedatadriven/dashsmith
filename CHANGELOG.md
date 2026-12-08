@@ -1,3 +1,9 @@
+# dashsmith 0.6.3
+
+- Home page: a space with up to six dashboards takes one column per dashboard whenever the window has that
+  many columns, so a space of three shares its row with smaller ones; a larger space, or one wider than the
+  window, takes the whole row.
+
 # dashsmith 0.6.2
 
 - Home page: spaces share one grid of card columns. A space with one or two dashboards takes that many columns
