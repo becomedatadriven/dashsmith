@@ -11,8 +11,6 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
-
 from dashsmith.sources.base import QueryError, Source, SourceConfigError, option
 
 API = "https://bigquery.googleapis.com/bigquery/v2"
@@ -61,6 +59,7 @@ class BigQuery(Source):
         super().__init__(name)
         try:
             import google.auth.transport.requests
+            import httpx
             from google.oauth2 import service_account
         except ImportError as exc:  # pragma: no cover - depends on the install
             raise SourceConfigError('BigQuery needs the bigquery extra: pip install "dashsmith[bigquery]"') from exc
@@ -70,6 +69,7 @@ class BigQuery(Source):
         self.location = location
         self.max_bytes_billed = max_bytes_billed
         self.timeout = timeout
+        self._httpx = httpx
         self._client = httpx.Client(timeout=httpx.Timeout(timeout + 60, connect=10))
 
     @classmethod
@@ -96,7 +96,7 @@ class BigQuery(Source):
     def _call(self, method: str, url: str, **kwargs) -> dict:
         try:
             response = self._client.request(method, url, headers=self._headers(), **kwargs)
-        except httpx.HTTPError as exc:
+        except self._httpx.HTTPError as exc:
             raise QueryError(f"BigQuery unreachable: {exc}") from exc
         body = response.json() if response.content else {}
         if response.status_code != 200 or "errorResult" in body.get("status", {}):

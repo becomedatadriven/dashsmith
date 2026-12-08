@@ -9,6 +9,8 @@ on a laptop without the BigQuery key.
 
 ## clickhouse
 
+Needs the `clickhouse` extra (the image has it).
+
 | Option | Default | |
 |---|---|---|
 | `host` | required | |

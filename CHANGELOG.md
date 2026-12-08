@@ -1,3 +1,10 @@
+# dashsmith 0.5.0
+
+- ClickHouse is the `clickhouse` extra, like BigQuery and Postgres: a bare `pip install dashsmith` installs no
+  source driver. A project adds the extras of the sources it uses to its install, e.g. `dashsmith[clickhouse]`
+  or `dashsmith[clickhouse,bigquery]`; `dashsmith sources` names the one a source is missing, and a ClickHouse
+  source without it fails with the install line. The image installs `all` and is unchanged.
+
 # dashsmith 0.4.0
 
 - A theme button in the top bar: auto (the system's), light or dark, kept in each person's browser. `theme` in

@@ -21,34 +21,35 @@ dashboards/
 - **Any page you want.** No widget grid: the page is HTML with d3 and the `dash` runtime.
 - **Python when SQL is not enough.** A transform reads other datasets and returns rows: a forecast, a model,
   rules over several result sets.
-- **Your warehouse.** ClickHouse, BigQuery and Postgres built in; other sources are plugins (see
-  [docs/sources.md](docs/sources.md)).
+- **Your warehouse.** ClickHouse, BigQuery and Postgres built in, each driver an extra; other sources are
+  plugins (see [docs/sources.md](docs/sources.md)).
 - **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
   (Google, Okta, Entra…) built in.
 
 ## Quick start
 
 ```bash
-pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.4.0"
+pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.5.0"
 dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
 ```
 
-`all` installs every extra; pick only the ones you use instead, e.g. `dashsmith[postgres]` or
-`dashsmith[bigquery,postgres]`. ClickHouse needs none.
+Each source's driver is an extra, and a bare `dashsmith` installs none. `all` installs every extra; pick only
+the ones you use instead, e.g. `dashsmith[clickhouse]` or `dashsmith[clickhouse,bigquery]`.
 
 | Extra | Installs | For |
 |---|---|---|
+| `clickhouse` | httpx | `type: clickhouse` |
 | `postgres` | psycopg | `type: postgres` |
-| `bigquery` | google-auth | `type: bigquery` |
+| `bigquery` | google-auth, httpx | `type: bigquery` |
 | `oidc` | authlib | `auth.mode: oidc` |
 
 `dashsmith sources` lists every source type and names the extra a missing driver needs.
 
-`init` creates a project that reads ClickHouse's public playground, so it works without credentials: a
-`dashsmith.yml`, a first dashboard, a `Dockerfile` and a `CLAUDE.md` that teaches an AI assistant how to write
-dashboards here.
+`init` creates a project that reads ClickHouse's public playground (the `clickhouse` extra), so it works
+without credentials: a `dashsmith.yml`, a first dashboard, a `Dockerfile` and a `CLAUDE.md` that teaches an AI
+assistant how to write dashboards here.
 
 ## From a claude.ai artifact
 
@@ -107,7 +108,7 @@ artifact over: [docs/porting-artifacts.md](docs/porting-artifacts.md).
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.4.0
+FROM ghcr.io/becomedatadriven/dashsmith:0.5.0
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```
