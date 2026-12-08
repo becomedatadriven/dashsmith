@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -5,7 +6,7 @@ import pytest
 from dashsmith.config import Settings
 from dashsmith.registry import DashboardError, Space, load_dashboard, load_spaces
 from dashsmith.validate import validate
-from tests.conftest import load, load_root, write_dashboard, write_space
+from tests.conftest import load, load_root, write_alert, write_dashboard, write_space
 
 SCAFFOLD = Path(__file__).resolve().parent.parent / "src" / "dashsmith" / "scaffold" / "dashboards"
 
@@ -267,3 +268,129 @@ def test_only_filters_by_slug_inside_spaces(tmp_path):
     ds = load_root(tmp_path, only={"budget"})
     assert list(ds) == ["budget"]
     assert ds["budget"].space == "finance"
+
+
+ALERT = """
+    INPUTS = ["rows"]
+
+    def check(rows):
+        return []
+"""
+
+
+def alert_dashboard(tmp_path, alerts: dict | None = None, slug: str = "demo"):
+    entries = {"over_budget": {"notify": ["local"]}} if alerts is None else alerts
+    return write_dashboard(tmp_path, slug, alerts=entries)
+
+
+def test_alert_is_loaded_with_its_routing(tmp_path):
+    folder = alert_dashboard(
+        tmp_path, {"over_budget": {"notify": ["local"], "owners": ["someone@example.com"], "remind_every": "4h"}}
+    )
+    write_alert(folder, "over_budget", ALERT)
+    alert = load(folder).alerts["over_budget"]
+    assert alert.title == "Over budget"
+    assert alert.inputs == ("rows",)
+    assert alert.notify == ("local",)
+    assert alert.owners == ("someone@example.com",)
+    assert alert.remind_every == timedelta(hours=4)
+    assert alert.takes_now is False
+    assert alert.check(rows=[]) == []
+
+
+def test_alert_defaults_and_now(tmp_path):
+    folder = alert_dashboard(
+        tmp_path, {"late": {"notify": ["local"]}, "quiet": {"notify": ["local"], "remind_every": "never"}}
+    )
+    write_alert(
+        folder, "late", 'TITLE = "Data is late"\nINPUTS = ["rows"]\n\ndef check(rows, *, now):\n    return []\n'
+    )
+    write_alert(folder, "quiet", ALERT)
+    d = load(folder)
+    assert d.alerts["late"].title == "Data is late"
+    assert d.alerts["late"].takes_now is True
+    assert d.alerts["late"].remind_every == timedelta(hours=24)
+    assert d.alerts["quiet"].remind_every is None
+
+
+def test_alert_without_entry_is_error(tmp_path):
+    folder = alert_dashboard(tmp_path, {})
+    write_alert(folder, "over_budget", ALERT)
+    with pytest.raises(DashboardError, match="alerts/over_budget.py has no entry under 'alerts'"):
+        load(folder)
+
+
+def test_entry_without_file_is_error(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    with pytest.raises(DashboardError, match="no alerts/over_budget.py"):
+        load(folder)
+
+
+@pytest.mark.parametrize(
+    "entry, message",
+    [
+        ({"notify": []}, "notify"),
+        ({"notify": "local"}, "notify"),
+        ({"notify": [1]}, "notify"),
+        ({}, "notify"),
+        ({"notify": ["local"], "owners": "a@example.com"}, "owners"),
+        ({"notify": ["local"], "channel": "x"}, "unknown keys"),
+        ("local", "mapping"),
+    ],
+)
+def test_bad_alert_entry_is_error(tmp_path, entry, message):
+    folder = alert_dashboard(tmp_path, {"over_budget": entry})
+    write_alert(folder, "over_budget", ALERT)
+    with pytest.raises(DashboardError, match=message):
+        load(folder)
+
+
+@pytest.mark.parametrize("value", ["soon", "0h", "24", 24])
+def test_bad_remind_every_is_error(tmp_path, value):
+    folder = alert_dashboard(tmp_path, {"over_budget": {"notify": ["local"], "remind_every": value}})
+    write_alert(folder, "over_budget", ALERT)
+    with pytest.raises(DashboardError, match="remind_every"):
+        load(folder)
+
+
+def test_alert_unknown_input_is_error(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    write_alert(folder, "over_budget", 'INPUTS = ["ghost"]\n\ndef check(ghost):\n    return []\n')
+    with pytest.raises(DashboardError, match=r"over_budget reads unknown datasets: \['ghost'\]"):
+        load(folder)
+
+
+@pytest.mark.parametrize(
+    "body, message",
+    [
+        ("def check(rows):\n    return []\n", "INPUTS"),
+        ('INPUTS = ["rows"]\n', "check"),
+        ('INPUTS = ["rows"]\nTITLE = 3\n\ndef check(rows):\n    return []\n', "TITLE"),
+        ("import no_such_module_xyz\n", "fails to import"),
+    ],
+)
+def test_broken_alert_module_is_error(tmp_path, body, message):
+    folder = alert_dashboard(tmp_path)
+    write_alert(folder, "over_budget", body)
+    with pytest.raises(DashboardError, match=message):
+        load(folder)
+
+
+def test_alert_helpers_not_alerts(tmp_path):
+    folder = alert_dashboard(tmp_path, slug="alert-helpers")
+    write_alert(folder, "_limits", "LIMIT = 100\n")
+    write_alert(
+        folder,
+        "over_budget",
+        'from ._limits import LIMIT\n\nINPUTS = ["rows"]\n\ndef check(rows):\n    return [LIMIT]\n',
+    )
+    d = load(folder)
+    assert list(d.alerts) == ["over_budget"]
+    assert d.alerts["over_budget"].check(rows=[]) == [100]
+
+
+def test_alert_name_must_be_snake_case(tmp_path):
+    folder = alert_dashboard(tmp_path, {"Over-budget": {"notify": ["local"]}})
+    write_alert(folder, "Over-budget", ALERT)
+    with pytest.raises(DashboardError, match="snake_case"):
+        load(folder)

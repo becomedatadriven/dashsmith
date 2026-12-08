@@ -1,6 +1,8 @@
 """Runs each dataset on its cron schedule, one at a time, and stores the results.
 
 A query runs on its data source; a Python transform runs here on the stored rows of its inputs, after them.
+After a pass, the alerts that read a dataset of the pass are evaluated; every scheduler tick lets the alert
+engine retry deliveries and send due reminders.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
@@ -16,6 +19,9 @@ from croniter import croniter
 from dashsmith.registry import Dashboard
 from dashsmith.sources import QueryError, Source
 from dashsmith.store import Store
+
+if TYPE_CHECKING:
+    from dashsmith.alerting.engine import AlertEngine
 
 log = logging.getLogger("dashsmith.refresher")
 
@@ -35,10 +41,17 @@ def next_fire(cron: str, at: datetime, timezone: str = "UTC") -> datetime:
 
 
 class Refresher:
-    def __init__(self, dashboards: dict[str, Dashboard], store: Store, sources: dict[str, Source]):
+    def __init__(
+        self,
+        dashboards: dict[str, Dashboard],
+        store: Store,
+        sources: dict[str, Source],
+        engine: AlertEngine | None = None,
+    ):
         self.dashboards = dashboards
         self.store = store
         self.sources = sources
+        self.engine = engine
         self.running: tuple[str, str] | None = None
         # Datasets waiting to run, per dashboard; the queue holds each dashboard at most once.
         self._pending: dict[str, set[str]] = {}
@@ -143,11 +156,16 @@ class Refresher:
             dashboard = self.dashboards[slug]
             # A refreshed input makes every transform that reads it run again, after it.
             names = dashboard.downstream(self._pending.pop(slug, set()))
+            ran: set[str] = set()
             try:
                 for name in dashboard.datasets:
                     if name in names:
                         self.running = (slug, name)
                         await asyncio.to_thread(self.run_dataset, dashboard, name)
+                        ran.add(name)
+                self.running = None
+                if self.engine is not None and ran:
+                    await asyncio.to_thread(self.engine.evaluate_affected, dashboard, ran)
             except Exception:
                 log.exception("refresh of %s stopped", slug)
             finally:
@@ -176,11 +194,16 @@ class Refresher:
                 self.enqueue(slug, stale, reason="startup")
 
     async def scheduler(self, tick_seconds: float = 30) -> None:
-        """Runs each dataset on its cron, from now on."""
+        """Runs each dataset on its cron, from now on, and ticks the alert engine."""
         self.schedule(now_utc())
         while True:
             await asyncio.sleep(tick_seconds)
             self.schedule(now_utc())
+            if self.engine is not None:
+                try:
+                    await asyncio.to_thread(self.engine.tick)
+                except Exception:
+                    log.exception("alert tick failed")
 
     def next_run(self, slug: str, name: str | None = None) -> datetime | None:
         """The next scheduled run of one dataset, or the earliest among the dashboard's."""

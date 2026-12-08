@@ -20,8 +20,11 @@ from fastapi.templating import Jinja2Templates
 
 from dashsmith import __version__
 from dashsmith.access import Access, load_access
+from dashsmith.alerting.engine import AlertEngine
+from dashsmith.alerting.files import FileStateStore
 from dashsmith.auth import Auth
 from dashsmith.config import Settings
+from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, now_utc
 from dashsmith.registry import DEFAULT_SPACE, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
@@ -78,9 +81,15 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
         dashboards = load_all(
             settings.dashboards_dir, set(settings.only) or None, set(sources), settings.default_source
         )
-        refresher = Refresher(dashboards, Store(settings.cache_dir), sources)
+        store = Store(settings.cache_dir)
+        engine = AlertEngine(
+            dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
+        )
+        warn_orphaned_alerts(engine)
+        refresher = Refresher(dashboards, store, sources, engine=engine)
         app.state.dashboards = dashboards
         app.state.refresher = refresher
+        app.state.engine = engine
         refresher.startup(now_utc())
         tasks = [asyncio.create_task(refresher.worker())]
         if settings.scheduler:
@@ -95,6 +104,29 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
                     await task
             for source in sources.values():
                 source.close()
+
+    def build_alert_notifiers():
+        """The notifiers of dashsmith.yml; one that cannot be built is logged and left out, so every delivery to it
+        fails and is retried."""
+        notifiers = build_notifiers(settings.notifiers, strict=False)
+        for name in settings.notifiers:
+            if name not in notifiers:
+                log.error(
+                    "notifier %s could not be built (run `dashsmith validate`); alerts naming it fail to send", name
+                )
+        return notifiers
+
+    def warn_orphaned_alerts(engine: AlertEngine) -> None:
+        """Warn about alert state with open episodes whose alert is not configured; nothing is sent for them."""
+        for (slug, name), keys in engine.orphaned().items():
+            if settings.only and slug not in settings.only:
+                continue
+            log.warning(
+                "alert state %s/%s has open episodes (%s) but no such alert is configured; it is ignored",
+                slug,
+                name,
+                ", ".join(keys),
+            )
 
     def warn_open_spaces(access: Access) -> None:
         """Warn when access.yml restricts spaces the auth mode cannot protect."""

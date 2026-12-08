@@ -1,0 +1,523 @@
+import asyncio
+import json
+import textwrap
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from dashsmith.alerting import lifecycle as lc
+from dashsmith.alerting.engine import AlertEngine
+from dashsmith.alerting.files import FileStateStore
+from dashsmith.notifiers import Notifier, NotifyError
+from dashsmith.refresher import Refresher
+from dashsmith.store import Store
+from tests.conftest import FakeSource, load_root, write_alert, write_dashboard
+
+NOW = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+SLUG = "cloud-costs"
+URL = "https://dashboards.example.com"
+
+OVER_BUDGET = """
+    INPUTS = ["spend"]
+    TITLE = "Cloud spend over budget"
+
+    def check(spend):
+        items = []
+        for r in spend:
+            if r["amount"] > 100:
+                item = {"key": r["provider"], "summary": f"{r['provider']} at {r['amount']}"}
+                if "as_of" in r:
+                    item["as_of"] = r["as_of"]
+                items.append(item)
+        return items
+"""
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, **kw):
+        self.now += timedelta(**kw)
+
+
+class Recorder(Notifier):
+    """Records every call; the first `fail` calls raise `exc`."""
+
+    type = "recorder"
+
+    def __init__(self, name, fail=0, exc=NotifyError):
+        super().__init__(name)
+        self.calls = []
+        self.fail = fail
+        self.exc = exc
+        self.count = 0
+
+    @classmethod
+    def from_config(cls, name, options):
+        return cls(name)
+
+    def _attempt(self):
+        if self.fail:
+            self.fail -= 1
+            raise self.exc(f"{self.name} is down")
+
+    def send(self, message):
+        self._attempt()
+        self.count += 1
+        self.calls.append(("send", None, message))
+        return {"id": f"{self.name}-{self.count}"}
+
+    def reply(self, parent, message):
+        self._attempt()
+        self.count += 1
+        self.calls.append(("reply", parent, message))
+        return {"id": f"{self.name}-{self.count}"}
+
+    def update(self, parent, message):
+        self.calls.append(("update", parent, message))
+
+    def headlines(self):
+        return [(what, m.headline) for what, _, m in self.calls]
+
+
+class Harness:
+    def __init__(self, tmp_path, body=OVER_BUDGET, notify=("a",), owners=(), remind="24h", notifiers=None):
+        entry = {"notify": list(notify), "remind_every": remind}
+        if owners:
+            entry["owners"] = list(owners)
+        folder = write_dashboard(
+            tmp_path / "dashboards",
+            SLUG,
+            queries={"spend": "SELECT 1"},
+            title="Cloud costs",
+            alerts={"over_budget": entry},
+        )
+        write_alert(folder, "over_budget", body)
+        self.dashboards = load_root(tmp_path / "dashboards")
+        self.dashboard = self.dashboards[SLUG]
+        self.alert = self.dashboard.alerts["over_budget"]
+        self.store = Store(tmp_path / "cache")
+        self.states = FileStateStore(tmp_path / "cache")
+        self.notifiers = notifiers or {name: Recorder(name) for name in notify}
+        self.clock = Clock()
+        self.engine = AlertEngine(self.dashboards, self.store, self.states, self.notifiers, URL, clock=self.clock)
+
+    def spend(self, *amounts, error=None, **extra):
+        rows = [{"provider": p, "amount": a, **extra} for p, a in amounts]
+        self.store.write(
+            SLUG,
+            "spend",
+            {"rows": rows, "refreshed_at": "2026-12-07T06:00:00+00:00", "attempted_at": "x", "error": error},
+        )
+
+    def evaluate(self, dashboard=None):
+        dashboard = dashboard or self.dashboard
+        self.engine.evaluate(dashboard, dashboard.alerts["over_budget"])
+
+    def state(self, key):
+        return self.states.load((SLUG, "over_budget", key))
+
+
+def test_fire_then_reminder_then_resolve_thread(tmp_path):
+    h = Harness(tmp_path)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert a.headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+    fire = a.calls[0][2]
+    assert fire.kind == "fire"
+    assert fire.lines[0] == "AWS at 150"
+    assert ("See the dashboard", f"{URL}/d/{SLUG}/") in fire.links
+    assert ("Acknowledge", f"{URL}/d/{SLUG}/alerts/#over_budget/AWS") in fire.links
+    assert h.state("AWS").state == lc.FIRING
+    assert h.state("AWS").refs == {"a": {"id": "a-1"}}
+
+    h.clock.advance(hours=23)
+    h.engine.tick()
+    assert len(a.calls) == 1
+
+    h.clock.advance(hours=1)
+    h.engine.tick()
+    assert a.calls[1][:2] == ("reply", {"id": "a-1"})
+    assert a.calls[2][:2] == ("update", {"id": "a-1"})
+    assert a.calls[1][2] is a.calls[2][2]
+    assert a.calls[1][2].headline == "[STILL FIRING 24h] Cloud spend over budget — AWS"
+    h.engine.tick()
+    assert len(a.calls) == 3
+
+    h.clock.advance(hours=2)
+    h.spend(("AWS", 50))
+    h.evaluate()
+    assert [c[:2] for c in a.calls[3:]] == [("reply", {"id": "a-1"}), ("update", {"id": "a-1"})]
+    resolved = a.calls[3][2]
+    assert resolved.headline == "[RESOLVED] Cloud spend over budget — AWS is back"
+    assert "Fired for 26h; last: AWS at 150" in resolved.lines
+    assert not any(label == "Acknowledge" for label, _ in resolved.links)
+    assert h.state("AWS").state == lc.NORMAL
+
+
+def test_two_keys_have_separate_episodes(tmp_path):
+    h = Harness(tmp_path)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150), ("GCP", 200))
+    h.evaluate()
+    assert sorted(a.headlines()) == [
+        ("send", "[FIRING] Cloud spend over budget — AWS"),
+        ("send", "[FIRING] Cloud spend over budget — GCP"),
+    ]
+    gcp_ref = h.state("GCP").refs["a"]
+    assert gcp_ref != h.state("AWS").refs["a"]
+
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert [c[:2] for c in a.calls[2:]] == [("reply", gcp_ref), ("update", gcp_ref)]
+    assert a.calls[2][2].headline == "[RESOLVED] Cloud spend over budget — GCP is back"
+    assert h.state("AWS").state == lc.FIRING
+    assert h.state("GCP").state == lc.NORMAL
+
+
+def test_failed_send_retries_on_tick_without_duplicate(tmp_path):
+    notifiers = {"a": Recorder("a"), "b": Recorder("b", fail=2)}
+    h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert len(notifiers["a"].calls) == 1 and notifiers["b"].calls == []
+    assert h.state("AWS") is None
+
+    h.engine.tick()
+    assert h.state("AWS") is None
+    h.clock.advance(minutes=1)
+    h.engine.tick()
+    assert len(notifiers["a"].calls) == 1
+    assert notifiers["b"].headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+    state = h.state("AWS")
+    assert state.state == lc.FIRING
+    assert state.firing_since == NOW
+    assert state.refs == {"a": {"id": "a-1"}, "b": {"id": "b-1"}}
+    assert h.states.load_pending((SLUG, "over_budget", "AWS")) is None
+
+    h.engine.tick()
+    h.evaluate()
+    assert len(notifiers["a"].calls) == 1 and len(notifiers["b"].calls) == 1
+
+
+def test_pending_delivery_is_retried_before_a_new_evaluation(tmp_path):
+    notifiers = {"a": Recorder("a"), "b": Recorder("b", fail=1)}
+    h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.clock.advance(minutes=5)
+    h.evaluate()
+    assert len(notifiers["a"].calls) == 1 and len(notifiers["b"].calls) == 1
+    assert h.state("AWS").firing_since == NOW
+
+
+def test_input_error_freezes_state_and_notifies_once(tmp_path):
+    h = Harness(tmp_path)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    for _ in range(3):
+        h.clock.advance(minutes=10)
+        h.spend(("AWS", 50), error="Code: 241. MEMORY_LIMIT_EXCEEDED")
+        h.evaluate()
+        h.engine.tick()
+    assert [what for what, _ in a.headlines()] == ["send", "send"]
+    error = a.calls[1][2]
+    assert error.kind == "error"
+    assert error.headline.startswith("[ERROR] Cloud spend over budget on Cloud costs: ")
+    assert "MEMORY_LIMIT_EXCEEDED" in error.headline
+    assert h.state("AWS").state == lc.FIRING
+    assert h.states.read_meta(SLUG, "over_budget")["error"]
+
+    h.spend(("AWS", 50))
+    h.evaluate()
+    assert a.headlines()[2:] == [
+        ("send", "[ERROR CLEARED] Cloud spend over budget on Cloud costs evaluates again"),
+        ("reply", "[RESOLVED] Cloud spend over budget — AWS is back"),
+        ("update", "[RESOLVED] Cloud spend over budget — AWS is back"),
+    ]
+    assert h.states.read_meta(SLUG, "over_budget")["error"] is None
+
+
+def test_error_notice_is_retried_on_tick(tmp_path):
+    notifiers = {"a": Recorder("a", fail=1)}
+    h = Harness(tmp_path, notifiers=notifiers)
+    h.spend(("AWS", 50), error="boom")
+    h.evaluate()
+    assert notifiers["a"].calls == []
+    assert h.states.read_meta(SLUG, "over_budget")["pending_error_kind"] == "error"
+    h.engine.tick()
+    assert notifiers["a"].headlines() == [
+        ("send", "[ERROR] Cloud spend over budget on Cloud costs: input spend failed: boom")
+    ]
+    h.engine.tick()
+    assert len(notifiers["a"].calls) == 1
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "None",
+        "[1]",
+        '[{"key": "AWS"}]',
+        '[{"key": 1, "summary": "x"}]',
+        '[{"key": "", "summary": "x"}]',
+        '[{"key": "AWS", "summary": "x"}, {"key": "AWS", "summary": "y"}]',
+        '[{"key": "k" * 201, "summary": "x"}]',
+        "1 / 0",
+    ],
+)
+def test_malformed_check_result_is_an_error(tmp_path, result):
+    h = Harness(tmp_path, body=f'INPUTS = ["spend"]\n\ndef check(spend):\n    return {result}\n')
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert len(a.calls) == 1
+    assert a.calls[0][2].headline.startswith("[ERROR] Over budget on Cloud costs: ")
+    assert h.states.read_meta(SLUG, "over_budget")["error"]
+    assert h.states.load_all(SLUG, "over_budget") == {}
+
+
+def test_key_of_200_characters_is_fine(tmp_path):
+    key = "k" * 200
+    h = Harness(
+        tmp_path, body=f'INPUTS = ["spend"]\n\ndef check(spend):\n    return [{{"key": "{key}", "summary": "x"}}]\n'
+    )
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert h.state(key).state == lc.FIRING
+
+
+def test_check_receives_now(tmp_path):
+    body = 'INPUTS = ["spend"]\n\ndef check(spend, *, now):\n    return [{"key": now.isoformat(), "summary": "x"}]\n'
+    h = Harness(tmp_path, body=body)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert h.state(NOW.isoformat()).state == lc.FIRING
+
+
+def test_as_of_in_message(tmp_path):
+    h = Harness(tmp_path)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert "Cloud costs · data through 2026-12-07" in a.calls[0][2].lines
+
+    h.spend(("GCP", 150), as_of="2026-11-30")
+    h.evaluate()
+    fire = next(m for what, _, m in a.calls if m.headline.endswith("GCP"))
+    assert "Cloud costs · data through 2026-11-30" in fire.lines
+
+
+def test_owner_mentions_passed(tmp_path):
+    h = Harness(tmp_path, owners=("someone@example.com", "other@example.com"))
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    fire = a.calls[0][2]
+    assert fire.mentions == ("someone@example.com", "other@example.com")
+    assert "Owners: someone@example.com, other@example.com" in fire.lines
+
+    h.spend(("AWS", 50))
+    h.evaluate()
+    resolved = a.calls[-1][2]
+    assert resolved.mentions == ()
+    assert not any(line.startswith("Owners:") for line in resolved.lines)
+
+
+def test_notifier_added_mid_episode_gets_send(tmp_path):
+    notifiers = {"a": Recorder("a"), "b": Recorder("b"), "c": Recorder("c")}
+    h = Harness(tmp_path, notify=("a", "c"), notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    rerouted = replace(h.dashboard, alerts={"over_budget": replace(h.alert, notify=("a", "b"))})
+    h.clock.advance(hours=25)
+    h.evaluate(rerouted)
+    assert [what for what, _ in notifiers["a"].headlines()] == ["send", "reply", "update"]
+    assert notifiers["b"].headlines() == [("send", "[STILL FIRING 25h] Cloud spend over budget — AWS")]
+    assert len(notifiers["c"].calls) == 1
+    assert h.state("AWS").refs == {"a": {"id": "a-1"}, "b": {"id": "b-1"}}
+
+
+def test_unavailable_notifier_records_a_failure_each_try(tmp_path):
+    notifiers = {"a": Recorder("a")}
+    h = Harness(tmp_path, notify=("a", "gone"), notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.engine.tick()
+    assert len(notifiers["a"].calls) == 1
+    assert h.state("AWS") is None
+    assert h.states.load_pending((SLUG, "over_budget", "AWS"))["delivered"] == {"a": {"id": "a-1"}}
+
+
+def test_ack_holds_reminder_and_resolved_carries_ack_line(tmp_path):
+    h = Harness(tmp_path)
+    a = h.notifiers["a"]
+    h.spend(("GCP", 150))
+    h.evaluate()
+    with pytest.raises(lc.NotFiring):
+        h.engine.acknowledge(h.dashboard, "over_budget", "AWS", "someone@example.com", "x")
+
+    h.clock.advance(hours=1)
+    acked = h.engine.acknowledge(h.dashboard, "over_budget", "GCP", "someone@example.com", "known, fixing")
+    assert acked.ack.by == "someone@example.com"
+    assert h.state("GCP").ack == acked.ack
+    assert [c[:2] for c in a.calls[1:]] == [("reply", {"id": "a-1"}), ("update", {"id": "a-1"})]
+    ack_line = "Acknowledged 2026-12-08 10:00 UTC by someone@example.com: known, fixing"
+    assert a.calls[1][2].headline == "[ACKED] Cloud spend over budget — GCP"
+    assert ack_line in a.calls[1][2].lines
+
+    h.clock.advance(hours=48)
+    h.engine.tick()
+    h.evaluate()
+    assert len(a.calls) == 3
+
+    h.spend(("GCP", 50))
+    h.evaluate()
+    resolved = a.calls[3][2]
+    assert resolved.headline == "[RESOLVED] Cloud spend over budget — GCP is back"
+    assert ack_line in resolved.lines
+
+    h.spend(("GCP", 150))
+    h.evaluate()
+    assert h.state("GCP").ack is None
+    h.clock.advance(hours=24)
+    h.engine.tick()
+    assert a.calls[-1][2].headline == "[STILL FIRING 24h] Cloud spend over budget — GCP"
+
+
+def test_ack_is_saved_when_sending_fails(tmp_path):
+    notifiers = {"a": Recorder("a")}
+    h = Harness(tmp_path, notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    notifiers["a"].fail = 5
+    acked = h.engine.acknowledge(h.dashboard, "over_budget", "AWS", "someone@example.com", "on it")
+    assert h.state("AWS").ack == acked.ack
+
+
+def test_events_log_newest_first(tmp_path):
+    h = Harness(tmp_path)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.engine.acknowledge(h.dashboard, "over_budget", "AWS", "someone@example.com", "on it")
+    h.spend(("AWS", 50))
+    h.evaluate()
+    events = h.states.events(SLUG)
+    assert [e["kind"] for e in events] == ["resolved", "acked", "fire"]
+    assert events[1]["by"] == "someone@example.com"
+    assert "by" not in events[0]
+    assert events[2]["alert"] == "over_budget" and events[2]["key"] == "AWS"
+    assert events[2]["text"].startswith("[FIRING] Cloud spend over budget — AWS\n")
+    assert h.states.events(SLUG, limit=1) == events[:1]
+
+
+def test_events_log_keeps_the_last_thousand(tmp_path):
+    states = FileStateStore(tmp_path)
+    for i in range(1201):
+        states.append_event(SLUG, {"n": i})
+    lines = (tmp_path / "_alerts" / SLUG / "events.jsonl").read_text().splitlines()
+    assert len(lines) == 1000
+    assert json.loads(lines[-1]) == {"n": 1200}
+    assert states.events(SLUG, limit=2) == [{"n": 1200}, {"n": 1199}]
+
+
+def test_state_file_round_trip(tmp_path):
+    states = FileStateStore(tmp_path)
+    key = (SLUG, "over_budget", "a/b ü")
+    state = lc.InstanceState(state=lc.FIRING, firing_since=NOW, last_notified_at=NOW, last_payload={"summary": "x"})
+    states.save(key, state)
+    states.save_pending(key, {"kind": "reminder"})
+    states.write_meta(SLUG, "over_budget", {**states.read_meta(SLUG, "over_budget"), "error": "e"})
+    again = FileStateStore(tmp_path)
+    assert again.load(key) == state
+    assert again.load_pending(key) == {"kind": "reminder"}
+    assert again.load_all() == {key: state}
+    assert again.load_all(SLUG, "other") == {}
+    assert again.read_meta(SLUG, "over_budget")["error"] == "e"
+    again.clear_pending(key)
+    assert again.load_pending(key) is None
+    assert again.load(key) == state
+    assert list((tmp_path / "_alerts" / SLUG).iterdir()) == [tmp_path / "_alerts" / SLUG / "over_budget.json"]
+
+
+def test_engine_never_raises_from_tick(tmp_path, monkeypatch):
+    notifiers = {"a": Recorder("a", fail=10, exc=RuntimeError)}
+    h = Harness(tmp_path, notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.engine.evaluate_affected(h.dashboard, {"spend"})
+    h.engine.tick()
+    assert h.state("AWS") is None
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(h.states, "load_all", broken)
+    monkeypatch.setattr(h.states, "read_meta", broken)
+    h.engine.tick()
+    h.engine.evaluate_affected(h.dashboard, {"spend"})
+
+
+def test_evaluate_affected_only_runs_alerts_reading_a_refreshed_input(tmp_path):
+    h = Harness(tmp_path)
+    h.spend(("AWS", 150))
+    h.engine.evaluate_affected(h.dashboard, {"other"})
+    assert h.notifiers["a"].calls == []
+    h.engine.evaluate_affected(h.dashboard, {"spend", "other"})
+    assert len(h.notifiers["a"].calls) == 1
+
+
+def test_orphaned_state_is_reported(tmp_path):
+    h = Harness(tmp_path)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.states.save(("gone", "old_alert", "x"), lc.InstanceState(state=lc.FIRING, firing_since=NOW))
+    h.states.save(("gone", "quiet", "x"), lc.InstanceState())
+    assert h.engine.orphaned() == {("gone", "old_alert"): ["x"]}
+
+
+TOTALS = """
+    INPUTS = ["rows"]
+
+    def build(rows):
+        return [{"total": sum(r["x"] for r in rows)}]
+"""
+
+WATCH_TOTAL = """
+    INPUTS = ["totals"]
+    CALLS = []
+
+    def check(totals):
+        CALLS.append(totals)
+        return [{"key": "total", "summary": f"total {totals[0]['total']}"}] if totals[0]["total"] > 5 else []
+"""
+
+
+def test_refresh_triggers_alert_evaluation(tmp_path):
+    folder = write_dashboard(
+        tmp_path / "dashboards", "alert-refresh", queries={"rows": "SELECT 1 AS x"}, alerts={"big": {"notify": ["a"]}}
+    )
+    (folder / "transforms").mkdir()
+    (folder / "transforms" / "totals.py").write_text(textwrap.dedent(TOTALS))
+    write_alert(folder, "big", WATCH_TOTAL)
+    dashboards = load_root(tmp_path / "dashboards")
+    store = Store(tmp_path / "cache")
+    a = Recorder("a")
+    engine = AlertEngine(dashboards, store, FileStateStore(tmp_path / "cache"), {"a": a}, URL)
+    r = Refresher(dashboards, store, {"warehouse": FakeSource({"SELECT 1 AS x": [{"x": 2}, {"x": 5}]})}, engine=engine)
+
+    async def go():
+        worker = asyncio.create_task(r.worker())
+        r.enqueue("alert-refresh", ["rows"])
+        await r._queue.join()
+        worker.cancel()
+
+    asyncio.run(go())
+    assert dashboards["alert-refresh"].alerts["big"].check.__globals__["CALLS"] == [[{"total": 7}]]
+    assert a.headlines() == [("send", "[FIRING] Big — total")]

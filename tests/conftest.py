@@ -69,3 +69,11 @@ def write_dashboard(
     for name, sql in (queries or {"rows": "SELECT 1 AS x"}).items():
         (folder / "queries" / f"{name}.sql").write_text(sql)
     return folder
+
+
+def write_alert(folder: Path, name: str, body: str) -> Path:
+    """alerts/<name>.py in a dashboard folder, from an indented source string."""
+    (folder / "alerts").mkdir(exist_ok=True)
+    path = folder / "alerts" / f"{name}.py"
+    path.write_text(textwrap.dedent(body))
+    return path
