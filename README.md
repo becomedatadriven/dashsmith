@@ -40,7 +40,7 @@ dashboards/
 ## Quick start
 
 ```bash
-pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.6.1"
+pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.7.0"
 dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
@@ -129,7 +129,7 @@ Full reference: [docs/configuration.md](docs/configuration.md). Authentication:
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.6.1
+FROM ghcr.io/becomedatadriven/dashsmith:0.7.0
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```

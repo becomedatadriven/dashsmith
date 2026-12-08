@@ -104,13 +104,17 @@ def instance_view(key: str, state: InstanceState) -> dict:
     }
 
 
-def same_origin(request: Request) -> bool:
-    """True when the request's Origin, or its Referer when there is no Origin, names the host it was sent to."""
+def same_origin(request: Request, public_url: str = "") -> bool:
+    """True when the host in the request's Origin, or its Referer when there is no Origin, is the host the request
+    was sent to (its Host header) or the host of `public_url`, when one is set."""
     source = request.headers.get("origin") or request.headers.get("referer")
     if not source:
         return False
     host = urlsplit(source).netloc.lower()
-    return bool(host) and host == request.headers.get("host", "").lower()
+    allowed = {request.headers.get("host", "").lower()}
+    if public_url:
+        allowed.add(urlsplit(public_url).netloc.lower())
+    return bool(host) and host in allowed
 
 
 def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Source]] | None = None) -> FastAPI:
@@ -457,7 +461,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
     @app.post("/d/{slug}/alerts/{alert}/ack")
     async def acknowledge(request: Request, slug: str, alert: str):
         user = user_email(request)
-        if not same_origin(request):
+        if not same_origin(request, settings.public_url):
             text = "An acknowledgement is accepted only from this app's own alerts page."
             return message_page(request, 403, "Request refused", text, True, user)
         try:

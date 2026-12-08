@@ -220,3 +220,36 @@ def test_api_alerts(tmp_path):
     assert instance["summary"] == "AWS at 150" and instance["values"] == {"amount": 150}
     assert instance["ack"] is None
     assert datetime.fromisoformat(instance["firing_since"]) > since
+
+
+def test_ack_same_origin_by_host_or_public_url(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 150}, {"provider": "GCP", "amount": 150}])
+    with client_for(tmp_path, fake) as c:
+        engine = settle(c)
+        url = "/d/cloud-costs/alerts/over_budget/ack"
+        by_host = c.post(
+            url, data={"key": "AWS", "reason": "x"}, headers={"Origin": "http://testserver"}, follow_redirects=False
+        )
+        assert by_host.status_code == 303
+        public = {"Origin": "https://dashboards.example.com"}
+        by_public_url = c.post(url, data={"key": "GCP", "reason": "y"}, headers=public, follow_redirects=False)
+        assert by_public_url.status_code == 303
+        referer = {"Referer": "https://dashboards.example.com/d/cloud-costs/alerts/"}
+        assert (
+            c.post(url, data={"key": "GCP", "reason": "z"}, headers=referer, follow_redirects=False).status_code == 303
+        )
+        assert engine.states.load(("cloud-costs", "over_budget", "GCP")).ack.reason == "z"
+
+
+def test_ack_other_origin_refused_without_public_url(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 150}])
+    with client_for(tmp_path, fake, public_url="") as c:
+        settle(c)
+        public = {"Origin": "https://dashboards.example.com"}
+        assert ack(c).status_code == 303
+        assert (
+            c.post(
+                "/d/cloud-costs/alerts/over_budget/ack", data={"key": "AWS", "reason": "x"}, headers=public
+            ).status_code
+            == 403
+        )
