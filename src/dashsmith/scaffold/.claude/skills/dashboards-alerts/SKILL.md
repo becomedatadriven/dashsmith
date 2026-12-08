@@ -25,10 +25,10 @@ with it.
 ```python
 # alerts/over_budget.py
 INPUTS = ["budget"]
-TITLE = "Spend over budget"          # optional
+TITLE = "Spend over budget"  # optional
 
 
-def check(budget, *, now):           # `now`: optional keyword, an aware UTC datetime
+def check(budget, *, now):  # `now`: optional keyword, an aware UTC datetime
     month = now.strftime("%Y-%m")
     items = []
     for r in budget:
@@ -36,13 +36,15 @@ def check(budget, *, now):           # `now`: optional keyword, an aware UTC dat
             continue
         over = r["projected"] / r["budget"] - 1
         if over > 0.10:
-            items.append({
-                "key": r["provider"],                      # one instance per key, its own episode
-                "summary": f"{r['provider']} projected ${r['projected']:,.0f} vs ${r['budget']:,.0f} (+{over:.0%})",
-                "values": {"projected": r["projected"], "budget": r["budget"]},   # optional, shown on the page
-                "as_of": r["through"],                     # optional: "data through" in messages
-            })
-    return items                                           # [] = all clear
+            items.append(
+                {
+                    "key": r["provider"],  # one instance per key, its own episode
+                    "summary": f"{r['provider']} projected ${r['projected']:,.0f} vs ${r['budget']:,.0f} (+{over:.0%})",
+                    "values": {"projected": r["projected"], "budget": r["budget"]},  # optional, shown on the page
+                    "as_of": r["through"],  # optional: "data through" in messages
+                }
+            )
+    return items  # [] = all clear
 ```
 
 - Return what is firing **now**. A key seen before and missing now resolves. Never return a key for "ok".
