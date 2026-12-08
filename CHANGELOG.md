@@ -1,3 +1,10 @@
+# dashsmith 0.6.2
+
+- Home page: spaces share one grid of card columns. A space with one or two dashboards takes that many columns
+  and leaves the rest of the row to the next space; a space with three or more takes the whole row. On a phone
+  every space takes the whole row.
+- The access skill `dashsmith init` adds is `dashboards-access` (`.claude/skills/dashboards-access/SKILL.md`).
+
 # dashsmith 0.6.1
 
 - `dashsmith init` adds a `dashsmith-access` skill (`.claude/skills/dashsmith-access/SKILL.md`): the access

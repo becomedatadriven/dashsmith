@@ -11,7 +11,7 @@ def test_init_creates_a_project(tmp_path, capsys):
         "Dockerfile",
         ".gitignore",
         "dashboards/github-stars/index.html",
-        ".claude/skills/dashsmith-access/SKILL.md",
+        ".claude/skills/dashboards-access/SKILL.md",
     ):
         assert (root / name).is_file(), name
     assert f"dashsmith:{__version__}" in (root / "Dockerfile").read_text()
