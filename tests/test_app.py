@@ -301,8 +301,36 @@ def test_sidebar_groups_in_order(tmp_path):
     heads = re.findall(r'class="nav-space-head"[^>]*>([^<]+)<', html)
     assert heads == ["Default", "Fin", "Growth"]
     assert re.findall(r'data-space="([^"]+)"', html) == ["default", "fin", "growth"]
-    assert re.findall(r'<h2 class="home-space">([^<]+)</h2>', home) == ["Default", "Fin", "Growth"]
+    assert re.findall(r'class="home-space-toggle"[^>]*><svg[^>]*>.*?</svg>([^<]+)<', home) == [
+        "Default",
+        "Fin",
+        "Growth",
+    ]
     assert "<p>Acquisition</p>" in home
+
+
+def test_home_space_folds_from_its_name(tmp_path):
+    with make_client(project_with_ordered_spaces(tmp_path), FakeSource()) as c:
+        home = c.get("/").text
+    toggles = re.findall(
+        r'<button class="home-space-toggle" aria-expanded="true" aria-controls="space-(\w+)"><svg[^>]*>.*?</svg>(\w+)'
+        r'<span class="home-space-count"> \((\d+)\)</span>',
+        home,
+    )
+    assert [(space, title) for space, title, _ in toggles] == [
+        ("default", "Default"),
+        ("fin", "Fin"),
+        ("growth", "Growth"),
+    ]
+    for space, _, count in toggles:
+        assert f'<div class="home-list" id="space-{space}">' in home
+        assert int(count) >= 1
+    assert "/static/home.js" in home or "home.js" in home
+
+
+def test_home_without_spaces_has_no_fold(client):
+    home = client.get("/").text
+    assert "home-space-toggle" not in home and "home.js" not in home
 
 
 def test_home_space_width_follows_its_dashboard_count(tmp_path):
