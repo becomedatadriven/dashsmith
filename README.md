@@ -32,7 +32,8 @@ login, with no warehouse access needed.
 ## Why SQL, HTML and Python
 
 **Your agent already speaks them.** A BI tool has its own modelling language, chart configuration and API, and a
-coding agent has to learn them first, from docs and tool descriptions it carries in its context. dashsmith asks for
+coding agent has to learn them first, from docs and tool descriptions it carries in its context: tokens spent on the
+tool before the first chart, on every task. dashsmith asks for
 SQL, HTML and Python, which coding agents write every day. The whole guide an agent reads here is a 144-line
 [`CLAUDE.md`](src/dashsmith/scaffold/CLAUDE.md.tmpl) and two
 [skills](src/dashsmith/scaffold/.claude/skills), about 320 lines in all.
