@@ -5,11 +5,19 @@ from __future__ import annotations
 from importlib.metadata import entry_points
 from typing import Any
 
-from dashsmith.notifiers.base import Message, Notifier, NotifierConfigError, NotifyError
+from dashsmith.notifiers.base import Message, Notifier, NotifierConfigError, NotifyError, TransientError
 
 ENTRY_POINT_GROUP = "dashsmith.notifiers"
 
-__all__ = ["Message", "Notifier", "NotifierConfigError", "NotifyError", "available", "build_notifiers"]
+__all__ = [
+    "Message",
+    "Notifier",
+    "NotifierConfigError",
+    "NotifyError",
+    "TransientError",
+    "available",
+    "build_notifiers",
+]
 
 
 def available() -> dict[str, type[Notifier]]:

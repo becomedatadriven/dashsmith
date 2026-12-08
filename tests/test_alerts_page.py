@@ -295,3 +295,26 @@ def test_missing_public_url_is_logged(tmp_path, caplog):
     with caplog.at_level("ERROR", logger="dashsmith"), client_for(tmp_path, fake, public_url="") as c:
         settle(c)
     assert "dashsmith.yml sets no public_url: the links in alert messages do not reach the app" in caplog.messages
+
+
+def test_pending_fire_shows_its_new_episode(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 150}])
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    with client_for(tmp_path, fake) as c:
+        engine = settle(c)
+        engine.states.save(
+            ("cloud-costs", "over_budget", "GCP"),
+            InstanceState(state=NORMAL, firing_since=old, last_notified_at=old, last_payload={"summary": "old"}),
+        )
+        engine.notifiers["local"] = Recorder("local", fail=99)
+        store = c.app.state.refresher.store
+        entry = store.read("cloud-costs", "spend")
+        store.write("cloud-costs", "spend", {**entry, "rows": [{"provider": "GCP", "amount": 300}]})
+        dashboard = c.app.state.dashboards["cloud-costs"]
+        engine.evaluate(dashboard, dashboard.alerts["over_budget"])
+        body = c.get("/api/dashboards/cloud-costs/alerts").json()
+        html = c.get("/d/cloud-costs/alerts/").text
+    gcp = next(i for i in body["alerts"][0]["instances"] if i["key"] == "GCP")
+    assert gcp["summary"] == "GCP at 300"
+    assert datetime.fromisoformat(gcp["firing_since"]) > old
+    assert "retried on the next scheduler tick or evaluation" in html

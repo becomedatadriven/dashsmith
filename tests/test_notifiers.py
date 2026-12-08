@@ -4,8 +4,8 @@ from importlib.metadata import EntryPoint
 import pytest
 
 from dashsmith import notifiers
-from dashsmith.notifiers import Message, Notifier, NotifierConfigError, NotifyError, build_notifiers
-from dashsmith.notifiers.slack import SlackNotifier, TransientError
+from dashsmith.notifiers import Message, Notifier, NotifierConfigError, NotifyError, TransientError, build_notifiers
+from dashsmith.notifiers.slack import SlackNotifier
 
 
 def test_message_text():

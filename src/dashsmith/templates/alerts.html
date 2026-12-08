@@ -54,7 +54,7 @@
       </div>
       {% if i.summary %}<p class="instance-summary">{{ i.summary }}</p>{% endif %}
       {% if i.pending %}
-      <p class="alert-error instance-pending">The {{ i.pending.kind }} message is not delivered yet; it is retried every scheduler tick.{% for name in i.pending.failing %}<br>{{ name }}: {{ i.pending.errors[name] }}{% endfor %}</p>
+      <p class="alert-error instance-pending">The {{ i.pending.kind }} message is not delivered yet; it is retried on the next scheduler tick or evaluation.{% for name in i.pending.failing %}<br>{{ name }}: {{ i.pending.errors[name] }}{% endfor %}</p>
       {% endif %}
       <p class="instance-meta">
         {% if i.state == 'firing' %}Firing since {{ when(i.firing_since) }}{% else %}Fired {{ when(i.firing_since) }}, back to normal {{ when(i.last_notified_at) }}{% endif %}{% if i.as_of %} · data through {{ i.as_of }}{% endif %}

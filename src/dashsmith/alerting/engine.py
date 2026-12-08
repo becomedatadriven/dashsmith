@@ -25,9 +25,10 @@ instance states stay as they are, one `[ERROR]` notice goes out when the alert e
 when it, or any dataset it is built from, failed on its last run.
 
 Fail fast: `evaluate`, one alert's part of `tick` and `acknowledge` are each one pass. Once a notifier raises
-in a pass, the rest of the pass does not call it again; its deliveries stay pending with that error, so an
-outage costs one failed call per alert per pass, not one per instance. A pending delivery records the last error
-of each notifier that has not accepted it.
+`TransientError` in a pass (it cannot be reached or is overloaded), the rest of the pass does not call it again;
+its deliveries stay pending with that error, so an outage costs one failed call per alert per pass, not one per
+instance. Any other failure fails only that message. A pending delivery records the last error (at most
+MAX_ERROR_LENGTH characters) of each notifier that has not accepted it.
 
 `evaluate_affected` and `tick` never raise: every failure is logged.
 """
@@ -59,7 +60,7 @@ from dashsmith.alerting.lifecycle import (
     deliver,
     plan,
 )
-from dashsmith.notifiers import Message, Notifier, NotifyError
+from dashsmith.notifiers import Message, Notifier, NotifyError, TransientError
 from dashsmith.registry import Alert, Dashboard
 
 log = logging.getLogger("dashsmith.alerts")
@@ -68,6 +69,7 @@ ACKED = "acked"
 ERROR = "error"
 ERROR_CLEARED = "error_cleared"
 MAX_KEY_LENGTH = 200
+MAX_ERROR_LENGTH = 300
 
 
 def now_utc() -> datetime:
@@ -147,8 +149,8 @@ class AlertEngine:
             self._pass.failed = None
 
     def _attempt(self, name: str, where: str, call: Callable[[], dict], errors: dict[str, str]) -> dict:
-        """`call()` for notifier `name`, unless it already failed in this pass. A failure is logged and recorded in
-        `errors` and in the pass, then raised."""
+        """`call()` for notifier `name`, unless it raised TransientError earlier in this pass. A failure is logged,
+        recorded in `errors` (and, for a TransientError, in the pass), then raised."""
         failed = getattr(self._pass, "failed", None)
         if failed is not None and name in failed:
             errors[name] = failed[name]
@@ -158,9 +160,9 @@ class AlertEngine:
         except Exception as exc:
             text = f"{type(exc).__name__}: {exc}"
             log.error("%s: delivery to %s failed: %s", where, name, text)
-            errors[name] = text
-            if failed is not None:
-                failed[name] = text
+            errors[name] = text[:MAX_ERROR_LENGTH]
+            if failed is not None and isinstance(exc, TransientError):
+                failed[name] = text[:MAX_ERROR_LENGTH]
             raise
         if not isinstance(ref, dict):
             errors[name] = "the notifier returned no message reference"

@@ -434,9 +434,12 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
         for alert in dashboard.alerts.values():
             meta = engine.states.read_meta(dashboard.slug, alert.name)
             states, pending, firing_keys = alert_instances(engine, dashboard, alert.name)
-            # An instance with an undelivered [FIRING] and no state yet shows the state the [FIRING] leads to.
+            # An instance with an undelivered [FIRING] shows the state the [FIRING] leads to.
             shown = {
-                k: states.get(k) or InstanceState.from_dict(pending[k]["new_state"]) for k in set(states) | set(pending)
+                k: InstanceState.from_dict(pending[k]["new_state"])
+                if pending.get(k, {}).get("kind") == "fire" or k not in states
+                else states[k]
+                for k in set(states) | set(pending)
             }
             firing = sorted(firing_keys, key=lambda k: shown[k].firing_since or cutoff)
             recent = sorted(

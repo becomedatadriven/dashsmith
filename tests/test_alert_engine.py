@@ -722,7 +722,7 @@ class Counting(Recorder):
 
 
 def test_failing_notifier_is_called_once_per_pass(tmp_path):
-    from dashsmith.notifiers.slack import TransientError
+    from dashsmith.notifiers import TransientError
 
     notifiers = {"a": Recorder("a"), "b": Counting("b", fail=1000, exc=TransientError)}
     h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
@@ -761,3 +761,42 @@ def test_pending_reminder_is_dropped_once_acked(tmp_path):
         "[ACKED] Cloud spend over budget — AWS",
     ]
     assert h.state("AWS").ack is not None
+
+
+class FailsFor(Recorder):
+    """Raises `exc` for messages whose headline contains `marker`, every time."""
+
+    def __init__(self, name, marker, exc):
+        super().__init__(name)
+        self.marker = marker
+        self.exc_type = exc
+        self.attempts = []
+
+    def send(self, message):
+        self.attempts.append(message.headline)
+        if self.marker in message.headline:
+            raise self.exc_type("x" * 500)
+        return super().send(message)
+
+
+def test_permanent_failure_fails_only_that_message(tmp_path):
+    notifiers = {"a": FailsFor("a", "— A", NotifyError)}
+    h = Harness(tmp_path, notifiers=notifiers)
+    h.spend(("A", 150), ("B", 150), ("C", 150))
+    h.evaluate()
+    assert h.state("A") is None
+    assert h.state("B").state == lc.FIRING and h.state("C").state == lc.FIRING
+    error = h.states.load_pending((SLUG, "over_budget", "A"))["errors"]["a"]
+    assert error.startswith("NotifyError: xxx") and len(error) == 300
+
+
+def test_transient_failure_skips_later_keys_in_the_pass(tmp_path):
+    from dashsmith.notifiers import TransientError
+
+    notifiers = {"a": FailsFor("a", "— A", TransientError)}
+    h = Harness(tmp_path, notifiers=notifiers)
+    h.spend(("A", 150), ("B", 150), ("C", 150))
+    h.evaluate()
+    assert notifiers["a"].attempts == ["[FIRING] Cloud spend over budget — A"]
+    assert h.state("B") is None and h.state("C") is None
+    assert h.states.load_pending((SLUG, "over_budget", "C"))["errors"]["a"].startswith("TransientError: ")

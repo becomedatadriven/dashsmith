@@ -12,6 +12,10 @@ class NotifyError(RuntimeError):
     """A delivery that failed. The message says what the service said, never a credential."""
 
 
+class TransientError(NotifyError):
+    """A failure of the service or the way to it rather than of the message: a network error, HTTP 429 or 5xx."""
+
+
 class NotifierConfigError(ValueError):
     """A notifier's options in dashsmith.yml are missing or wrong."""
 
@@ -41,7 +45,9 @@ class Notifier(ABC):
 
     A plugin subclasses this, sets `type`, and registers the class under the `dashsmith.notifiers`
     entry-point group; a notifier in dashsmith.yml with that `type` is then built with from_config.
-    Every method raises NotifyError on failure.
+    Every method raises NotifyError on failure, and its subclass TransientError when the service cannot be reached
+    or is overloaded: a network error, HTTP 429 or 5xx. After a TransientError, dashsmith stops calling the
+    notifier for the rest of the evaluation or tick; any other failure fails only that message.
     """
 
     #: The value of `type:` in dashsmith.yml that selects this class.

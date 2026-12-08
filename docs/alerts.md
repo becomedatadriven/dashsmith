@@ -160,8 +160,9 @@ A message a notifier does not accept (Slack down, a revoked token) is logged and
 was: the next scheduler tick sends it again, only to the notifiers that have not accepted it yet. Until it is
 delivered, the alerts page marks the alert **Delivery failing** and shows, on the instance, the message kind and
 each failing notifier with its last error; an undelivered `[FIRING]` counts as firing for the bell. Once a
-notifier fails, it is not called again for the rest of that evaluation or tick, so an outage costs one failed
-call per alert, not one per instance. A notifier that could not be built at start-up is logged and skipped.
+notifier can't be reached (a network error, HTTP 429 or 5xx), it is not called again for the rest of that
+evaluation or tick, so an outage costs one failed call per alert, not one per instance; any other failure
+affects only that message. A notifier that could not be built at start-up is logged and skipped.
 
 ## Notifiers
 
@@ -218,7 +219,9 @@ teams = "my_package.teams:TeamsNotifier"
 - `send` delivers a new message and returns a reference to it. `reply(parent, message)` posts in its thread
   (default: `send`) and `update(parent, message)` rewrites it (default: nothing); override them where the
   service has threads.
-- Raise `NotifyError` when a delivery fails; dashsmith keeps the state and retries.
+- Raise `NotifyError` when a delivery fails; dashsmith keeps the state and retries. Raise its subclass
+  `TransientError` (from `dashsmith.notifiers`) when the service can't be reached or is overloaded (a network
+  error, HTTP 429 or 5xx): dashsmith then stops calling the notifier for the rest of that evaluation or tick.
 - A `Message` has `kind` (`fire`, `reminder`, `resolved`, `acked`, `error`, `error_cleared`), `headline`,
   `lines`, `links` (label, URL) and `mentions` (emails); `message.text()` is the plain-text form.
 

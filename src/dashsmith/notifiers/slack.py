@@ -9,16 +9,12 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from dashsmith.notifiers.base import Message, Notifier, NotifierConfigError, NotifyError
+from dashsmith.notifiers.base import Message, Notifier, NotifierConfigError, NotifyError, TransientError
 
 API = "https://slack.com/api/"
 RETRY_DELAY = 0.5
 # After a lookup fails on the network or with a transient error, mentions are written as emails for this long.
 LOOKUP_BACKOFF = 600.0
-
-
-class TransientError(NotifyError):
-    """A failure worth one retry: a network error, HTTP 429 or 5xx."""
 
 
 class UnknownUser(NotifyError):
