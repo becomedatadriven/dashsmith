@@ -1,5 +1,5 @@
 ---
-name: dashsmith-access
+name: dashboards-access
 description: Use when someone asks who can see a space or dashboard, wants to give or take away access, add a group, restrict or open a space, let an outside client or a service token in, or edits access.yml in a dashsmith project.
 ---
 

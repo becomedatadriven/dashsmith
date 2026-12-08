@@ -33,9 +33,11 @@
   </div>
 </header>
 <main class="page">
+{% if show_spaces %}<div class="home-spaces">{% endif %}
 {% for space, members in groups %}
   {% if show_spaces %}
-  <section class="home-group" data-space="{{ space.name }}">
+  {% set n = members | length %}
+  <section class="home-group home-group-{{ 'one' if n == 1 else 'two' if n == 2 else 'wide' }}" data-space="{{ space.name }}">
     <h2 class="home-space">{{ space.title }}</h2>
     {% if space.description %}<p>{{ space.description }}</p>{% endif %}
     <div class="home-list">{% for d in members %}{{ card(d) }}{% endfor %}</div>
@@ -46,6 +48,7 @@
 {% else %}
   <p>No dashboards yet.</p>
 {% endfor %}
+{% if show_spaces %}</div>{% endif %}
 </main>
 {% include '_palette.html' %}
 </body>

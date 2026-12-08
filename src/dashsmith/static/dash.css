@@ -186,7 +186,20 @@ kbd {
   border: 1px solid var(--color-border-line); border-radius: var(--cds-radius);
   color: inherit; text-decoration: none;
 }
-.home-group + .home-group, .home-list + .home-group { margin-top: 28px; }
+/* Spaces share one grid of card columns: a space with one or two dashboards takes that many columns
+   and leaves the rest of the row to the next space; a larger space takes the whole row. */
+.home-spaces {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 28px var(--cds-gap-md); align-items: start;
+}
+.home-group {
+  display: grid; grid-template-columns: subgrid; grid-column: 1 / -1;
+  column-gap: var(--cds-gap-md); align-content: start; min-width: 0;
+}
+.home-group-one { grid-column: span 1; }
+@media (min-width: 680px) { .home-group-two { grid-column: span 2; } }
+.home-group > .home-space, .home-group > p { grid-column: 1 / -1; }
+.home-group > .home-list { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; gap: var(--cds-gap-md); }
 .home-space { margin: 0 0 4px; font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); }
 .home-group > p { margin: 0 0 12px; color: var(--color-fg-muted); }
 .home-group > .home-space:not(:has(+ p)) { margin-bottom: 12px; }

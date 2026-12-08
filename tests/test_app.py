@@ -305,6 +305,29 @@ def test_sidebar_groups_in_order(tmp_path):
     assert "<p>Acquisition</p>" in home
 
 
+def test_home_space_width_follows_its_dashboard_count(tmp_path):
+    root = tmp_path / "dashboards"
+    write_dashboard(root, "infra", title="Infra")
+    write_space(root, "pair", title="Pair")
+    write_space(root, "trio", title="Trio")
+    for slug in ("p1", "p2"):
+        write_dashboard(root, slug, space="pair", title=slug)
+    for slug in ("t1", "t2", "t3"):
+        write_dashboard(root, slug, space="trio", title=slug)
+    with make_client(tmp_path, FakeSource()) as c:
+        home = c.get("/").text
+    assert '<div class="home-spaces">' in home
+    assert re.findall(r'class="home-group home-group-(\w+)" data-space="([^"]+)"', home) == [
+        ("one", "default"),
+        ("two", "pair"),
+        ("wide", "trio"),
+    ]
+
+
+def test_flat_home_has_no_space_grid(client):
+    assert "home-spaces" not in client.get("/").text
+
+
 def index_of(html):
     """The search palette's index embedded in a page."""
     return json.loads(re.search(r'id="dash-index" type="application/json">(.*?)</script>', html, re.S).group(1))
