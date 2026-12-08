@@ -28,19 +28,19 @@ dashboards/
 - **Python when SQL is not enough.** A transform reads other datasets and returns rows: a forecast, a model,
   rules over several result sets.
 - **Your warehouse.** ClickHouse, BigQuery and Postgres built in, each driver an extra; other sources are
-  plugins (see [docs/sources.md](docs/sources.md)).
+  plugins (see [docs/sources.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/sources.md)).
 - **Alerts.** A Python check over a dashboard's datasets posts to Slack (or any notifier plugin) when something
   goes wrong, reminds while it lasts and says when it is back; acknowledge it from a page in dashsmith. See
-  [docs/alerts.md](docs/alerts.md).
+  [docs/alerts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/alerts.md).
 - **Spaces.** Group dashboards in folders; `access.yml` says who may open each one, and a space you can't open
-  is invisible. See [docs/spaces.md](docs/spaces.md).
+  is invisible. See [docs/spaces.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/spaces.md).
 - **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
   (Google, Okta, Entra…) built in.
 
 ## Quick start
 
 ```bash
-pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.7.0"
+pip install "dashsmith[all]"
 dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
@@ -74,7 +74,7 @@ service account computed on a schedule.
    `dash.setParams` and `dash.setLink` work as in the artifact.
 3. `dashsmith validate --run <folder>` runs everything; compare the numbers, then open the page.
 
-Step by step: [docs/porting-artifacts.md](docs/porting-artifacts.md).
+Step by step: [docs/porting-artifacts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/porting-artifacts.md).
 
 ## Configuration
 
@@ -117,18 +117,18 @@ notifiers:                         # where alerts are delivered
 
 `queries/<name>.sql` runs on the default source; `queries/<name>.bq.sql` on the source named `bq`.
 
-Full reference: [docs/configuration.md](docs/configuration.md). Authentication:
-[docs/auth.md](docs/auth.md). Spaces and access: [docs/spaces.md](docs/spaces.md). Alerts:
-[docs/alerts.md](docs/alerts.md). The page runtime:
-[docs/runtime.md](docs/runtime.md). Moving a claude.ai artifact over:
-[docs/porting-artifacts.md](docs/porting-artifacts.md).
+Full reference: [docs/configuration.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/configuration.md). Authentication:
+[docs/auth.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/auth.md). Spaces and access: [docs/spaces.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/spaces.md). Alerts:
+[docs/alerts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/alerts.md). The page runtime:
+[docs/runtime.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/runtime.md). Moving a claude.ai artifact over:
+[docs/porting-artifacts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/porting-artifacts.md).
 
 ## Deploy
 
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.7.0
+FROM ghcr.io/becomedatadriven/dashsmith:0.7
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```

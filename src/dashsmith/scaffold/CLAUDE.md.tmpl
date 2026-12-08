@@ -126,7 +126,7 @@ Whatever the design, every page:
 ## Run locally
 
 ```bash
-pip install "dashsmith[clickhouse] @ git+https://github.com/becomedatadriven/dashsmith@v{{version}}"
+pip install "dashsmith[clickhouse]=={{version}}"
 dashsmith validate                # what CI checks: every folder loads, every page reads known datasets
 dashsmith validate --run my-dash  # run its queries and transforms, print rows and timing
 dashsmith serve --only my-dash    # http://127.0.0.1:8000/d/my-dash/

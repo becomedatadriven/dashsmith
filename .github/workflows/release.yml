@@ -1,4 +1,4 @@
-# On a v* tag: the image to GHCR, amd64 and arm64, and a GitHub release.
+# On a v* tag: the package to PyPI, the image to GHCR (amd64 and arm64), and a GitHub release.
 name: Release
 
 on:
@@ -15,6 +15,21 @@ jobs:
       - run: uv run ruff check . && uv run pytest -q
       - name: Tag matches the package version
         run: test "v$(uv run python -c 'import dashsmith; print(dashsmith.__version__)')" = "${GITHUB_REF_NAME}"
+
+  pypi:
+    needs: check
+    runs-on: ubuntu-latest
+    # Trusted publishing: PyPI accepts this workflow's OIDC token, so no API token is stored anywhere.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/dashsmith/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+      - uses: pypa/gh-action-pypi-publish@release/v1
 
   image:
     needs: check
@@ -50,7 +65,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   github-release:
-    needs: image
+    needs: [pypi, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
