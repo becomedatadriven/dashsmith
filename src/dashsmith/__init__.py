@@ -1,3 +1,3 @@
-"""dashsmith: dashboards as code, refreshed on a schedule from your warehouse."""
+"""dashsmith: dashboards as code that your coding agent writes."""
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
