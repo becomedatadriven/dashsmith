@@ -5,7 +5,14 @@ from __future__ import annotations
 from importlib.metadata import entry_points
 from typing import Any
 
-from dashsmith.notifiers.base import Message, Notifier, NotifierConfigError, NotifyError, TransientError
+from dashsmith.notifiers.base import (
+    Message,
+    Notifier,
+    NotifierConfigError,
+    NotifyError,
+    TransientError,
+    deliver_in_thread,
+)
 
 ENTRY_POINT_GROUP = "dashsmith.notifiers"
 
@@ -16,6 +23,7 @@ __all__ = [
     "NotifyError",
     "TransientError",
     "available",
+    "deliver_in_thread",
     "build_notifiers",
 ]
 

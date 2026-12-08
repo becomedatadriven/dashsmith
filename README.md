@@ -55,7 +55,6 @@ the ones you use instead, e.g. `dashsmith[clickhouse]` or `dashsmith[clickhouse,
 | `postgres` | psycopg | `type: postgres` |
 | `bigquery` | google-auth, httpx | `type: bigquery` |
 | `oidc` | authlib | `auth.mode: oidc` |
-| `slack` | httpx | alert notifiers of `type: slack` |
 
 `dashsmith sources` lists every source type and names the extra a missing driver needs.
 
@@ -111,7 +110,7 @@ auth:
 public_url: https://dashboards.example.com   # links in alert messages
 notifiers:                         # where alerts are delivered
   data-alerts:
-    type: slack                    # the slack extra
+    type: slack
     token: ${SLACK_BOT_TOKEN}
     channel: C0123456789
 ```

@@ -76,7 +76,7 @@ The names in `notify` are notifiers defined in `dashsmith.yml`, with the URL mes
 public_url: https://dashboards.example.com   # required once any alert exists
 notifiers:
   data-alerts:
-    type: slack                    # the slack extra
+    type: slack
     token: ${SLACK_BOT_TOKEN}
     channel: C0123456789
   local:
@@ -109,9 +109,10 @@ now; a key seen before and missing from the result does not.
 | firing | no | – | normal | `[RESOLVED]`, with the acknowledgement if there was one |
 | normal | no | – | normal | none |
 
-`N` is the whole hours since the episode started. Every message after `[FIRING]` is a reply in its thread, and
-the first message is rewritten to the latest status, so the channel shows where each instance stands and the
-thread its history. A notifier without threads sends each message on its own.
+`N` is the whole hours since the episode started. Each episode is one thread: `[FIRING]` opens it and is also
+its first reply, every later message is a reply, and the first message is rewritten to the latest status, so the
+channel shows where each instance stands and the thread its whole history. A notifier without threads sends each
+message once, on its own.
 
 ```
 [FIRING] Cloud spend over budget — AWS
@@ -169,10 +170,26 @@ affects only that message. A notifier that could not be built at start-up is log
 | Type | Options | Needs |
 |---|---|---|
 | `log` | none | nothing: writes each message to the application log, for local runs |
-| `slack` | `token`, `channel` (id or name), `timeout` (seconds, default 5) | the `slack` extra: `pip install "dashsmith[slack]"` |
+| `slack` | `token`, `channel` (id or name), `members` (email → Slack member id), `timeout` (seconds, default 5) | nothing beyond dashsmith |
 
-The Slack token is a bot token with `chat:write`, and `users:read.email` to mention owners: each owner's email is
-looked up and mentioned; an email Slack does not know is written out as text. The bot must be in the channel.
+The Slack token is a bot token with `chat:write`, and the bot must be in the channel. Each message is an
+attachment whose color bar says what it is: red for `[FIRING]` and `[STILL FIRING]`, grey for `[ACKED]`, amber
+for `[ERROR]`, green for `[RESOLVED]` and `[ERROR CLEARED]`.
+
+Owners are mentioned by their Slack member id. `members` gives it for each email:
+
+```yaml
+notifiers:
+  data-alerts:
+    type: slack
+    token: ${SLACK_BOT_TOKEN}
+    channel: C0123456789
+    members:
+      someone@example.com: U0123ABCD
+```
+
+An owner missing from `members` is looked up by email, which needs the `users:read.email` scope; an email Slack
+does not know, or a token without that scope, writes the email out as text.
 
 A notifier that can't be built (a missing extra or option, such as an unset token) is logged at start-up, and
 the alerts that name it skip it. `dashsmith validate` reports an unknown type or a missing extra; it reads no
@@ -217,8 +234,9 @@ teams = "my_package.teams:TeamsNotifier"
 ```
 
 - `send` delivers a new message and returns a reference to it. `reply(parent, message)` posts in its thread
-  (default: `send`) and `update(parent, message)` rewrites it (default: nothing); override them where the
-  service has threads.
+  (default: `send`) and `update(parent, message)` rewrites it (default: nothing). Where the service has threads,
+  override them and set `threads = True`: the first message of an episode is then also posted as its first
+  reply.
 - Raise `NotifyError` when a delivery fails; dashsmith keeps the state and retries. Raise its subclass
   `TransientError` (from `dashsmith.notifiers`) when the service can't be reached or is overloaded (a network
   error, HTTP 429 or 5xx): dashsmith then stops calling the notifier for the rest of that evaluation or tick.
@@ -234,6 +252,20 @@ dashsmith validate --run cloud-costs  # also runs the queries and transforms, th
 
 `--run` evaluates each alert on the rows it just computed, as a first evaluation, and prints how many instances
 fire and the messages it would send. It sends nothing, writes nothing and needs no notifier credentials.
+
+## The contract
+
+Three modules make up the alert contract, the part another alerting system can take as it is. They import only
+the standard library and each other, and know nothing about dashboards, datasets or files:
+
+| Module | What it holds |
+|---|---|
+| `dashsmith.alerting.lifecycle` | instance keys, states, the transition table, reminders, acknowledgements, per-notifier delivery, the `StateStore` interface |
+| `dashsmith.notifiers.base` | `Message`, `Notifier`, the delivery errors, and `deliver_in_thread`, the thread rule |
+| `dashsmith.notifiers.slack` | the Slack notifier: threads, colors by kind, mentions |
+
+A system that uses them supplies its own checks, its own `StateStore` and its own message text; the rules for
+when to send what, and how an episode reads in Slack, are the same everywhere.
 
 ## Where state lives
 
