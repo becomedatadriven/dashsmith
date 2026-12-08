@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -133,8 +134,16 @@ class Auth:
             raise Forbidden(email)
         return User(email=email)
 
-    def install(self, app: FastAPI) -> None:
-        """The access check on every request, and for oidc the session and the /auth routes."""
+    def install(self, app: FastAPI, forbidden_page: Callable[[Request, str], Response] | None = None) -> None:
+        """The access check on every request, and for oidc the session and the /auth routes.
+
+        forbidden_page(request, email) renders the 403 for someone outside the project-wide rule; without it the
+        403 is a bare paragraph."""
+
+        def forbidden(request: Request, email: str) -> Response:
+            if forbidden_page is not None:
+                return forbidden_page(request, email)
+            return HTMLResponse(f"<p>{html.escape(email)} has no access to these dashboards.</p>", status_code=403)
 
         @app.middleware("http")
         async def require_user(request: Request, call_next) -> Response:
@@ -150,8 +159,7 @@ class Auth:
                 return JSONResponse({"detail": "sign-in required"}, status_code=401)
             except Forbidden as exc:
                 log.info("forbidden %s for %s", path, exc)
-                page = f"<p>{html.escape(str(exc))} has no access to these dashboards.</p>"
-                return HTMLResponse(page, status_code=403)
+                return forbidden(request, str(exc))
             return await call_next(request)
 
         if self.oauth is None:
@@ -182,7 +190,7 @@ class Auth:
             if not email:
                 return HTMLResponse("<p>Your provider gave no verified email.</p>", status_code=403)
             if not allowed(self.config, email):
-                return HTMLResponse(f"<p>{html.escape(email)} has no access to these dashboards.</p>", status_code=403)
+                return forbidden(request, email)
             request.session["user"] = {"email": email}
             return RedirectResponse(request.session.pop("next", "/"), status_code=302)
 

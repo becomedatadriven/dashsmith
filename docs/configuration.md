@@ -43,7 +43,7 @@ dashboards/<folder>/          # the folder name is the URL: /d/<folder>/
 ```yaml
 title: Revenue
 description: One line on the home page.
-owner: ana@acme.com
+owner: ann@acme.com
 refresh: "30 7 * * *"          # cron for every dataset
 timezone: Europe/London        # the crons are wall-clock times here (default UTC)
 datasets:

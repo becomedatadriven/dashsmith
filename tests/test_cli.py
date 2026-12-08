@@ -58,3 +58,86 @@ def test_sources_names_the_clickhouse_extra_when_httpx_is_missing(capsys, monkey
     assert main(["sources"]) == 0
     line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("clickhouse"))
     assert 'not installed: pip install "dashsmith[clickhouse]"' in line
+
+
+def _spaces_project(tmp_path, monkeypatch, access: str | None):
+    from tests.conftest import write_dashboard, write_space
+
+    main(["init", str(tmp_path)])
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "dashboards"
+    write_space(root, "finance", title="Finance")
+    write_space(root, "board")
+    write_dashboard(root, "budget", space="finance", queries={"rows": "SELECT 1"})
+    write_dashboard(root, "board-pack", space="board", queries={"rows": "SELECT 1"})
+    if access is not None:
+        (tmp_path / "access.yml").write_text(access)
+    return root
+
+
+def test_validate_prints_spaces(tmp_path, monkeypatch, capsys):
+    _spaces_project(
+        tmp_path,
+        monkeypatch,
+        "admins: [data-engineers]\n"
+        "groups: {data-engineers: [alice@acme.com, bob@acme.com]}\n"
+        "spaces: {finance: [data-engineers, cfo@acme.com]}\n",
+    )
+    assert main(["validate"]) == 0
+    out = capsys.readouterr().out
+    assert "\nspaces:\n" in out
+    assert "  finance    rule        budget" in out
+    assert "alice@acme.com" in out
+    assert "\nadmins: data-engineers (alice@acme.com, bob@acme.com)" in out
+
+
+def test_validate_only_still_checks_access(tmp_path, monkeypatch, capsys):
+    _spaces_project(tmp_path, monkeypatch, "spaces: {finanse: [a@x.com]}\n")
+    assert main(["validate", "budget"]) == 1
+    assert "finanse" in capsys.readouterr().err
+
+
+def test_validate_named_lists_every_dashboard_in_spaces(tmp_path, monkeypatch, capsys):
+    root = _spaces_project(tmp_path, monkeypatch, "spaces: {finance: [a@x.com]}\n")
+    # An unrelated dashboard that fails to load.
+    (root / "board" / "board-pack" / "index.html").unlink()
+    assert main(["validate", "budget"]) == 0
+    out = capsys.readouterr().out
+    assert "budget: 1 datasets" in out and "board-pack: " not in out
+    assert "  board      open        board-pack" in out
+    assert "  finance    rule        budget" in out
+
+
+def test_validate_access_typo_fails(tmp_path, monkeypatch, capsys):
+    _spaces_project(tmp_path, monkeypatch, "spaces: {finanse: [a@x.com]}\n")
+    assert main(["validate"]) == 1
+    assert "finanse" in capsys.readouterr().err
+
+
+def test_validate_prints_allow_and_deny(tmp_path, monkeypatch, capsys):
+    _spaces_project(
+        tmp_path,
+        monkeypatch,
+        "groups: {everyone: ['@acme.com'], client-x: ['@client-x.com']}\n"
+        "spaces: {board: {allow: [everyone], deny: [client-x]}}\n",
+    )
+    assert main(["validate"]) == 0
+    out = capsys.readouterr().out
+    assert "allow: everyone (@acme.com)" in out
+    assert "deny:  client-x (@client-x.com)" in out
+
+
+def test_validate_flat_project_output_unchanged(tmp_path, monkeypatch, capsys):
+    main(["init", str(tmp_path)])
+    monkeypatch.chdir(tmp_path)
+    assert main(["validate"]) == 0
+    assert "spaces:" not in capsys.readouterr().out
+
+
+def test_validate_flat_project_with_access_prints_spaces(tmp_path, monkeypatch, capsys):
+    main(["init", str(tmp_path)])
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "access.yml").write_text("admins: [a@x.com]\n")
+    assert main(["validate"]) == 0
+    out = capsys.readouterr().out
+    assert "spaces:" in out and "admins: a@x.com" in out

@@ -14,15 +14,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from dashsmith import __version__
+from dashsmith.access import Access, load_access
 from dashsmith.auth import Auth
 from dashsmith.config import Settings
 from dashsmith.refresher import Refresher, now_utc
-from dashsmith.registry import Dashboard, load_all
+from dashsmith.registry import DEFAULT_SPACE, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
 from dashsmith.store import Store
 
@@ -67,6 +68,12 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        spaces = load_spaces(settings.dashboards_dir)
+        # An AccessError propagates: a project whose access.yml is wrong does not start.
+        access = load_access(settings.root / "access.yml", set(spaces))
+        warn_open_spaces(access)
+        app.state.spaces = spaces
+        app.state.access = access
         sources = sources_factory() if sources_factory else build_sources(settings.sources, strict=False)
         dashboards = load_all(
             settings.dashboards_dir, set(settings.only) or None, set(sources), settings.default_source
@@ -89,19 +96,82 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
             for source in sources.values():
                 source.close()
 
+    def warn_open_spaces(access: Access) -> None:
+        """Warn when access.yml restricts spaces the auth mode cannot protect."""
+        if not access.restricted:
+            return
+        names = ", ".join(access.restricted)
+        if settings.auth.mode == "none":
+            log.warning("access.yml restricts %s, but auth.mode is none: every space is open", names)
+        elif settings.auth.mode == "proxy" and not settings.auth.cloudflare_team_domain:
+            log.warning(
+                "access.yml restricts %s, but auth.mode proxy has no Cloudflare JWT check: "
+                "the email header can be forged",
+                names,
+            )
+
+    def message_page(request: Request, status: int, heading: str, text: str, home: bool, user: str) -> Response:
+        """A short message in the app chrome: the not-found and forbidden pages."""
+        index = dashboard_index(request)[2] if home else script_json([])
+        context = {"heading": heading, "text": text, "home": home, "user": user, "index": index}
+        return templates.TemplateResponse(request, "message.html", context, status_code=status)
+
+    def forbidden_page(request: Request, email: str) -> Response:
+        return message_page(request, 403, "No access", f"{email} has no access to these dashboards.", False, email)
+
+    def not_found_page(request: Request) -> Response:
+        # Carries nothing from the request URL, so a refused slug and a missing one get the same bytes.
+        text = "This dashboard doesn't exist, or your account can't open it."
+        return message_page(request, 404, "Dashboard not found", text, True, user_email(request))
+
     app = FastAPI(title=settings.title, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
-    Auth(settings.auth).install(app)
+    Auth(settings.auth).install(app, forbidden_page)
 
-    def dashboard_index(request: Request) -> tuple[list[Dashboard], str]:
-        """Every dashboard by title, and the same as JSON for the search palette."""
-        nav = sorted(request.app.state.dashboards.values(), key=lambda d: d.title.lower())
-        index = [{"slug": d.slug, "title": d.title, "description": d.description, "owner": d.owner} for d in nav]
-        return nav, script_json(index)
+    def viewer(request: Request) -> str | None:
+        """The identity access rules apply to: None in auth mode none, where every space is open."""
+        if settings.auth.mode == "none":
+            return None
+        return request.state.user.email
+
+    def visible(request: Request) -> dict[str, Dashboard]:
+        """The dashboards the viewer may open, in registry order."""
+        state = request.app.state
+        spaces = state.access.visible_spaces(viewer(request), state.spaces)
+        return {slug: d for slug, d in state.dashboards.items() if d.space in spaces}
+
+    def dashboard_index(request: Request) -> tuple[list[tuple[Space, list[Dashboard]]], bool, str]:
+        """The dashboards the viewer may open grouped by space, whether to show the spaces, and the same as JSON for
+        the search palette.
+
+        Spaces follow their order, then title; dashboards inside one go by title. A space with nothing the viewer
+        may open is left out. Spaces show, as headings and as the `space` of each index entry, only when the viewer
+        may open a space other than Default; otherwise the sidebar, home and index are the flat list of a project
+        with no space folders.
+        """
+        shown = visible(request).values()
+        groups = []
+        for space in request.app.state.spaces.values():
+            members = sorted((d for d in shown if d.space == space.name), key=lambda d: d.title.lower())
+            if members:
+                groups.append((space, members))
+        show_spaces = any(space.name != DEFAULT_SPACE for space, _ in groups)
+        index = [
+            {"slug": d.slug, "title": d.title, "description": d.description, "owner": d.owner}
+            | ({"space": space.title} if show_spaces else {})
+            for space, members in groups
+            for d in members
+        ]
+        return groups, show_spaces, script_json(index)
 
     def get_dashboard(request: Request, slug: str) -> Dashboard:
+        """The dashboard, or the same 404 whether the slug is missing or the viewer may not open it."""
         dashboard = request.app.state.dashboards.get(slug)
         if dashboard is None:
+            raise HTTPException(404, f"no dashboard named {slug}")
+        identity = viewer(request)
+        if not request.app.state.access.can_open(identity, dashboard):
+            log.info("refused %s/%s for %s", dashboard.space, slug, identity)
             raise HTTPException(404, f"no dashboard named {slug}")
         return dashboard
 
@@ -151,25 +221,35 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
-        nav, index = dashboard_index(request)
-        states = [dashboard_state(request, d) for d in nav]
-        return templates.TemplateResponse(
-            request, "home.html", {"dashboards": states, "index": index, "user": user_email(request)}
-        )
+        groups, show_spaces, index = dashboard_index(request)
+        home_groups = [(space, [dashboard_state(request, d) for d in members]) for space, members in groups]
+        context = {
+            "groups": home_groups,
+            "show_spaces": show_spaces,
+            "index": index,
+            "user": user_email(request),
+        }
+        return templates.TemplateResponse(request, "home.html", context)
 
     @app.get("/d/{slug}", response_class=HTMLResponse)
     @app.get("/d/{slug}/", response_class=HTMLResponse)
     def page(request: Request, slug: str):
-        dashboard = get_dashboard(request, slug)
+        try:
+            dashboard = get_dashboard(request, slug)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return not_found_page(request)
         manifest = {"slug": slug, "title": dashboard.title, "datasets": list(dashboard.datasets)}
-        nav, index = dashboard_index(request)
+        groups, show_spaces, index = dashboard_index(request)
         return templates.TemplateResponse(
             request,
             "dashboard.html",
             {
                 "dashboard": dashboard,
                 "page": isolate_scripts(dashboard.page),
-                "nav": nav,
+                "nav_groups": groups,
+                "show_spaces": show_spaces,
                 "index": index,
                 "manifest": script_json(manifest),
                 "user": user_email(request),
@@ -178,7 +258,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
 
     @app.get("/api/dashboards")
     def list_dashboards(request: Request) -> list[dict]:
-        return [dashboard_state(request, d) for d in request.app.state.dashboards.values()]
+        return [dashboard_state(request, d) for d in visible(request).values()]
 
     @app.get("/api/dashboards/{slug}")
     def get_state(request: Request, slug: str) -> dict:

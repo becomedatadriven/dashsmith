@@ -1,3 +1,17 @@
+# dashsmith 0.6.0
+
+- Spaces: a folder under `dashboards/` without a `dashboard.yml` groups the dashboards inside it. The sidebar
+  shows each space as a collapsible parent, and the home page groups its cards the same way, for a viewer who
+  can open a space other than Default; anyone else sees the flat list. Dashboards straight under `dashboards/`
+  are in the Default space; their URLs, caches and query labels are unchanged.
+- `access.yml`: admins, groups that nest, and an `allow` / `deny` rule per space. A space with no rule is open to
+  everyone; deny beats allow and admins beat both. Entries are emails, `@domain`, Cloudflare Access service
+  tokens (`<client-id>.access`) and groups. A space you can't open is missing from the sidebar, the home page,
+  the search palette and the API, and its dashboard links return the "Dashboard not found" page.
+- `dashsmith validate` checks `access.yml` and prints who can open each space. `serve` refuses to start on an
+  invalid `access.yml` and warns when the auth mode cannot enforce its rules. docs/spaces.md has the details.
+- The "Forbidden" and "Dashboard not found" pages are styled like the rest of the app.
+
 # dashsmith 0.5.0
 
 - ClickHouse is the `clickhouse` extra, like BigQuery and Postgres: a bare `pip install dashsmith` installs no

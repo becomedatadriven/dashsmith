@@ -20,6 +20,24 @@
   setNav(wide.matches && remembered(), false);
   requestAnimationFrame(() => body.classList.add('nav-ready'));
 
+  // Each space folds on a click of its heading; the folded names are kept in localStorage. The space holding the
+  // current page stays open.
+  const FOLDED = 'dashboards.nav-folded';
+  const folded = () => { try { const v = JSON.parse(localStorage.getItem(FOLDED)); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+  const saveFolded = (names) => { try { localStorage.setItem(FOLDED, JSON.stringify(names)); } catch (e) { /* private window */ } };
+  const fold = folded();
+  document.querySelectorAll('.nav-space').forEach((section) => {
+    const head = section.querySelector('.nav-space-head');
+    const name = section.dataset.space;
+    const holdsPage = !!section.querySelector('[aria-current="page"]');
+    head.setAttribute('aria-expanded', String(holdsPage || !fold.includes(name)));
+    head.addEventListener('click', () => {
+      const open = head.getAttribute('aria-expanded') !== 'true';
+      head.setAttribute('aria-expanded', String(open));
+      saveFolded(open ? folded().filter((n) => n !== name) : [...new Set([...folded(), name])]);
+    });
+  });
+
   // ── Search palette ──────────────────────────────────────────────────
   const index = JSON.parse(document.getElementById('dash-index').textContent);
   const current = window.dash ? dash.manifest.slug : null;
@@ -34,7 +52,7 @@
 
   function render() {
     const q = input.value.trim().toLowerCase();
-    shown = index.filter((d) => !q || (d.title + ' ' + d.description + ' ' + d.owner).toLowerCase().includes(q));
+    shown = index.filter((d) => !q || (d.title + ' ' + d.description + ' ' + d.owner + ' ' + (d.space || '')).toLowerCase().includes(q));
     active = Math.min(active, Math.max(shown.length - 1, 0));
     list.replaceChildren(...shown.map((d, i) => {
       const li = document.createElement('li');
@@ -45,7 +63,10 @@
       a.href = `/d/${d.slug}/`;
       const t = document.createElement('span'); t.className = 'p-title'; t.textContent = d.title;
       a.append(t);
-      if (d.slug === current) { const c = document.createElement('span'); c.className = 'p-here'; c.textContent = 'open now'; a.append(c); }
+      const tags = document.createElement('span'); tags.className = 'p-tags';
+      if (d.space) { const sp = document.createElement('span'); sp.className = 'p-space'; sp.textContent = d.space; tags.append(sp); }
+      if (d.slug === current) { const c = document.createElement('span'); c.className = 'p-here'; c.textContent = 'open now'; tags.append(c); }
+      if (tags.children.length) a.append(tags);
       if (d.description) { const s = document.createElement('span'); s.className = 'p-desc'; s.textContent = d.description; a.append(s); }
       li.append(a);
       li.addEventListener('mousemove', () => { if (active !== i) { active = i; mark(); } });

@@ -6,8 +6,9 @@ import re
 import sys
 import time
 
+from dashsmith.access import AccessError, load_access
 from dashsmith.config import Settings
-from dashsmith.registry import Dashboard, DashboardError, load_all
+from dashsmith.registry import Dashboard, DashboardError, dashboard_spaces, load_all, load_spaces
 from dashsmith.sources import QueryError, build_sources
 
 DATA_REF = re.compile(r"""dash\.data\(\s*['"]([A-Za-z0-9_]+)['"]""")
@@ -51,8 +52,8 @@ def run_dashboard(dashboard: Dashboard, sources) -> bool:
 
 
 def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
-    """0 when every dashboard (or the named ones) loads, its page reads only known datasets and, with run,
-    every dataset computes."""
+    """0 when every dashboard (or the named ones) loads, its page reads only known datasets, access.yml is valid
+    and, with run, every dataset computes. Prints who sees each space when the project has spaces or an access.yml."""
     try:
         dashboards = load_all(
             settings.dashboards_dir, set(slugs) or None, set(settings.sources), settings.default_source
@@ -63,6 +64,14 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
     missing = set(slugs) - set(dashboards)
     if missing:
         print(f"no such dashboards: {sorted(missing)}", file=sys.stderr)
+        return 1
+    access_path = settings.root / "access.yml"
+    try:
+        spaces = load_spaces(settings.dashboards_dir)
+        space_of = dashboard_spaces(settings.dashboards_dir)
+        access = load_access(access_path, set(spaces))
+    except (DashboardError, AccessError) as exc:
+        print(exc, file=sys.stderr)
         return 1
 
     problems = [p for d in dashboards.values() for p in page_problems(d)]
@@ -78,4 +87,6 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
     finally:
         for source in sources.values():
             source.close()
+    if len(spaces) > 1 or access_path.exists():
+        print("\n".join(access.describe(spaces, space_of)))
     return 0 if ok else 1

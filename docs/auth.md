@@ -5,6 +5,8 @@
 
 `/health` and `/static/` are always public.
 
+To give some people only some dashboards, group them in spaces: [docs/spaces.md](spaces.md).
+
 ## none
 
 Everyone. For local work, or a network that is already private.

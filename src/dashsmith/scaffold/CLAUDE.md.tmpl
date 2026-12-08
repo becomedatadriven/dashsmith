@@ -82,6 +82,25 @@ another, and nothing is shared between them except dashsmith and its `dash` runt
    colour, spacing and chart variables (`--color-fg`, `--color-panel`, `--cds-chart-1`…) with light and dark
    values; use them or bring your own.
 
+## Add a space
+
+A space groups dashboards. Make a folder under `dashboards/` with no `dashboard.yml` and put dashboards in it:
+
+```
+dashboards/
+  finance/                   # the space
+    space.yml                # optional: title, description, order
+    budget/                  # a dashboard; the URL is still /d/budget/
+      dashboard.yml
+```
+
+Dashboard slugs are unique across the whole project. A dashboard directly under `dashboards/` is in the Default
+space. Moving a dashboard between spaces is a `git mv`; its link and cached results stay.
+
+Who may open a space is written in `access.yml` at the project root and nowhere else: never in `space.yml`, and
+never by hiding a dashboard in the page. A space with no rule there is open to everyone. Run `dashsmith validate`
+after changing it; it prints who can open each space. See docs/spaces.md in dashsmith.
+
 ## Page rules
 
 Whatever the design, every page:

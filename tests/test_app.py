@@ -1,12 +1,16 @@
+import json
+import logging
+import re
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from dashsmith.access import AccessError
 from dashsmith.app import create_app, isolate_scripts, static_version
-from dashsmith.config import Settings
+from dashsmith.config import AuthConfig, Settings
 from dashsmith.sources import QueryError
-from tests.conftest import FakeSource, write_dashboard
+from tests.conftest import FakeSource, write_dashboard, write_space
 
 
 def make_client(tmp_path, fake, **settings):
@@ -127,3 +131,214 @@ def test_pages_carry_the_project_theme_and_the_theme_button(tmp_path):
             assert '<html lang="en" data-theme-default="light">' in page
             assert "/static/theme.js" in page
             assert "data-theme-toggle" in page
+
+
+def project_with_spaces(tmp_path, access="spaces:\n  fin: [fiona@acme.com]\n"):
+    """`infra` in Default, `fin/budget` open only to fiona."""
+    root = tmp_path / "dashboards"
+    write_dashboard(root, "infra")
+    write_space(root, "fin", title="Finance")
+    write_dashboard(root, "budget", space="fin")
+    (tmp_path / "access.yml").write_text(access)
+    return tmp_path
+
+
+def proxy_client(tmp_path):
+    return make_client(tmp_path, FakeSource(), auth=AuthConfig(mode="proxy", email_header="X-Email"))
+
+
+def drain(refresher):
+    """Wait for the start-up refresh to finish, after which the worker leaves the store and the queue alone."""
+    for _ in range(100):
+        if not refresher.queued and refresher.running is None:
+            return
+        time.sleep(0.05)
+    raise AssertionError("start-up refresh never finished")
+
+
+X = {"X-Email": "x@acme.com"}
+FIONA = {"X-Email": "fiona@acme.com"}
+
+
+def test_refused_page_matches_missing_page(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        refused, missing = c.get("/d/budget/", headers=X), c.get("/d/nope/", headers=X)
+        bare = c.get("/d/budget", headers=X)
+    assert refused.status_code == missing.status_code == bare.status_code == 404
+    assert refused.content == missing.content == bare.content
+
+    def headers(r):
+        return {k: v for k, v in r.headers.items() if k not in ("content-length", "date")}
+
+    assert headers(refused) == headers(missing)
+    assert refused.headers["content-length"] == missing.headers["content-length"]
+    assert "Dashboard not found" in refused.text
+    assert "This dashboard doesn&#39;t exist, or your account can&#39;t open it." in refused.text or (
+        "This dashboard doesn't exist, or your account can't open it." in refused.text
+    )
+    assert "Go back home" in refused.text
+    assert "Signed in as x@acme.com" in refused.text
+    assert "Sign out" not in refused.text
+    assert "budget" not in refused.text and "nope" not in missing.text
+
+
+def test_member_opens_page(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        assert c.get("/d/budget/", headers=FIONA).status_code == 200
+
+
+def test_refused_api_matches_missing_api(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        for method, path in [
+            ("GET", "/api/dashboards/{}"),
+            ("GET", "/api/dashboards/{}/datasets/rows"),
+            ("POST", "/api/dashboards/{}/refresh"),
+        ]:
+            refused = c.request(method, path.format("budget"), headers=X)
+            missing = c.request(method, path.format("nope"), headers=X)
+            assert refused.status_code == missing.status_code == 404, path
+            assert refused.json() == {"detail": "no dashboard named budget"}
+            assert missing.json() == {"detail": "no dashboard named nope"}
+
+
+def test_refused_dataset_never_reads_store(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        drain(c.app.state.refresher)
+        calls = []
+        c.app.state.refresher.store.read = lambda *a: calls.append(a)
+        assert c.get("/api/dashboards/budget/datasets/rows", headers=X).status_code == 404
+        assert c.get("/api/dashboards/budget", headers=X).status_code == 404
+        assert c.get("/d/budget/", headers=X).status_code == 404
+    assert calls == []
+
+
+def test_refused_refresh_queues_nothing(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        refresher = c.app.state.refresher
+        drain(refresher)
+        assert c.post("/api/dashboards/budget/refresh", headers=X).status_code == 404
+        assert "budget" not in c.app.state.refresher.queued
+
+
+def test_refused_is_logged(tmp_path, caplog):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="dashsmith"):
+            c.get("/d/budget/", headers=X)
+            assert "refused fin/budget for x@acme.com" in caplog.messages
+            caplog.clear()
+            c.get("/d/nope/", headers=X)
+    assert not [m for m in caplog.messages if "nope" in m]
+
+
+def test_list_is_filtered(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        assert {d["slug"] for d in c.get("/api/dashboards", headers=X).json()} == {"infra"}
+        assert {d["slug"] for d in c.get("/api/dashboards", headers=FIONA).json()} == {"infra", "budget"}
+
+
+def test_hidden_dashboards_stay_off_home_and_sidebar(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        home = c.get("/", headers=X).text
+        page = c.get("/d/infra/", headers=X).text
+        assert "/d/infra/" in home and "/d/budget/" not in home and '"budget"' not in home
+        assert "/d/budget/" not in page and '"budget"' not in page
+        assert "/d/budget/" in c.get("/", headers=FIONA).text
+
+
+def test_mode_none_sees_all_and_warns(tmp_path, caplog):
+    project_with_spaces(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="dashsmith"), make_client(tmp_path, FakeSource()) as c:
+        assert c.get("/d/budget/").status_code == 200
+    assert "access.yml restricts fin, but auth.mode is none: every space is open" in caplog.messages
+
+
+def test_proxy_without_jwt_warns(tmp_path, caplog):
+    project_with_spaces(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="dashsmith"), proxy_client(tmp_path):
+        pass
+    assert (
+        "access.yml restricts fin, but auth.mode proxy has no Cloudflare JWT check: the email header can be forged"
+        in caplog.messages
+    )
+
+
+def test_no_rule_no_warning(tmp_path, caplog):
+    project_with_spaces(tmp_path, access="admins: [boss@acme.com]\n")
+    with caplog.at_level(logging.WARNING, logger="dashsmith"), make_client(tmp_path, FakeSource()):
+        pass
+    assert not [m for m in caplog.messages if "access.yml" in m]
+
+
+def test_bad_access_yml_stops_startup(tmp_path):
+    project_with_spaces(tmp_path, access="spaces:\n  nosuch: [a@acme.com]\n")
+    with pytest.raises(AccessError), make_client(tmp_path, FakeSource()):
+        pass
+
+
+def project_with_ordered_spaces(tmp_path):
+    root = tmp_path / "dashboards"
+    write_dashboard(root, "infra", title="Infra")
+    write_space(root, "growth", title="Growth", order=10, description="Acquisition")
+    write_space(root, "fin", title="Fin", order=5)
+    write_dashboard(root, "acq", space="growth", title="Acquisition")
+    write_dashboard(root, "budget", space="fin", title="Budget")
+    return tmp_path
+
+
+def test_flat_project_sidebar_unchanged(client):
+    html = client.get("/d/demo/").text
+    assert "nav-space" not in html
+    assert "Default" not in html
+    assert '<ul class="nav-list">' in html
+    assert "home-space" not in client.get("/").text
+
+
+def test_sidebar_groups_in_order(tmp_path):
+    with make_client(project_with_ordered_spaces(tmp_path), FakeSource()) as c:
+        html = c.get("/d/infra/").text
+        home = c.get("/").text
+    heads = re.findall(r'class="nav-space-head"[^>]*>([^<]+)<', html)
+    assert heads == ["Default", "Fin", "Growth"]
+    assert re.findall(r'data-space="([^"]+)"', html) == ["default", "fin", "growth"]
+    assert re.findall(r'<h2 class="home-space">([^<]+)</h2>', home) == ["Default", "Fin", "Growth"]
+    assert "<p>Acquisition</p>" in home
+
+
+def index_of(html):
+    """The search palette's index embedded in a page."""
+    return json.loads(re.search(r'id="dash-index" type="application/json">(.*?)</script>', html, re.S).group(1))
+
+
+def test_space_with_nothing_visible_is_hidden(tmp_path):
+    with proxy_client(project_with_spaces(tmp_path)) as c:
+        for path in ("/", "/d/infra/"):
+            html = c.get(path, headers=X).text
+            assert "Finance" not in html and 'data-space="fin"' not in html, path
+            # Default alone shows as the flat list: no heading, no space in the index.
+            assert "Default</" not in html and 'data-space="default"' not in html, path
+            assert [sorted(e) for e in index_of(html)] == [["description", "owner", "slug", "title"]], path
+        html = c.get("/d/infra/", headers=FIONA).text
+        assert 'data-space="fin"' in html and "Default</" in html
+        assert {e["slug"]: e["space"] for e in index_of(html)} == {"infra": "Default", "budget": "Finance"}
+
+
+def test_sidebar_tooltip_has_full_title(tmp_path):
+    write_dashboard(tmp_path / "dashboards", "ltv", title="LTV180 — forecasts and model error", description="D")
+    with make_client(tmp_path, FakeSource()) as c:
+        html = c.get("/d/ltv/").text
+    link = re.search(r'<a href="/d/ltv/" title="([^"]*)"', html)
+    assert link and link.group(1) == "LTV180 — forecasts and model error\n\nD"
+
+
+def test_sidebar_tooltip_without_description_is_the_title(tmp_path):
+    write_dashboard(tmp_path / "dashboards", "ltv", title="Long one")
+    with make_client(tmp_path, FakeSource()) as c:
+        html = c.get("/d/ltv/").text
+    assert re.search(r'<a href="/d/ltv/" title="Long one"', html)
+
+
+def test_index_carries_space_title(tmp_path):
+    with make_client(project_with_ordered_spaces(tmp_path), FakeSource()) as c:
+        html = c.get("/").text
+    assert {e["slug"]: e["space"] for e in index_of(html)} == {"infra": "Default", "acq": "Growth", "budget": "Fin"}
