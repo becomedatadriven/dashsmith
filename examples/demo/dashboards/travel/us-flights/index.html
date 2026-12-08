@@ -1,0 +1,261 @@
+<style>
+.usf { position: relative; max-width: 1400px; margin: 0 auto; --usf-accent: var(--cds-chart-1); --usf-below: var(--cds-chart-2); }
+.usf .tag {
+  display: inline-block; margin: 0 0 10px; padding: 3px 8px; border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--usf-accent); border: 1px solid color-mix(in srgb, var(--usf-accent) 45%, transparent);
+}
+.usf h1 { margin: 0 0 6px; font-size: var(--cds-font-size-title); font-weight: 700; letter-spacing: -.015em; }
+.usf .lede { margin: 0 0 var(--cds-gap-lg); max-width: 82ch; color: var(--color-fg-muted); line-height: 1.5; }
+.usf .board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--color-border-line); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); overflow: hidden; margin-bottom: 24px; }
+.usf .cell { background: var(--color-panel); padding: 14px 16px; min-width: 0; }
+.usf .cell .k { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--color-fg-muted); }
+.usf .cell .v { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usf .cell .s { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.usf .layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: var(--cds-gap-lg); align-items: start; }
+.usf .panel { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: 16px 18px 12px; min-width: 0; }
+.usf h2 { margin: 0 0 2px; font-size: var(--cds-font-size-heading); font-weight: 650; }
+.usf .sub { margin: 0 0 12px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.usf svg { display: block; overflow: visible; }
+.usf .axis text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+.usf .axis path, .usf .axis line { stroke: var(--cds-chart-axis); }
+.usf .grid line { stroke: var(--cds-chart-grid); }
+.usf .annot { font-size: 11px; fill: var(--color-fg-muted); }
+.usf .bar-label { font-size: 12px; fill: var(--color-fg); }
+.usf .bar-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; fill: var(--color-fg-muted); }
+.usf .bar-value { font-size: 12px; font-variant-numeric: tabular-nums; fill: var(--color-fg); font-weight: 600; paint-order: stroke; stroke: var(--color-panel); stroke-width: 4px; stroke-linejoin: round; }
+.usf .annot { paint-order: stroke; stroke: var(--color-panel); stroke-width: 4px; stroke-linejoin: round; }
+.usf .minor { margin: 18px 0 4px; font-size: var(--cds-font-size-caption); font-weight: 600; }
+.usf .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 8px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.usf .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.usf .legend i.ref { width: 14px; height: 0; border-top: 2px dashed var(--cds-chart-reference); border-radius: 0; vertical-align: middle; }
+.usf .state { color: var(--color-fg-muted); padding: 24px 0; }
+.usf .state.err { color: var(--color-bad); }
+.usf .foot { margin-top: var(--cds-gap-lg); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); line-height: 1.55; max-width: 100ch; }
+.usf .tip {
+  position: absolute; z-index: 5; pointer-events: none; padding: 7px 10px; border-radius: 6px;
+  background: var(--cds-surface-popover); border: 1px solid var(--color-border-line); box-shadow: var(--cds-shadow-popover);
+  font-size: var(--cds-font-size-caption); white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1.5;
+}
+.usf .tip[hidden] { display: none; }
+@media (max-width: 1100px) { .usf .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .usf .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .usf .cell { padding: 12px; }
+  .usf .cell .v { font-size: 21px; }
+  .usf .panel { padding: 14px 12px 10px; }
+}
+</style>
+
+<div class="usf">
+  <span class="tag">ontime · arrivals</span>
+  <h1>Do US flights arrive on time?</h1>
+  <p class="lede" data-draw="lede">The share of US domestic flights arriving less than 15 minutes late, from the US Department of
+    Transportation's on-time performance records in the public <code>ontime</code> dataset on play.clickhouse.com.</p>
+
+  <div class="board" data-draw="board"></div>
+
+  <div class="layout">
+    <section class="panel">
+      <h2>On-time arrival rate per year</h2>
+      <p class="sub">Share of operated flights arriving less than 15 minutes after schedule. The axis starts at 60%.</p>
+      <div data-draw="trend"><div class="state">Loading…</div></div>
+      <p class="minor">Operated flights per year, millions</p>
+      <div data-draw="volume"><div class="state">Loading…</div></div>
+    </section>
+    <section class="panel">
+      <h2 data-draw="carriers-title">Airlines ranked</h2>
+      <p class="sub">On-time arrival rate by reporting airline, airlines with at least 10,000 operated flights.</p>
+      <div class="legend" data-draw="carriers-legend"></div>
+      <div data-draw="carriers"><div class="state">Loading…</div></div>
+    </section>
+  </div>
+
+  <p class="foot">Operated flights exclude cancelled and diverted ones. Reporting airlines include regional carriers that fly
+    under a larger airline's brand (Endeavor Air, SkyWest, Envoy and others), as the records list them. Dates are flight dates
+    in local time at the airport; years are calendar years.</p>
+  <div class="tip" hidden></div>
+</div>
+
+<script>
+const root = document.querySelector('.usf');
+const tip = root.querySelector('.tip');
+const pct1 = d3.format('.1%');
+const pct0 = d3.format('.0%');
+const millions = (v) => d3.format('.2~f')(v / 1e6) + 'm';
+const day = d3.utcFormat('%-d %B %Y');
+
+function showTip(event, html) {
+  tip.innerHTML = html; tip.hidden = false;
+  const box = root.getBoundingClientRect();
+  const w = tip.offsetWidth;
+  let left = event.clientX - box.left + 14;
+  if (left + w > box.width) left = event.clientX - box.left - w - 14;
+  tip.style.left = Math.max(0, left) + 'px';
+  tip.style.top = (event.clientY - box.top - tip.offsetHeight - 10) + 'px';
+}
+function hideTip() { tip.hidden = true; }
+
+function state(el, q) {
+  if (q.status === 'loading') { el.innerHTML = '<div class="state">Loading…</div>'; return true; }
+  if (q.status === 'error') {
+    const d = document.createElement('div'); d.className = 'state err'; d.textContent = 'Could not load: ' + q.error;
+    el.replaceChildren(d); return true;
+  }
+  if (!q.data.length) { el.innerHTML = '<div class="state">No rows.</div>'; return true; }
+  return false;
+}
+
+dash.draw('lede', (el) => {
+  const q = dash.data('ontime_yearly');
+  if (q.status !== 'ok' || !q.data.length) return;
+  const [a, b] = d3.extent(q.data, (r) => r.year);
+  el.innerHTML = `The share of US domestic flights arriving less than 15 minutes late, ${a}–${b}, from the US Department of
+    Transportation's on-time performance records in the public <code>ontime</code> dataset on play.clickhouse.com.
+    The data runs to ${day(new Date(q.data[0].data_through + 'T00:00:00Z'))}; only complete calendar years are shown.`;
+});
+
+dash.draw('board', (el) => {
+  const q = dash.data('ontime_yearly');
+  if (state(el, q)) return;
+  const rows = q.data, last = rows[rows.length - 1];
+  const best = rows.reduce((a, b) => (b.on_time_rate > a.on_time_rate ? b : a));
+  const worst = rows.reduce((a, b) => (b.on_time_rate < a.on_time_rate ? b : a));
+  const cells = [
+    [`On time, ${last.year}`, pct1(last.on_time_rate), `${millions(last.flights)} operated flights`],
+    [`Mean arrival delay, ${last.year}`, d3.format('.1f')(last.avg_delay_minutes) + ' min', 'early arrivals count as 0'],
+    ['Best year', String(best.year), pct1(best.on_time_rate) + ' on time'],
+    ['Worst year', String(worst.year), pct1(worst.on_time_rate) + ' on time'],
+  ];
+  el.replaceChildren(...cells.map(([k, v, s]) => {
+    const d = document.createElement('div'); d.className = 'cell';
+    d.innerHTML = '<div class="k"></div><div class="v"></div><div class="s"></div>';
+    d.children[0].textContent = k; d.children[1].textContent = v; d.children[2].textContent = s;
+    return d;
+  }));
+});
+
+dash.draw('trend', (el) => {
+  const q = dash.data('ontime_yearly');
+  if (state(el, q)) return;
+  el.replaceChildren();
+  const rows = q.data;
+  const w = Math.max(260, el.clientWidth), h = w < 520 ? 240 : 320, m = {t: 18, r: 14, b: 26, l: 44};
+  const x = d3.scaleLinear().domain(d3.extent(rows, (r) => r.year)).range([m.l, w - m.r]);
+  const lo = Math.min(0.6, Math.floor((d3.min(rows, (r) => r.on_time_rate) - 0.02) * 20) / 20);
+  const y = d3.scaleLinear().domain([lo, 1]).range([h - m.b, m.t]);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h)
+    .attr('role', 'img').attr('aria-label', 'On-time arrival rate per year');
+  svg.append('g').attr('class', 'grid').selectAll('line').data(y.ticks(4)).join('line')
+    .attr('x1', m.l).attr('x2', w - m.r).attr('y1', y).attr('y2', y);
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${h - m.b})`)
+    .call(d3.axisBottom(x).ticks(Math.min(10, Math.floor(w / 60))).tickFormat(d3.format('d')).tickSizeOuter(0));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`)
+    .call(d3.axisLeft(y).ticks(4).tickFormat(pct0).tickSize(0).tickPadding(8)).call((g) => g.select('.domain').remove());
+  const mean = d3.mean(rows, (r) => r.on_time_rate);
+  svg.append('line').attr('x1', m.l).attr('x2', w - m.r).attr('y1', y(mean)).attr('y2', y(mean))
+    .attr('stroke', 'var(--cds-chart-reference)').attr('stroke-dasharray', '4 4');
+  svg.append('text').attr('class', 'annot').attr('x', w - m.r).attr('y', y(mean) + 14).attr('text-anchor', 'end')
+    .text(`average ${pct1(mean)}`);
+  const accent = dash.colors[0];
+  svg.append('path').datum(rows).attr('fill', 'none').attr('stroke', accent).attr('stroke-width', 2.25)
+    .attr('d', d3.line().x((r) => x(r.year)).y((r) => y(r.on_time_rate)));
+  svg.append('g').selectAll('circle').data(rows).join('circle')
+    .attr('cx', (r) => x(r.year)).attr('cy', (r) => y(r.on_time_rate)).attr('r', 3.5)
+    .attr('fill', 'var(--color-panel)').attr('stroke', accent).attr('stroke-width', 2);
+  const best = rows.reduce((a, b) => (b.on_time_rate > a.on_time_rate ? b : a));
+  const bx = x(best.year), anchor = bx > w - 120 ? 'end' : bx < 120 ? 'start' : 'middle';
+  svg.append('text').attr('class', 'annot').attr('x', bx).attr('y', y(best.on_time_rate) - 10).attr('text-anchor', anchor)
+    .text(`${best.year}: ${pct1(best.on_time_rate)}` + (best.flights === d3.min(rows, (r) => r.flights) ? ', fewest flights' : ''));
+  const step = (w - m.l - m.r) / Math.max(1, rows.length - 1);
+  svg.append('g').selectAll('rect').data(rows).join('rect')
+    .attr('x', (r) => x(r.year) - step / 2).attr('width', step).attr('y', m.t).attr('height', h - m.t - m.b)
+    .attr('fill', 'transparent')
+    .on('pointerenter pointermove pointerdown', (event, r) => showTip(event,
+      `<b>${r.year}</b><br>${pct1(r.on_time_rate)} on time<br>${millions(r.flights)} operated flights<br>mean delay ${d3.format('.1f')(r.avg_delay_minutes)} min`))
+    .on('pointerleave', hideTip);
+});
+
+dash.draw('volume', (el) => {
+  const q = dash.data('ontime_yearly');
+  if (state(el, q)) return;
+  el.replaceChildren();
+  const rows = q.data;
+  const w = Math.max(260, el.clientWidth), h = 130, m = {t: 16, r: 14, b: 22, l: 44};
+  const x = d3.scaleBand().domain(rows.map((r) => r.year)).range([m.l, w - m.r]).padding(0.25);
+  const y = d3.scaleLinear().domain([0, d3.max(rows, (r) => r.flights) || 1]).nice().range([h - m.b, m.t]);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h)
+    .attr('role', 'img').attr('aria-label', 'Operated flights per year');
+  svg.append('g').attr('class', 'grid').selectAll('line').data(y.ticks(2)).join('line')
+    .attr('x1', m.l).attr('x2', w - m.r).attr('y1', y).attr('y2', y);
+  const every = Math.ceil(rows.length / Math.max(2, Math.floor((w - m.l) / 60)));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${h - m.b})`)
+    .call(d3.axisBottom(x).tickValues(rows.map((r) => r.year).filter((yr, i) => i % every === (rows.length - 1) % every)).tickFormat(d3.format('d')).tickSizeOuter(0));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`)
+    .call(d3.axisLeft(y).ticks(2).tickFormat((v) => d3.format('~s')(v).replace('M', 'm')).tickSize(0).tickPadding(8)).call((g) => g.select('.domain').remove());
+  const low = d3.min(rows, (r) => r.flights);
+  svg.append('g').selectAll('rect').data(rows).join('rect')
+    .attr('x', (r) => x(r.year)).attr('width', x.bandwidth()).attr('y', (r) => y(r.flights)).attr('height', (r) => y(0) - y(r.flights))
+    .attr('rx', 1.5).attr('fill', 'var(--cds-chart-4)').attr('fill-opacity', (r) => (r.flights === low ? 1 : 0.55))
+    .on('pointerenter pointermove pointerdown', (event, r) => showTip(event, `<b>${r.year}</b><br>${millions(r.flights)} operated flights`))
+    .on('pointerleave', hideTip);
+});
+
+dash.draw('carriers-title', (el) => {
+  const q = dash.data('carriers_last_year');
+  el.textContent = q.status === 'ok' && q.data.length ? `Airlines ranked, ${q.data[0].year}` : 'Airlines ranked';
+});
+
+function overall(rows) {
+  const n = d3.sum(rows, (r) => r.flights);
+  return n ? d3.sum(rows, (r) => r.flights * r.on_time_rate) / n : 0;
+}
+
+dash.draw('carriers-legend', (el) => {
+  const q = dash.data('carriers_last_year');
+  if (q.status !== 'ok' || !q.data.length) { el.replaceChildren(); return; }
+  const avg = overall(q.data);
+  el.innerHTML = `<span><i style="background:${dash.colors[0]}"></i>at or above all airlines</span>
+    <span><i style="background:${dash.colors[1]}"></i>below</span>
+    <span><i class="ref"></i>all airlines, ${pct1(avg)}</span>`;
+});
+
+dash.draw('carriers', (el) => {
+  const q = dash.data('carriers_last_year');
+  if (state(el, q)) return;
+  el.replaceChildren();
+  const rows = q.data.slice().sort((a, b) => b.on_time_rate - a.on_time_rate);
+  const avg = overall(rows);
+  const w = Math.max(260, el.clientWidth), narrow = w < 460;
+  const band = 26, m = {t: 4, r: 52, b: 24, l: narrow ? 92 : 172};
+  const h = m.t + m.b + band * rows.length;
+  const x = d3.scaleLinear().domain([0, 1]).range([m.l, w - m.r]);
+  const y = d3.scaleBand().domain(rows.map((r) => r.code)).range([m.t, h - m.b]).padding(0.28);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h)
+    .attr('role', 'img').attr('aria-label', 'On-time arrival rate by airline');
+  svg.append('g').attr('class', 'grid').selectAll('line').data(x.ticks(4)).join('line')
+    .attr('x1', x).attr('x2', x).attr('y1', m.t).attr('y2', h - m.b);
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${h - m.b})`)
+    .call(d3.axisBottom(x).ticks(narrow ? 2 : 4).tickFormat(pct0).tickSizeOuter(0));
+  svg.append('line').attr('x1', x(avg)).attr('x2', x(avg)).attr('y1', m.t - 2).attr('y2', h - m.b)
+    .attr('stroke', 'var(--cds-chart-reference)').attr('stroke-width', 1.5).attr('stroke-dasharray', '4 3');
+  svg.append('g').selectAll('rect').data(rows).join('rect')
+    .attr('x', m.l).attr('y', (r) => y(r.code)).attr('height', y.bandwidth())
+    .attr('width', (r) => x(r.on_time_rate) - m.l).attr('rx', 2)
+    .attr('fill', (r) => (r.on_time_rate >= avg ? dash.colors[0] : dash.colors[1]))
+    .on('pointerenter pointermove pointerdown', (event, r) => showTip(event,
+      `<b>${r.airline}</b> (${r.code})<br>${pct1(r.on_time_rate)} on time<br>${d3.format(',')(r.flights)} operated flights`))
+    .on('pointerleave', hideTip);
+  const labels = svg.append('g').selectAll('g').data(rows).join('g')
+    .attr('transform', (r) => `translate(${m.l - 8},${y(r.code) + y.bandwidth() / 2})`);
+  labels.append('text').attr('class', 'bar-label').attr('text-anchor', 'end').attr('dy', '0.35em')
+    .text((r) => (narrow ? r.airline.replace(/ (Air Lines|Airlines|Airways|Air)$/, '') : r.airline));
+  if (!narrow) {
+    labels.select('text').attr('dx', -26);
+    labels.append('text').attr('class', 'bar-code').attr('text-anchor', 'end').attr('dy', '0.35em').text((r) => r.code);
+  }
+  svg.append('g').selectAll('text').data(rows).join('text').attr('class', 'bar-value')
+    .attr('x', (r) => x(r.on_time_rate) + 6).attr('y', (r) => y(r.code) + y.bandwidth() / 2).attr('dy', '0.35em')
+    .text((r) => pct1(r.on_time_rate));
+});
+</script>

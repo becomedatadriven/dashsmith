@@ -1,10 +1,50 @@
-# dashsmith
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/logo-dark.svg">
+    <img alt="dashsmith" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/logo-light.svg" height="56">
+  </picture>
+</p>
 
-A safe, company-wide home for the dashboards you build with AI.
+<h3 align="center">Dashboards as code that your coding agent writes.</h3>
 
-Built a dashboard as a claude.ai artifact? Move it here: the same page, refreshed every day by a service
-account, behind your company login, versioned in git. Or write your own from scratch: SQL, an HTML page, Python
-when you need it.
+<p align="center">
+  <a href="https://pypi.org/project/dashsmith/"><img alt="PyPI" src="https://img.shields.io/pypi/v/dashsmith.svg"></a>
+  <a href="https://pypi.org/project/dashsmith/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/dashsmith.svg"></a>
+  <a href="https://github.com/becomedatadriven/dashsmith/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/becomedatadriven/dashsmith/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/becomedatadriven/dashsmith/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"></a>
+</p>
+
+<p align="center">
+  <a href="https://becomedatadriven.github.io/dashsmith/"><b>Live demo</b></a> ·
+  <a href="https://github.com/becomedatadriven/dashsmith/tree/main/docs"><b>Docs</b></a> ·
+  <a href="docs/comparison.md"><b>How it compares</b></a>
+</p>
+
+Each dashboard is a folder: SQL files, one HTML page, optional Python and alerts. Your coding agent writes the
+whole folder in one pull request, you review it like code, and a service account runs the queries on a schedule,
+so the page loads at once for everyone behind your login and nobody needs warehouse access. A dashboard built as a
+claude.ai artifact moves over with its page unchanged.
+
+<p align="center">
+  <a href="https://becomedatadriven.github.io/dashsmith/"><img alt="The demo: a home page of dashboards in spaces, a UK house prices dashboard, the switch to dark mode, and search to the US flights and GitHub dashboards" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/demo.gif" width="900"></a>
+</p>
+
+<table>
+  <tr>
+    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/uk-house-prices/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/housing-dark.png"><img alt="UK house prices dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/housing-light.png" width="280"></picture></a></td>
+    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/us-flights/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/flights-dark.png"><img alt="US flight punctuality dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/flights-light.png" width="280"></picture></a></td>
+    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/github-data-tools/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/github-dark.png"><img alt="GitHub stars of data tools dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/github-light.png" width="280"></picture></a></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>UK house prices</b><br>Three queries, a line chart with end labels, a ranked table and an alert on the national median.</td>
+    <td valign="top"><b>US flight punctuality</b><br>Yearly on-time rate, flights per year and airlines ranked against the average.</td>
+    <td valign="top"><b>GitHub stars of data tools</b><br>Small multiples and a leaderboard computed by a Python transform.</td>
+  </tr>
+</table>
+
+<p align="center"><sub>The demo is <a href="examples/demo">examples/demo</a>, exported to GitHub Pages every day with <code>dashsmith export</code> from the public datasets on play.clickhouse.com.</sub></p>
+
+## How a project looks
 
 ```
 dashboards/
@@ -23,7 +63,7 @@ dashboards/
 
 - **Anyone in the company can open it.** Queries run on the schedule, not when someone opens the page, so
   pages load instantly and nobody needs warehouse access or a personal token.
-- **Plain files in git.** Review a dashboard like code; an AI assistant writes one as easily as you do.
+- **Plain files in git.** Review a dashboard like code; a coding agent writes one as easily as you do.
 - **Any page you want.** No widget grid: the page is HTML with d3 and the `dash` runtime.
 - **Python when SQL is not enough.** A transform reads other datasets and returns rows: a forecast, a model,
   rules over several result sets.
@@ -36,6 +76,8 @@ dashboards/
   is invisible. See [docs/spaces.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/spaces.md).
 - **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
   (Google, Okta, Entra…) built in.
+
+When to pick dashsmith, and when Streamlit, Evidence or Lightdash fits better: [docs/comparison.md](docs/comparison.md).
 
 ## Quick start
 
@@ -142,6 +184,7 @@ results at once). Put it behind your proxy or set `auth.mode: oidc`.
 |---|---|
 | `dashsmith serve [--only a,b] [--no-scheduler]` | the web app and the refresh scheduler |
 | `dashsmith validate [--run] [folders…]` | checks every dashboard and alert loads; `--run` also runs its queries and transforms and evaluates its alerts, sending nothing |
+| `dashsmith export <dir> [--base /path/]` | a static copy of the dashboards open to everyone, for any static host ([docs/export.md](docs/export.md)) |
 | `dashsmith init [dir]` | a new project |
 | `dashsmith sources` | the installed source types, plugins included |
 

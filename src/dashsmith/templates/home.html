@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme-default="{{ theme_default }}">
+<html lang="en" data-theme-default="{{ theme_default }}" data-base="{{ base }}"{% if static_site %} data-static{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -15,7 +15,7 @@
 {% macro card(d) %}
     {% set times = d.datasets | map(attribute='refreshed_at') | select | sort | list %}
     {% set failed = d.datasets | selectattr('error') | list %}
-    <a class="home-card" href="/d/{{ d.slug }}/">
+    <a class="home-card" href="{{ base }}d/{{ d.slug }}/">
       <h2>{{ d.title }}</h2>
       {% if d.description %}<p>{{ d.description }}</p>{% endif %}
       <div class="meta">

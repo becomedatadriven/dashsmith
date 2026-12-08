@@ -1,0 +1,21 @@
+title: UK house prices
+description: Median sale price by property type since 1995, and the most expensive towns of the last complete year.
+owner: demo@example.com
+refresh: "0 6 * * *"
+
+datasets:
+  median_by_type:
+    description: Median sale price (GBP) and number of sales per complete calendar year and property type (detached, semi-detached, terraced, flat).
+    stale_after_hours: 48
+  national_yearly:
+    description: Median sale price (GBP) and number of sales per complete calendar year, all property types.
+    stale_after_hours: 48
+  top_towns:
+    description: The 15 towns with the highest median sale price in the last complete year (at least 200 sales), with the year before.
+    stale_after_hours: 48
+
+alerts:
+  national_price_drop:
+    notify: [log]
+    owners: [demo@example.com]
+    remind_every: never

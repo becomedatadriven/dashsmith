@@ -1,4 +1,4 @@
-"""The dashsmith command: serve, validate, init, sources, version."""
+"""The dashsmith command: serve, validate, export, init, sources, version."""
 
 from __future__ import annotations
 
@@ -44,6 +44,13 @@ def cmd_validate(args) -> int:
 
     # Without --run the check needs the project's shape, not its secrets: unset variables read as empty.
     return validate(_settings(args, strict=args.run), args.dashboards, run=args.run)
+
+
+def cmd_export(args) -> int:
+    from dashsmith.export import export
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s %(message)s")
+    return export(_settings(args, scheduler=False), Path(args.out), args.base)
 
 
 def cmd_init(args) -> int:
@@ -104,6 +111,14 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("dashboards", nargs="*", help="dashboard folders to check (default: all)")
     validate.add_argument("--run", action="store_true", help="run every query and transform against the sources")
     validate.set_defaults(func=cmd_validate)
+
+    export = with_config(
+        sub.add_parser("export", help="write a static copy of the dashboards open to everyone, for any static host")
+    )
+    export.add_argument("out", help="directory to write; emptied first")
+    export.add_argument("--base", default="/", help="the path the copy is served under, e.g. /dashsmith/ (default: /)")
+    export.add_argument("--only", help="comma-separated dashboards to export (default: all open to everyone)")
+    export.set_defaults(func=cmd_export)
 
     init = sub.add_parser("init", help="create a new project: dashsmith.yml, a first dashboard, an authoring guide")
     init.add_argument("directory", nargs="?", default=".")

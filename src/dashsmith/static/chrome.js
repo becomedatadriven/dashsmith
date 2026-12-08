@@ -1,4 +1,5 @@
-// App bar: when the data was last refreshed, failures, the refresh button and the alerts bell.
+// App bar: when the data was last refreshed, failures, the refresh button and the alerts bell. A static copy has
+// neither button nor bell, and reads its status once.
 (function () {
   const slug = dash.manifest.slug;
   const status = document.getElementById('dash-status');
@@ -20,7 +21,7 @@
   async function updateBell() {
     let body;
     try {
-      const res = await fetch(`/api/dashboards/${slug}/alerts`, {credentials: 'same-origin'});
+      const res = await fetch(dash.api(`dashboards/${slug}/alerts`), {credentials: 'same-origin'});
       if (!res.ok) return;
       body = await res.json();
     } catch (err) {
@@ -45,7 +46,7 @@
   async function poll() {
     let state;
     try {
-      const res = await fetch(`/api/dashboards/${slug}`, {credentials: 'same-origin'});
+      const res = await fetch(dash.api(`dashboards/${slug}`), {credentials: 'same-origin'});
       state = await res.json();
     } catch (err) {
       status.textContent = 'Status unavailable';
@@ -71,6 +72,7 @@
       e.textContent = ` · ${failed.length} failed`;
       status.append(e);
     }
+    if (dash.isStatic) return;
     button.disabled = busy;
     if (wasBusy && !busy) {
       dash.reload();
@@ -79,9 +81,9 @@
     setTimeout(poll, busy ? 3000 : 60000);
   }
 
-  button.addEventListener('click', async () => {
+  if (button) button.addEventListener('click', async () => {
     button.disabled = true;
-    await fetch(`/api/dashboards/${slug}/refresh`, {method: 'POST', credentials: 'same-origin'});
+    await fetch(dash.api(`dashboards/${slug}/refresh`), {method: 'POST', credentials: 'same-origin'});
     busy = true;
     poll();
   });

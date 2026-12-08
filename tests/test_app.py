@@ -128,7 +128,7 @@ def test_pages_carry_the_project_theme_and_the_theme_button(tmp_path):
     with make_client(tmp_path, FakeSource(), theme="light") as c:
         for path in ("/", "/d/demo/"):
             page = c.get(path).text
-            assert '<html lang="en" data-theme-default="light">' in page
+            assert '<html lang="en" data-theme-default="light" data-base="/">' in page
             assert "/static/theme.js" in page
             assert "data-theme-toggle" in page
 

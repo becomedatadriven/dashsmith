@@ -1,0 +1,12 @@
+title: GitHub stars of data tools
+description: New stars per year for eight open-source data tools, and who led the last complete year.
+owner: demo@example.com
+refresh: "0 6 * * *"
+
+datasets:
+  stars_yearly:
+    description: New stars (WatchEvent) per repository and complete calendar year in UTC, from 2016; renamed repositories count under their current name.
+    stale_after_hours: 48
+  leaderboard:
+    description: One row per repository for the last complete year, with the change on the year before, its share of the eight tools' stars and its rank.
+    stale_after_hours: 48

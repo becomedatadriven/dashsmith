@@ -40,6 +40,7 @@
 
   // ── Search palette ──────────────────────────────────────────────────
   const index = JSON.parse(document.getElementById('dash-index').textContent);
+  const base = document.documentElement.dataset.base || '/';
   const current = window.dash ? dash.manifest.slug : null;
   const palette = document.getElementById('palette');
   const input = document.getElementById('palette-q');
@@ -60,7 +61,7 @@
       li.setAttribute('role', 'option');
       li.setAttribute('aria-selected', String(i === active));
       const a = document.createElement('a');
-      a.href = `/d/${d.slug}/`;
+      a.href = `${base}d/${d.slug}/`;
       const t = document.createElement('span'); t.className = 'p-title'; t.textContent = d.title;
       a.append(t);
       const tags = document.createElement('span'); tags.className = 'p-tags';
@@ -99,7 +100,7 @@
   input.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowDown') { ev.preventDefault(); active = Math.min(active + 1, shown.length - 1); mark(); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); active = Math.max(active - 1, 0); mark(); }
-    else if (ev.key === 'Enter' && shown[active]) { ev.preventDefault(); location.href = `/d/${shown[active].slug}/`; }
+    else if (ev.key === 'Enter' && shown[active]) { ev.preventDefault(); location.href = `${base}d/${shown[active].slug}/`; }
   });
   // A click on the dimmed area around the box closes it.
   palette.addEventListener('click', (ev) => { if (ev.target === palette) palette.close(); });

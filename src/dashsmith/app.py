@@ -129,11 +129,23 @@ def same_origin(request: Request, public_url: str = "") -> bool:
     return bool(host) and host in allowed
 
 
-def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Source]] | None = None) -> FastAPI:
-    """The app for one project. sources_factory replaces the sources dashsmith.yml defines (tests use fakes)."""
+def create_app(
+    settings: Settings,
+    sources_factory: Callable[[], dict[str, Source]] | None = None,
+    *,
+    static_base: str | None = None,
+) -> FastAPI:
+    """The app for one project. sources_factory replaces the sources dashsmith.yml defines (tests use fakes).
+
+    With static_base the app renders pages for a static copy served under that path (`dashsmith export`): every
+    link starts with it, pages read their data from `.json` files, and nothing runs, refreshes or notifies.
+    """
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
     version = static_version()
-    templates.env.globals["static"] = lambda name: f"/static/{name}?v={version}"
+    base = static_base or "/"
+    templates.env.globals["base"] = base
+    templates.env.globals["static_site"] = static_base is not None
+    templates.env.globals["static"] = lambda name: f"{base}static/{name}?v={version}"
     templates.env.globals["project"] = {"title": settings.title, "repo_url": settings.repo_url}
     templates.env.globals["auth_mode"] = settings.auth.mode
     templates.env.globals["theme_default"] = settings.theme
@@ -152,20 +164,24 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
             settings.dashboards_dir, set(settings.only) or None, set(sources), settings.default_source
         )
         store = Store(settings.cache_dir)
-        engine = AlertEngine(
-            dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
-        )
-        warn_orphaned_alerts(engine)
-        if not settings.public_url and any(d.alerts for d in dashboards.values()):
-            log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
+        engine = None
+        if static_base is None:
+            engine = AlertEngine(
+                dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
+            )
+            warn_orphaned_alerts(engine)
+            if not settings.public_url and any(d.alerts for d in dashboards.values()):
+                log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
         refresher = Refresher(dashboards, store, sources, engine=engine)
         app.state.dashboards = dashboards
         app.state.refresher = refresher
         app.state.engine = engine
-        refresher.startup(now_utc())
-        tasks = [asyncio.create_task(refresher.worker())]
-        if settings.scheduler:
-            tasks.append(asyncio.create_task(refresher.scheduler()))
+        tasks = []
+        if static_base is None:
+            refresher.startup(now_utc())
+            tasks.append(asyncio.create_task(refresher.worker()))
+            if settings.scheduler:
+                tasks.append(asyncio.create_task(refresher.scheduler()))
         log.info("dashsmith %s serving %d dashboards: %s", __version__, len(dashboards), ", ".join(dashboards))
         try:
             yield

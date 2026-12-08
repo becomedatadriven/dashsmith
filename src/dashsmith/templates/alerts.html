@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme-default="{{ theme_default }}">
+<html lang="en" data-theme-default="{{ theme_default }}" data-base="{{ base }}"{% if static_site %} data-static{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,7 +14,7 @@
 {% macro when(iso) %}{% if iso %}<time datetime="{{ iso }}">{{ iso[:16] | replace('T', ' ') }} UTC</time>{% else %}never{% endif %}{% endmacro %}
 <header class="app-bar">
   <div class="bar-left">
-    <span class="crumb"><a class="crumb-link" href="/d/{{ dashboard.slug }}/">{{ dashboard.title }}</a> <span class="crumb-sep">/</span> Alerts</span>
+    <span class="crumb"><a class="crumb-link" href="{{ base }}d/{{ dashboard.slug }}/">{{ dashboard.title }}</a> <span class="crumb-sep">/</span> Alerts</span>
   </div>
   {% include '_search_button.html' %}
   <div class="bar-right">
@@ -24,7 +24,7 @@
 <main class="page">
 <div class="alerts">
   <h1 class="alerts-title">Alerts</h1>
-  <p class="alerts-intro">Checks on <a href="/d/{{ dashboard.slug }}/">{{ dashboard.title }}</a>, evaluated each time their data refreshes. Acknowledging a firing alert stops its reminders until it is back to normal.</p>
+  <p class="alerts-intro">Checks on <a href="{{ base }}d/{{ dashboard.slug }}/">{{ dashboard.title }}</a>, evaluated each time their data refreshes. Acknowledging a firing alert stops its reminders until it is back to normal.</p>
 {% for alert in alerts %}
   <section class="alert-card" id="{{ alert.name }}">
     <div class="alert-head">
@@ -73,7 +73,7 @@
       {% if acked %}
       <p class="instance-ack">Acknowledged by <strong>{{ i.ack.by }}</strong> {{ when(i.ack.at) }}: {{ i.ack.reason }}</p>
       {% elif i.state == 'firing' %}
-      <form class="ack-form" method="post" action="/d/{{ dashboard.slug }}/alerts/{{ alert.name }}/ack">
+      <form class="ack-form" method="post" action="{{ base }}d/{{ dashboard.slug }}/alerts/{{ alert.name }}/ack">
         <input type="hidden" name="key" value="{{ i.key }}">
         <label for="reason-{{ alert.name }}-{{ loop.index }}">Why acknowledge it? The reason goes to the alert's channel.</label>
         <textarea id="reason-{{ alert.name }}-{{ loop.index }}" name="reason" rows="2" maxlength="{{ max_reason }}" required></textarea>
