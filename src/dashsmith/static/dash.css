@@ -192,12 +192,15 @@ kbd {
    that many 300px columns fit beside the page padding and a scrollbar. */
 .home-spaces {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 28px var(--cds-gap-md); align-items: start;
+  gap: 28px var(--cds-gap-md);
 }
+/* Spaces on one row stretch to the tallest, and their cards fill the height left under the heading,
+   so every card on a row is as tall as the tallest one. */
 .home-group {
-  display: grid; grid-template-columns: subgrid; grid-column: 1 / -1;
-  column-gap: var(--cds-gap-md); align-content: start; min-width: 0;
+  display: grid; grid-template-columns: subgrid; grid-template-rows: auto 1fr; grid-column: 1 / -1;
+  column-gap: var(--cds-gap-md); min-width: 0;
 }
+.home-group:has(> p) { grid-template-rows: auto auto 1fr; }
 .home-span-1 { grid-column: span 1; }
 @media (min-width: 680px) { .home-span-2 { grid-column: span 2; } }
 @media (min-width: 1000px) { .home-span-3 { grid-column: span 3; } }

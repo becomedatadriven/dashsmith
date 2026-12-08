@@ -1,3 +1,7 @@
+# dashsmith 0.6.4
+
+- Home page: every card on a row is as tall as the tallest one, across spaces too.
+
 # dashsmith 0.6.3
 
 - Home page: a space with up to six dashboards takes one column per dashboard whenever the window has that
