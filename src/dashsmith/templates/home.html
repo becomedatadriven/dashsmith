@@ -12,16 +12,7 @@
 <script src="{{ static('nav.js') }}" defer></script>
 </head>
 <body>
-<header class="app-bar">
-  <div class="bar-left"><span class="crumb">{{ project.title }}</span></div>
-  {% include '_search_button.html' %}
-  <div class="bar-right">
-  {% include '_bar_right.html' %}
-  </div>
-</header>
-<main class="page">
-  <div class="home-list">
-  {% for d in dashboards %}
+{% macro card(d) %}
     {% set times = d.datasets | map(attribute='refreshed_at') | select | sort | list %}
     {% set failed = d.datasets | selectattr('error') | list %}
     <a class="home-card" href="/d/{{ d.slug }}/">
@@ -33,10 +24,28 @@
         {% if failed %}<span class="err"> · {{ failed | length }} failed</span>{% endif %}
       </div>
     </a>
-  {% else %}
-    <p>No dashboards yet.</p>
-  {% endfor %}
+{% endmacro %}
+<header class="app-bar">
+  <div class="bar-left"><span class="crumb">{{ project.title }}</span></div>
+  {% include '_search_button.html' %}
+  <div class="bar-right">
+  {% include '_bar_right.html' %}
   </div>
+</header>
+<main class="page">
+{% for space, members in groups %}
+  {% if show_spaces %}
+  <section class="home-group" data-space="{{ space.name }}">
+    <h2 class="home-space">{{ space.title }}</h2>
+    {% if space.description %}<p>{{ space.description }}</p>{% endif %}
+    <div class="home-list">{% for d in members %}{{ card(d) }}{% endfor %}</div>
+  </section>
+  {% else %}
+  <div class="home-list">{% for d in members %}{{ card(d) }}{% endfor %}</div>
+  {% endif %}
+{% else %}
+  <p>No dashboards yet.</p>
+{% endfor %}
 </main>
 {% include '_palette.html' %}
 </body>

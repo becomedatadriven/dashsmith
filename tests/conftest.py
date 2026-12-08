@@ -41,8 +41,19 @@ def load_root(root: Path, only: set[str] | None = None):
     return load_all(root, only, SOURCES, DEFAULT)
 
 
-def write_dashboard(root: Path, slug: str = "demo", queries: dict[str, str] | None = None, **meta) -> Path:
-    folder = root / slug
+def write_space(root: Path, name: str, **meta) -> Path:
+    folder = root / name
+    folder.mkdir(parents=True)
+    if meta:
+        lines = [f"{k}: {v!r}" if isinstance(v, str) else f"{k}: {v}" for k, v in meta.items()]
+        (folder / "space.yml").write_text("\n".join(lines) + "\n")
+    return folder
+
+
+def write_dashboard(
+    root: Path, slug: str = "demo", queries: dict[str, str] | None = None, space: str | None = None, **meta
+) -> Path:
+    folder = (root / space / slug) if space else (root / slug)
     (folder / "queries").mkdir(parents=True)
     body = {"title": "Demo", "owner": "someone@example.com", "refresh": "0 6 * * *", **meta}
     lines = [f"{k}: {v!r}" if isinstance(v, str) else f"{k}: {v}" for k, v in body.items()]

@@ -3,9 +3,9 @@ from pathlib import Path
 import pytest
 
 from dashsmith.config import Settings
-from dashsmith.registry import DashboardError, load_dashboard
+from dashsmith.registry import DashboardError, Space, load_dashboard, load_spaces
 from dashsmith.validate import validate
-from tests.conftest import load, load_root, write_dashboard
+from tests.conftest import load, load_root, write_dashboard, write_space
 
 SCAFFOLD = Path(__file__).resolve().parent.parent / "src" / "dashsmith" / "scaffold" / "dashboards"
 
@@ -161,3 +161,109 @@ def test_timezone_is_checked_and_reaches_every_dataset(tmp_path):
     (folder / "dashboard.yml").write_text("title: x\nowner: y\nrefresh: '0 6 * * *'\ntimezone: Mars/Olympus\n")
     with pytest.raises(DashboardError, match="IANA"):
         load(folder)
+
+
+def test_flat_project_is_all_default(tmp_path):
+    for slug in ("a", "b", "c"):
+        write_dashboard(tmp_path, slug)
+    assert {d.space for d in load_root(tmp_path).values()} == {"default"}
+    assert list(load_spaces(tmp_path)) == ["default"]
+
+
+def test_space_folder_holds_dashboards(tmp_path):
+    write_dashboard(tmp_path, "acq", space="growth")
+    write_dashboard(tmp_path, "bgm", space="growth")
+    write_dashboard(tmp_path, "infra")
+    ds = load_root(tmp_path)
+    assert ds["acq"].space == "growth"
+    assert ds["bgm"].space == "growth"
+    assert ds["infra"].space == "default"
+
+
+def test_space_yml_and_defaults(tmp_path):
+    write_space(tmp_path, "finance", title="Money", description="d", order=20)
+    write_dashboard(tmp_path, "budget", space="finance")
+    write_dashboard(tmp_path, "acq", space="growth")
+    spaces = load_spaces(tmp_path)
+    assert spaces["finance"] == Space("finance", "Money", "d", 20)
+    assert spaces["growth"] == Space("growth", "Growth", "", 100)
+    assert spaces["default"] == Space("default", "Default", "", 0)
+    assert list(spaces) == ["default", "finance", "growth"]
+
+
+def test_space_yml_unknown_key_fails(tmp_path):
+    write_space(tmp_path, "finance", owner="x")
+    write_dashboard(tmp_path, "budget", space="finance")
+    with pytest.raises(DashboardError, match="owner"):
+        load_spaces(tmp_path)
+
+
+def test_folder_named_default_fails(tmp_path):
+    write_dashboard(tmp_path, "default")
+    with pytest.raises(DashboardError, match="reserved"):
+        load_root(tmp_path)
+
+
+def test_space_named_default_fails(tmp_path):
+    write_dashboard(tmp_path, "budget", space="default")
+    with pytest.raises(DashboardError, match="reserved"):
+        load_root(tmp_path)
+
+
+def test_space_subfolder_without_dashboard_yml_fails(tmp_path):
+    write_dashboard(tmp_path, "budget", space="finance")
+    (tmp_path / "finance" / "stray").mkdir()
+    with pytest.raises(DashboardError, match="stray"):
+        load_root(tmp_path)
+
+
+@pytest.mark.parametrize("remaining", ["index.html", "queries"])
+def test_dashboard_without_dashboard_yml_is_not_a_space(tmp_path, remaining):
+    folder = write_dashboard(tmp_path, "budget")
+    (folder / "dashboard.yml").unlink()
+    if remaining == "queries":
+        (folder / "index.html").unlink()
+    else:
+        for path in (folder / "queries").iterdir():
+            path.unlink()
+        (folder / "queries").rmdir()
+    with pytest.raises(DashboardError) as exc:
+        load_root(tmp_path)
+    assert str(exc.value) == "budget: dashboard.yml is missing"
+    with pytest.raises(DashboardError, match=r"^budget: dashboard.yml is missing$"):
+        load_spaces(tmp_path)
+
+
+def test_empty_space_fails(tmp_path):
+    (tmp_path / "finance" / "_drafts" / "x").mkdir(parents=True)
+    (tmp_path / "finance" / ".git").mkdir()
+    with pytest.raises(DashboardError, match="finance"):
+        load_root(tmp_path)
+
+
+def test_duplicate_slug_across_spaces_fails(tmp_path):
+    write_dashboard(tmp_path, "budget")
+    write_dashboard(tmp_path, "budget", space="finance")
+    with pytest.raises(DashboardError, match="budget"):
+        load_root(tmp_path)
+
+
+def test_slug_equal_to_space_name_is_fine(tmp_path):
+    # A dashboard folder and a space folder cannot share a path, so the slug equals the name of
+    # another space, and of its own space.
+    write_dashboard(tmp_path, "finance", space="growth")
+    write_dashboard(tmp_path, "budget", space="finance")
+    write_dashboard(tmp_path, "ops", space="ops")
+    ds = load_root(tmp_path)
+    assert ds["finance"].space == "growth"
+    assert ds["budget"].space == "finance"
+    assert ds["ops"].space == "ops"
+
+
+def test_only_filters_by_slug_inside_spaces(tmp_path):
+    write_dashboard(tmp_path, "budget", space="finance")
+    write_dashboard(tmp_path, "other", space="finance")
+    write_dashboard(tmp_path, "infra")
+    ds = load_root(tmp_path, only={"budget"})
+    assert list(ds) == ["budget"]
+    assert ds["budget"].space == "finance"

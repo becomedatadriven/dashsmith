@@ -13,7 +13,12 @@ dashboards/
     queries/daily.sql    # one dataset per query
     transforms/model.py  # optional: Python on top of the query results
     index.html           # the page: your markup, d3 and the `dash` runtime
+  finance/               # a folder without dashboard.yml is a space
+    space.yml            # optional: title, description, order
+    budget/              # dashboards in it, same layout as above
 ```
+
+`access.yml` at the project root lists who may open each space.
 
 - **Anyone in the company can open it.** Queries run on the schedule, not when someone opens the page, so
   pages load instantly and nobody needs warehouse access or a personal token.
@@ -23,13 +28,15 @@ dashboards/
   rules over several result sets.
 - **Your warehouse.** ClickHouse, BigQuery and Postgres built in, each driver an extra; other sources are
   plugins (see [docs/sources.md](docs/sources.md)).
+- **Spaces.** Group dashboards in folders; `access.yml` says who may open each one, and a space you can't open
+  is invisible. See [docs/spaces.md](docs/spaces.md).
 - **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
   (Google, Okta, Entra…) built in.
 
 ## Quick start
 
 ```bash
-pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.5.0"
+pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.6.0"
 dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
@@ -100,15 +107,16 @@ auth:
 `queries/<name>.sql` runs on the default source; `queries/<name>.bq.sql` on the source named `bq`.
 
 Full reference: [docs/configuration.md](docs/configuration.md). Authentication:
-[docs/auth.md](docs/auth.md). The page runtime: [docs/runtime.md](docs/runtime.md). Moving a claude.ai
-artifact over: [docs/porting-artifacts.md](docs/porting-artifacts.md).
+[docs/auth.md](docs/auth.md). Spaces and access: [docs/spaces.md](docs/spaces.md). The page runtime:
+[docs/runtime.md](docs/runtime.md). Moving a claude.ai artifact over:
+[docs/porting-artifacts.md](docs/porting-artifacts.md).
 
 ## Deploy
 
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.5.0
+FROM ghcr.io/becomedatadriven/dashsmith:0.6.0
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```

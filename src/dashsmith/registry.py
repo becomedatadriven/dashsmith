@@ -18,7 +18,11 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DATASET_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 ALLOWED_KEYS = {"title", "description", "owner", "refresh", "timezone", "datasets"}
 DATASET_KEYS = {"description", "stale_after_hours", "refresh", "sources"}
+SPACE_KEYS = {"title", "description", "order"}
 DEFAULT_STALE_AFTER_HOURS = 30
+# The space of dashboards that sit directly under dashboards/.
+DEFAULT_SPACE = "default"
+DEFAULT_SPACE_ORDER = 100
 
 
 class DashboardError(ValueError):
@@ -55,6 +59,16 @@ class Dataset:
 
 
 @dataclass(frozen=True)
+class Space:
+    """A group of dashboards: a folder under dashboards/ whose subfolders are dashboards."""
+
+    name: str
+    title: str
+    description: str = ""
+    order: int = DEFAULT_SPACE_ORDER
+
+
+@dataclass(frozen=True)
 class Dashboard:
     slug: str
     title: str
@@ -66,6 +80,7 @@ class Dashboard:
     timezone: str = "UTC"
     # In run order: every dataset comes after the ones it reads.
     datasets: dict[str, Dataset] = field(default_factory=dict)
+    space: str = DEFAULT_SPACE
 
     def downstream(self, names: set[str]) -> set[str]:
         """names plus every transform that reads them, directly or through other transforms."""
@@ -129,7 +144,9 @@ def run_order(slug: str, datasets: dict[str, Dataset]) -> dict[str, Dataset]:
     return ordered
 
 
-def load_dashboard(folder: Path, sources: set[str] | None = None, default_source: str = "") -> Dashboard:
+def load_dashboard(
+    folder: Path, sources: set[str] | None = None, default_source: str = "", space: str = DEFAULT_SPACE
+) -> Dashboard:
     """One dashboard folder. A query file names its source as queries/<name>.<source>.sql; a plain
     queries/<name>.sql runs on default_source. With `sources` given, a query naming another source is an error."""
     slug = folder.name
@@ -270,22 +287,115 @@ def load_dashboard(folder: Path, sources: set[str] | None = None, default_source
         page=page_path.read_text(),
         datasets=datasets,
         timezone=timezone,
+        space=space,
     )
+
+
+def _visible_dirs(folder: Path) -> list[Path]:
+    """Subfolders other than hidden (".") and draft ("_") ones, sorted by name."""
+    return sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
+
+
+def _discover(root: Path) -> tuple[list[tuple[Path, str]], list[Path], list[str]]:
+    """The (folder, space) of every dashboard under root, the space folders, and every layout problem.
+
+    A top-level folder holding dashboard.yml is a dashboard in the default space; one holding index.html or
+    queries/ but no dashboard.yml is a dashboard missing its dashboard.yml; any other top-level folder is a space
+    whose subfolders are dashboards."""
+    if not root.is_dir():
+        raise DashboardError(f"{root}: the dashboards folder does not exist")
+    found: list[tuple[Path, str]] = []
+    space_folders: list[Path] = []
+    errors: list[str] = []
+    for folder in _visible_dirs(root):
+        is_dashboard = (folder / "dashboard.yml").is_file()
+        if folder.name == DEFAULT_SPACE:
+            errors.append(f"{folder}: the name '{DEFAULT_SPACE}' is reserved for dashboards outside any space")
+        elif is_dashboard:
+            found.append((folder, DEFAULT_SPACE))
+        elif (folder / "index.html").is_file() or (folder / "queries").is_dir():
+            # A dashboard's files without its dashboard.yml: a dashboard, not a space.
+            errors.append(f"{folder.name}: dashboard.yml is missing")
+        elif not SLUG_RE.match(folder.name):
+            errors.append(f"{folder.name}: space folder name must be lowercase letters, digits and dashes")
+        else:
+            space_folders.append(folder)
+            children = _visible_dirs(folder)
+            if not children:
+                errors.append(f"{folder.name}: space has no dashboard folders")
+            for child in children:
+                if (child / "dashboard.yml").is_file():
+                    found.append((child, folder.name))
+                else:
+                    errors.append(
+                        f"{child}: dashboard.yml is missing (folders in space '{folder.name}' are dashboards)"
+                    )
+    seen: dict[str, Path] = {}
+    for folder, _ in found:
+        if folder.name in seen:
+            errors.append(f"{folder.name}: two dashboards share this slug: {seen[folder.name]} and {folder}")
+        seen.setdefault(folder.name, folder)
+    return found, space_folders, errors
+
+
+def _load_space(folder: Path) -> Space:
+    name = folder.name
+    title = name.replace("-", " ").capitalize()
+    description = ""
+    order = DEFAULT_SPACE_ORDER
+    meta_path = folder / "space.yml"
+    if meta_path.is_file():
+        meta = yaml.safe_load(meta_path.read_text()) or {}
+        if not isinstance(meta, dict):
+            raise DashboardError(f"{name}: space.yml must be a mapping")
+        unknown = set(meta) - SPACE_KEYS
+        if unknown:
+            raise DashboardError(f"{name}: unknown keys in space.yml: {sorted(unknown)}")
+        if "title" in meta:
+            if not isinstance(meta["title"], str) or not meta["title"].strip():
+                raise DashboardError(f"{name}: space.yml 'title' must be a non-empty string")
+            title = meta["title"].strip()
+        description = str(meta.get("description") or "").strip()
+        if "order" in meta:
+            if isinstance(meta["order"], bool) or not isinstance(meta["order"], int):
+                raise DashboardError(f"{name}: space.yml 'order' must be an integer")
+            order = meta["order"]
+    return Space(name, title, description, order)
+
+
+def load_spaces(root: Path) -> dict[str, Space]:
+    """The default space plus one per space folder, ordered by (order, title); every problem is reported."""
+    _, space_folders, errors = _discover(root)
+    spaces = [Space(DEFAULT_SPACE, "Default", "", 0)]
+    for folder in space_folders:
+        try:
+            spaces.append(_load_space(folder))
+        except DashboardError as exc:
+            errors.append(str(exc))
+    if errors:
+        raise DashboardError("\n".join(errors))
+    return {s.name: s for s in sorted(spaces, key=lambda s: (s.order, s.title.lower()))}
+
+
+def dashboard_spaces(root: Path) -> dict[str, str]:
+    """The space of every dashboard under root, by slug, from the folder layout alone: no dashboard is read."""
+    found, _, errors = _discover(root)
+    if errors:
+        raise DashboardError("\n".join(errors))
+    return {folder.name: space for folder, space in found}
 
 
 def load_all(
     root: Path, only: set[str] | None = None, sources: set[str] | None = None, default_source: str = ""
 ) -> dict[str, Dashboard]:
-    """Every dashboard under root, or the named ones; any invalid folder fails the whole load."""
+    """Every dashboard under root (in its space), or the named slugs; any invalid folder fails the whole load."""
+    found, _, errors = _discover(root)
     dashboards: dict[str, Dashboard] = {}
-    errors: list[str] = []
-    if not root.is_dir():
-        raise DashboardError(f"{root}: the dashboards folder does not exist")
-    for folder in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
+    for folder, space in found:
         if only and folder.name not in only:
             continue
         try:
-            dashboards[folder.name] = load_dashboard(folder, sources, default_source)
+            dashboards[folder.name] = load_dashboard(folder, sources, default_source, space)
         except DashboardError as exc:
             errors.append(str(exc))
     if errors:

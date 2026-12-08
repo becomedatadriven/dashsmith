@@ -17,11 +17,25 @@
 <body>
 <nav id="nav" class="nav" aria-label="Dashboards">
   <div class="nav-head"><a class="nav-home" href="/">{{ project.title }}</a></div>
-  <ul class="nav-list">
-  {% for d in nav %}
-    <li><a href="/d/{{ d.slug }}/" title="{{ d.description or d.title }}"{% if d.slug == dashboard.slug %} aria-current="page"{% endif %}>{{ d.title }}</a></li>
+{% macro nav_link(d) %}<li><a href="/d/{{ d.slug }}/" title="{{ (d.title ~ '\n\n' ~ d.description) if d.description else d.title }}"{% if d.slug == dashboard.slug %} aria-current="page"{% endif %}>{{ d.title }}</a></li>{% endmacro %}
+{% if show_spaces %}
+  <div class="nav-spaces">
+  {% for space, members in nav_groups %}
+    <section class="nav-space" data-space="{{ space.name }}">
+      <button class="nav-space-head" aria-expanded="true">{{ space.title }}</button>
+      <ul class="nav-list">
+      {% for d in members %}{{ nav_link(d) }}
+      {% endfor %}
+      </ul>
+    </section>
   {% endfor %}
+  </div>
+{% else %}
+  <ul class="nav-list">
+  {% for space, members in nav_groups %}{% for d in members %}{{ nav_link(d) }}
+  {% endfor %}{% endfor %}
   </ul>
+{% endif %}
 </nav>
 <div class="nav-backdrop" data-nav-toggle></div>
 <div class="shell">
