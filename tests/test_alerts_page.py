@@ -253,3 +253,45 @@ def test_ack_other_origin_refused_without_public_url(tmp_path):
             ).status_code
             == 403
         )
+
+
+def test_pending_delivery_is_visible(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 150}])
+    with client_for(tmp_path, fake) as c:
+        engine = settle(c)
+        engine.notifiers["local"] = Recorder("local", fail=99)
+        store = c.app.state.refresher.store
+        entry = store.read("cloud-costs", "spend")
+        rows = [{"provider": "AWS", "amount": 150}, {"provider": "GCP", "amount": 300}]
+        store.write("cloud-costs", "spend", {**entry, "rows": rows})
+        dashboard = c.app.state.dashboards["cloud-costs"]
+        engine.evaluate(dashboard, dashboard.alerts["over_budget"])
+        assert engine.states.load(("cloud-costs", "over_budget", "GCP")) is None
+        html = c.get("/d/cloud-costs/alerts/").text
+        body = c.get("/api/dashboards/cloud-costs/alerts").json()
+        page = c.get("/d/cloud-costs/").text
+    assert "Delivery failing" in html
+    assert "Firing · not delivered" in html
+    assert "local: NotifyError: local is down" in html
+    [alert] = body["alerts"]
+    assert alert["delivery_failing"] is True and alert["firing"] == 2
+    gcp = next(i for i in alert["instances"] if i["key"] == "GCP")
+    assert gcp["pending"] == {"kind": "fire", "failing": ["local"], "errors": {"local": "NotifyError: local is down"}}
+    assert gcp["summary"] == "GCP at 300"
+    assert next(i for i in alert["instances"] if i["key"] == "AWS")["pending"] is None
+    assert '<span class="bell-count">2</span>' in page
+
+
+def test_ack_body_over_16_kb_is_413(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 150}])
+    with client_for(tmp_path, fake) as c:
+        engine = settle(c)
+        assert ack(c, reason="x" * 17_000).status_code == 413
+        assert engine.states.load(("cloud-costs", "over_budget", "AWS")).ack is None
+
+
+def test_missing_public_url_is_logged(tmp_path, caplog):
+    fake = project(tmp_path, [])
+    with caplog.at_level("ERROR", logger="dashsmith"), client_for(tmp_path, fake, public_url="") as c:
+        settle(c)
+    assert "dashsmith.yml sets no public_url: the links in alert messages do not reach the app" in caplog.messages

@@ -24,13 +24,20 @@ instance states stay as they are, one `[ERROR]` notice goes out when the alert e
 `[ERROR CLEARED]` when it leaves it, to the notifiers that accepted the `[ERROR]`. An input counts as in error
 when it, or any dataset it is built from, failed on its last run.
 
+Fail fast: `evaluate`, one alert's part of `tick` and `acknowledge` are each one pass. Once a notifier raises
+in a pass, the rest of the pass does not call it again; its deliveries stay pending with that error, so an
+outage costs one failed call per alert per pass, not one per instance. A pending delivery records the last error
+of each notifier that has not accepted it.
+
 `evaluate_affected` and `tick` never raise: every failure is logged.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -128,6 +135,36 @@ class AlertEngine:
         self.notifiers = notifiers
         self.public_url = public_url.rstrip("/")
         self.clock = clock
+        # Per thread: the notifiers that failed in the current pass, with their error, or None outside a pass.
+        self._pass = threading.local()
+
+    @contextmanager
+    def _delivery_pass(self) -> Iterator[None]:
+        self._pass.failed = {}
+        try:
+            yield
+        finally:
+            self._pass.failed = None
+
+    def _attempt(self, name: str, where: str, call: Callable[[], dict], errors: dict[str, str]) -> dict:
+        """`call()` for notifier `name`, unless it already failed in this pass. A failure is logged and recorded in
+        `errors` and in the pass, then raised."""
+        failed = getattr(self._pass, "failed", None)
+        if failed is not None and name in failed:
+            errors[name] = failed[name]
+            raise NotifyError(failed[name])
+        try:
+            ref = call()
+        except Exception as exc:
+            text = f"{type(exc).__name__}: {exc}"
+            log.error("%s: delivery to %s failed: %s", where, name, text)
+            errors[name] = text
+            if failed is not None:
+                failed[name] = text
+            raise
+        if not isinstance(ref, dict):
+            errors[name] = "the notifier returned no message reference"
+        return ref
 
     # Entry points
 
@@ -150,7 +187,7 @@ class AlertEngine:
                     log.exception("%s/%s: tick failed", dashboard.slug, alert.name)
 
     def evaluate(self, dashboard: Dashboard, alert: Alert) -> None:
-        with self.states.lock(dashboard.slug, alert.name):
+        with self.states.lock(dashboard.slug, alert.name), self._delivery_pass():
             now = self.clock()
             self._log_unavailable(dashboard, alert)
             try:
@@ -171,7 +208,7 @@ class AlertEngine:
         when telling the notifiers fails."""
         alert = dashboard.alerts[alert_name]
         ikey = (dashboard.slug, alert.name, key)
-        with self.states.lock(dashboard.slug, alert.name):
+        with self.states.lock(dashboard.slug, alert.name), self._delivery_pass():
             now = self.clock()
             state = self.states.load(ikey)
             if state is None:
@@ -180,11 +217,12 @@ class AlertEngine:
             self.states.save(ikey, acked)
             message = self.render(ACKED, dashboard, alert, key, acked, acked.last_payload, timedelta(0), acked.ack)
             self._event(dashboard, alert, key, message, now, by=by)
+            where = f"{dashboard.slug}/{alert.name}/{key}"
             for name in self._targets(alert):
                 try:
-                    self._send_in_thread(name, acked.refs.get(name), message)
-                except Exception as exc:
-                    log.warning("%s/%s/%s: ack notice to %s failed: %s", dashboard.slug, alert.name, key, name, exc)
+                    self._attempt(name, where, lambda n=name: self._send_in_thread(n, acked.refs.get(n), message), {})
+                except Exception:
+                    pass  # logged by _attempt; the ack stays saved
             return acked
 
     def orphaned(self) -> dict[tuple[str, str], list[str]]:
@@ -252,7 +290,7 @@ class AlertEngine:
             self._apply(dashboard, alert, ikey, transition, now)
 
     def _tick_alert(self, dashboard: Dashboard, alert: Alert) -> None:
-        with self.states.lock(dashboard.slug, alert.name):
+        with self.states.lock(dashboard.slug, alert.name), self._delivery_pass():
             now = self.clock()
             self._log_unavailable(dashboard, alert)
             meta = self.states.read_meta(dashboard.slug, alert.name)
@@ -294,17 +332,25 @@ class AlertEngine:
         new_state = InstanceState.from_dict(pending["new_state"])
         delivered: dict[str, dict] = dict(pending.get("delivered") or {})
         parents = {} if kind == FIRE else new_state.refs
+        current = self.states.load(ikey)
+        if kind == REMINDER and current is not None and current.ack is not None and current.ack.covers(current):
+            # Acknowledged while the reminder was pending: the ack holds it.
+            if current.firing_since == new_state.firing_since:
+                self.states.clear_pending(ikey)
+                return True
+        where = "/".join((dashboard.slug, alert.name, ikey[2]))
+        errors: dict[str, str] = {}
 
         def send(name: str) -> dict:
-            return self._send_in_thread(name, parents.get(name), message)
+            return self._attempt(name, where, lambda: self._send_in_thread(name, parents.get(name), message), errors)
 
         names = [n for n in self._targets(alert) if n not in delivered]
-        refs, failed = deliver(names, self._logged(send, dashboard, alert, ikey[2]))
+        refs, failed = deliver(names, send)
         delivered.update(refs)
         if failed:
-            self.states.save_pending(ikey, {**pending, "delivered": delivered})
+            failing = {n: errors.get(n, "delivery failed") for n in failed}
+            self.states.save_pending(ikey, {**pending, "delivered": delivered, "errors": failing})
             return False
-        current = self.states.load(ikey)
         ack = new_state.ack
         if ack is None and current is not None and current.ack is not None:
             # An ack saved while this delivery was pending belongs to the same episode.
@@ -345,17 +391,6 @@ class AlertEngine:
             log.warning("%s: rewriting the thread's first message failed: %s", name, exc)
         return parent
 
-    def _logged(self, send: Callable[[str], dict], dashboard: Dashboard, alert: Alert, key: str | None):
-        def wrapped(name: str) -> dict:
-            try:
-                return send(name)
-            except Exception as exc:
-                where = "/".join(p for p in (dashboard.slug, alert.name, key) if p)
-                log.error("%s: delivery to %s failed: %s: %s", where, name, type(exc).__name__, exc)
-                raise
-
-        return wrapped
-
     # Errors
 
     def _enter_error(self, dashboard: Dashboard, alert: Alert, error: str, now: datetime) -> None:
@@ -395,7 +430,8 @@ class AlertEngine:
                 raise NotifyError(f"notifier '{name}' is not configured or could not be built")
             return notifier.send(message)
 
-        refs, failed = deliver(names, self._logged(send, dashboard, alert, None))
+        where = f"{dashboard.slug}/{alert.name}"
+        refs, failed = deliver(names, lambda n: self._attempt(n, where, lambda: send(n), {}))
         if kind == ERROR:
             meta["error_refs"] = {**meta["error_refs"], **refs}
         else:

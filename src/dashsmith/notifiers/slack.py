@@ -13,6 +13,8 @@ from dashsmith.notifiers.base import Message, Notifier, NotifierConfigError, Not
 
 API = "https://slack.com/api/"
 RETRY_DELAY = 0.5
+# After a lookup fails on the network or with a transient error, mentions are written as emails for this long.
+LOOKUP_BACKOFF = 600.0
 
 
 class TransientError(NotifyError):
@@ -79,7 +81,9 @@ class SlackNotifier(Notifier):
     timeout (seconds, 5).
 
     A call that fails on the network, with HTTP 429 or 5xx, is retried once after a short pause. People are
-    mentioned by looking up their email; an email Slack does not know is written out as text."""
+    mentioned by looking up their email; an email Slack does not know is written out as text. When a lookup fails
+    on the network or with HTTP 429 or 5xx, no lookup is made for LOOKUP_BACKOFF seconds and emails are written
+    out as text."""
 
     type = "slack"
     requires = ("httpx", "slack")
@@ -96,6 +100,7 @@ class SlackNotifier(Notifier):
         self._post = post
         self._retry_delay = min(retry_delay, 1.0)
         self._users: dict[str, str] = {}
+        self._lookups_down_until = 0.0
 
     @classmethod
     def from_config(cls, name: str, options: dict[str, Any]) -> SlackNotifier:
@@ -130,10 +135,15 @@ class SlackNotifier(Notifier):
 
     def _mention(self, email: str) -> str:
         if email not in self._users:
+            if time.monotonic() < self._lookups_down_until:
+                return email
             try:
                 user = self._call("users.lookupByEmail", {"email": email})["user"]["id"]
             except UnknownUser:
                 self._users[email] = email
+            except TransientError:
+                self._lookups_down_until = time.monotonic() + LOOKUP_BACKOFF
+                return email
             except (NotifyError, KeyError, TypeError):
                 return email
             else:

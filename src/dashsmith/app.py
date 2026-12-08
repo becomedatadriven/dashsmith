@@ -37,6 +37,8 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 ALERT_HISTORY = timedelta(days=30)
 ALERT_EVENTS = 50
 MAX_ACK_REASON = 1000
+# The largest acknowledgement form body accepted, in bytes.
+MAX_ACK_BODY = 16 * 1024
 log = logging.getLogger("dashsmith")
 
 INLINE_SCRIPT = re.compile(r"<script>(.*?)</script>", re.DOTALL | re.IGNORECASE)
@@ -88,8 +90,17 @@ def value_text(value) -> str:
     return f"{value:,.2f}" if abs(value) >= 1 else f"{value:.4g}"
 
 
-def instance_view(key: str, state: InstanceState) -> dict:
-    """One alert instance as the alerts page and API show it; `ack` is the ack of its current or last episode."""
+def pending_view(pending: dict | None) -> dict | None:
+    """A delivery some notifiers have not accepted: its kind, those notifiers and the last error of each."""
+    if not pending:
+        return None
+    errors = pending.get("errors") or {}
+    return {"kind": pending.get("kind"), "failing": sorted(errors), "errors": errors}
+
+
+def instance_view(key: str, state: InstanceState, pending: dict | None = None) -> dict:
+    """One alert instance as the alerts page and API show it; `ack` is the ack of its current or last episode, and
+    `pending` the delivery not yet accepted by every notifier, if any."""
     payload = state.last_payload or {}
     ack = state.ack if state.ack is not None and state.ack.episode == state.firing_since else None
     return {
@@ -101,6 +112,7 @@ def instance_view(key: str, state: InstanceState) -> dict:
         "values": payload.get("values"),
         "as_of": payload.get("as_of"),
         "ack": {"by": ack.by, "at": ack.at.isoformat(), "reason": ack.reason} if ack else None,
+        "pending": pending_view(pending),
     }
 
 
@@ -144,6 +156,8 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
             dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
         )
         warn_orphaned_alerts(engine)
+        if not settings.public_url and any(d.alerts for d in dashboards.values()):
+            log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
         refresher = Refresher(dashboards, store, sources, engine=engine)
         app.state.dashboards = dashboards
         app.state.refresher = refresher
@@ -393,22 +407,46 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
     def alert_engine(request: Request) -> AlertEngine | None:
         return getattr(request.app.state, "engine", None)
 
+    def alert_instances(
+        engine: AlertEngine, dashboard: Dashboard, name: str
+    ) -> tuple[dict[str, InstanceState], dict[str, dict], list[str]]:
+        """An alert's stored states and pending deliveries by key, and the keys that count as firing: those firing,
+        and those whose [FIRING] some notifier has not accepted yet."""
+        states = {key: s for (_, _, key), s in engine.states.load_all(dashboard.slug, name).items()}
+        pending = {}
+        for key in engine.states.pending_keys(dashboard.slug, name):
+            record = engine.states.load_pending((dashboard.slug, name, key))
+            if record:
+                pending[key] = record
+        firing = [
+            k
+            for k in sorted(set(states) | set(pending))
+            if (k in states and states[k].state == FIRING) or pending.get(k, {}).get("kind") == "fire"
+        ]
+        return states, pending, firing
+
     def alerts_view(engine: AlertEngine, dashboard: Dashboard) -> list[dict]:
         """Each alert of the dashboard with its routing, last evaluation and instances: the firing ones (longest
-        firing first), then the others whose last message is within ALERT_HISTORY (newest first)."""
+        firing first, an undelivered [FIRING] counting as firing), then the others whose last message is within
+        ALERT_HISTORY (newest first). `delivery_failing` is true while any instance has a pending delivery."""
         cutoff = engine.clock() - ALERT_HISTORY
         out = []
         for alert in dashboard.alerts.values():
             meta = engine.states.read_meta(dashboard.slug, alert.name)
-            states = {key: s for (_, _, key), s in engine.states.load_all(dashboard.slug, alert.name).items()}
-            firing = sorted((k for k, s in states.items() if s.state == FIRING), key=lambda k: states[k].firing_since)
+            states, pending, firing_keys = alert_instances(engine, dashboard, alert.name)
+            # An instance with an undelivered [FIRING] and no state yet shows the state the [FIRING] leads to.
+            shown = {
+                k: states.get(k) or InstanceState.from_dict(pending[k]["new_state"]) for k in set(states) | set(pending)
+            }
+            firing = sorted(firing_keys, key=lambda k: shown[k].firing_since or cutoff)
             recent = sorted(
                 (
                     k
-                    for k, s in states.items()
-                    if s.state != FIRING and s.last_notified_at is not None and s.last_notified_at >= cutoff
+                    for k, s in shown.items()
+                    if k not in firing_keys
+                    and (k in pending or (s.last_notified_at is not None and s.last_notified_at >= cutoff))
                 ),
-                key=lambda k: states[k].last_notified_at,
+                key=lambda k: shown[k].last_notified_at or cutoff,
                 reverse=True,
             )
             out.append(
@@ -421,7 +459,8 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
                     "last_evaluated_at": meta["last_evaluated_at"],
                     "error": meta["error"],
                     "firing": len(firing),
-                    "instances": [instance_view(k, states[k]) for k in firing + recent],
+                    "delivery_failing": bool(pending),
+                    "instances": [instance_view(k, shown[k], pending.get(k)) for k in firing + recent],
                 }
             )
         return out
@@ -430,11 +469,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
         engine = alert_engine(request)
         if engine is None:
             return 0
-        return sum(
-            s.state == FIRING
-            for name in dashboard.alerts
-            for s in engine.states.load_all(dashboard.slug, name).values()
-        )
+        return sum(len(alert_instances(engine, dashboard, name)[2]) for name in dashboard.alerts)
 
     @app.get("/d/{slug}/alerts", response_class=HTMLResponse)
     @app.get("/d/{slug}/alerts/", response_class=HTMLResponse)
@@ -473,7 +508,16 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
         engine = alert_engine(request)
         if engine is None or alert not in dashboard.alerts:
             return not_found_page(request)
-        form = parse_qs((await request.body()).decode("utf-8", "replace"))
+        declared = request.headers.get("content-length", "")
+        too_large = "The acknowledgement form is larger than this app accepts."
+        if declared.isdigit() and int(declared) > MAX_ACK_BODY:
+            return message_page(request, 413, "Request too large", too_large, True, user)
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_ACK_BODY:
+                return message_page(request, 413, "Request too large", too_large, True, user)
+        form = parse_qs(body.decode("utf-8", "replace"))
         key = (form.get("key") or [""])[0]
         reason = (form.get("reason") or [""])[0].strip()
         page_url = f"/d/{slug}/alerts/"
@@ -500,7 +544,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
         engine = alert_engine(request)
         if engine is None:
             return {"alerts": []}
-        fields = ("name", "title", "firing", "error", "instances")
+        fields = ("name", "title", "firing", "error", "delivery_failing", "instances")
         return {"alerts": [{f: a[f] for f in fields} for a in alerts_view(engine, dashboard)]}
 
     return app

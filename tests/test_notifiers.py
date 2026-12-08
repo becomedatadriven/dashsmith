@@ -206,3 +206,22 @@ def test_slack_error_never_contains_token(monkeypatch):
     with pytest.raises(NotifyError) as err:
         n.send(Message("k", "h"))
     assert "sekrit" not in str(err.value)
+
+
+def test_slack_transient_lookup_failure_backs_off(monkeypatch):
+    from dashsmith.notifiers import slack as slack_module
+
+    clock = [1000.0]
+    monkeypatch.setattr(slack_module.time, "monotonic", lambda: clock[0])
+    post = Fake(TransientError("Slack users.lookupByEmail: HTTP 503"), TransientError("again"))
+    n = slack(post)
+    msg = Message("firing", "h", mentions=("a@example.com", "b@example.com"))
+    n.send(msg)
+    assert post.calls[-1][1]["text"] == "h\nOwners: a@example.com, b@example.com"
+    assert [c[0] for c in post.calls].count("users.lookupByEmail") == 2  # one call and its retry
+    n.send(msg)
+    assert [c[0] for c in post.calls].count("users.lookupByEmail") == 2
+    clock[0] += 601
+    post.responses = [{"ok": True, "user": {"id": "U1"}}, {"ok": True, "user": {"id": "U2"}}]
+    n.send(msg)
+    assert post.calls[-1][1]["text"] == "h\nOwners: <@U1>, <@U2>"

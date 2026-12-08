@@ -92,7 +92,9 @@ After a refresh in which at least one of the alert's inputs ran (on its cron, at
 once that refresh's transforms are done. An alert has no schedule of its own.
 
 The refresher's scheduler, every 30 seconds, also works from the stored state without running `check`: it sends
-reminders that are due and retries messages that a notifier did not accept.
+reminders that are due and retries messages that a notifier did not accept. With the scheduler off
+(`scheduler: false` or `serve --no-scheduler`), those retries, reminders and error notices wait for the alert's
+next evaluation.
 
 ## Lifecycle
 
@@ -128,7 +130,8 @@ back to normal in the last 30 days, with their summary, values and acknowledgeme
 50 messages. The bell in the dashboard's top bar opens it and shows how many instances are firing.
 
 A firing instance that is not acknowledged has a form: write why, then **Acknowledge**. That posts
-`[ACKED] <who>: <reason>` in the thread and stops reminders until the instance is back to normal; `[FIRING]` and
+`[ACKED] <title> — <key>` in the thread, with the last summary and a line
+`Acknowledged <date> <time> UTC by <who>: <reason>`, rewrites the thread's first message to it, and stops reminders until the instance is back to normal; `[FIRING]` and
 `[RESOLVED]` always go out. The acknowledgement belongs to that episode only: the next time the instance fires it
 starts unacknowledged.
 
@@ -154,7 +157,11 @@ or has no rows yet; `check` raised; or it returned something other than a list o
 - the alerts page shows the error under the alert, and the log has the traceback.
 
 A message a notifier does not accept (Slack down, a revoked token) is logged and leaves the instance where it
-was: the next scheduler tick sends it again, only to the notifiers that have not accepted it yet.
+was: the next scheduler tick sends it again, only to the notifiers that have not accepted it yet. Until it is
+delivered, the alerts page marks the alert **Delivery failing** and shows, on the instance, the message kind and
+each failing notifier with its last error; an undelivered `[FIRING]` counts as firing for the bell. Once a
+notifier fails, it is not called again for the rest of that evaluation or tick, so an outage costs one failed
+call per alert, not one per instance. A notifier that could not be built at start-up is logged and skipped.
 
 ## Notifiers
 

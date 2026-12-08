@@ -707,3 +707,57 @@ def test_ack_while_resolved_is_pending_is_kept(tmp_path):
         "[RESOLVED] Cloud spend over budget — AWS is back",
         "[RESOLVED] Cloud spend over budget — AWS is back",
     ]
+
+
+class Counting(Recorder):
+    """A Recorder that also counts every call, failed or not."""
+
+    def __init__(self, name, **kw):
+        super().__init__(name, **kw)
+        self.attempts = 0
+
+    def _attempt(self):
+        self.attempts += 1
+        super()._attempt()
+
+
+def test_failing_notifier_is_called_once_per_pass(tmp_path):
+    from dashsmith.notifiers.slack import TransientError
+
+    notifiers = {"a": Recorder("a"), "b": Counting("b", fail=1000, exc=TransientError)}
+    h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
+    h.spend(*[(f"k{i:02}", 150) for i in range(30)])
+    h.evaluate()
+    assert notifiers["b"].attempts == 1
+    assert len(notifiers["a"].calls) == 30
+    h.engine.tick()
+    assert notifiers["b"].attempts == 2
+    h.evaluate()
+    assert notifiers["b"].attempts == 3
+    pending = h.states.load_pending((SLUG, "over_budget", "k29"))
+    assert pending["errors"] == {"b": "TransientError: b is down"}
+    assert set(pending["delivered"]) == {"a"}
+    notifiers["b"].fail = 0
+    h.engine.tick()
+    assert all(h.state(f"k{i:02}").state == lc.FIRING for i in range(30))
+    assert len(notifiers["a"].calls) == 30
+
+
+def test_pending_reminder_is_dropped_once_acked(tmp_path):
+    notifiers = {"a": Recorder("a")}
+    h = Harness(tmp_path, notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    notifiers["a"].fail = 1
+    h.clock.advance(hours=24)
+    h.engine.tick()
+    assert h.states.load_pending((SLUG, "over_budget", "AWS"))["kind"] == "reminder"
+    h.engine.acknowledge(h.dashboard, "over_budget", "AWS", "someone@example.com", "on it")
+    h.engine.tick()
+    assert h.states.load_pending((SLUG, "over_budget", "AWS")) is None
+    assert [m for _, m in notifiers["a"].headlines()] == [
+        "[FIRING] Cloud spend over budget — AWS",
+        "[ACKED] Cloud spend over budget — AWS",
+        "[ACKED] Cloud spend over budget — AWS",
+    ]
+    assert h.state("AWS").ack is not None

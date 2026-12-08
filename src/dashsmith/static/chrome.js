@@ -21,10 +21,12 @@
     let body;
     try {
       const res = await fetch(`/api/dashboards/${slug}/alerts`, {credentials: 'same-origin'});
+      if (!res.ok) return;
       body = await res.json();
     } catch (err) {
       return;
     }
+    if (!body || !Array.isArray(body.alerts)) return;
     const firing = body.alerts.reduce((n, a) => n + a.firing, 0);
     let count = bell.querySelector('.bell-count');
     if (!firing) {
