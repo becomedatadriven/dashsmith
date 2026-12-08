@@ -404,6 +404,9 @@ oidc = [
 postgres = [
     { name = "psycopg", extra = ["binary"] },
 ]
+slack = [
+    { name = "httpx" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -424,6 +427,7 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'all'", specifier = ">=0.28" },
     { name = "httpx", marker = "extra == 'bigquery'", specifier = ">=0.28" },
     { name = "httpx", marker = "extra == 'clickhouse'", specifier = ">=0.28" },
+    { name = "httpx", marker = "extra == 'slack'", specifier = ">=0.28" },
     { name = "itsdangerous", marker = "extra == 'all'", specifier = ">=2.2" },
     { name = "itsdangerous", marker = "extra == 'oidc'", specifier = ">=2.2" },
     { name = "jinja2", specifier = ">=3.1" },
@@ -435,7 +439,7 @@ requires-dist = [
     { name = "requests", marker = "extra == 'bigquery'", specifier = ">=2.32" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
-provides-extras = ["all", "bigquery", "clickhouse", "oidc", "postgres"]
+provides-extras = ["all", "bigquery", "clickhouse", "oidc", "postgres", "slack"]
 
 [package.metadata.requires-dev]
 dev = [

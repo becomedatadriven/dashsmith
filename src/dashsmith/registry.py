@@ -4,20 +4,28 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import inspect
 import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
+from types import ModuleType
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from croniter import croniter
 
+from dashsmith.alerting.lifecycle import parse_interval
+
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DATASET_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
-ALLOWED_KEYS = {"title", "description", "owner", "refresh", "timezone", "datasets"}
+ALERT_RE = DATASET_RE
+ALLOWED_KEYS = {"title", "description", "owner", "refresh", "timezone", "datasets", "alerts"}
 DATASET_KEYS = {"description", "stale_after_hours", "refresh", "sources"}
+ALERT_KEYS = {"notify", "owners", "remind_every"}
+DEFAULT_REMIND_EVERY = "24h"
 SPACE_KEYS = {"title", "description", "order"}
 DEFAULT_STALE_AFTER_HOURS = 30
 # The space of dashboards that sit directly under dashboards/.
@@ -59,6 +67,25 @@ class Dataset:
 
 
 @dataclass(frozen=True)
+class Alert:
+    """A Python check over some of a dashboard's datasets (alerts/<name>.py) and where its messages go."""
+
+    name: str
+    title: str
+    inputs: tuple[str, ...]
+    # Returns what is firing now: one dict per instance, with `key` and `summary`.
+    check: Callable[..., list[dict]]
+    # True when `check` declares a keyword-only `now`.
+    takes_now: bool
+    # Notifier names from dashsmith.yml.
+    notify: tuple[str, ...]
+    # Emails mentioned in FIRING and reminder messages.
+    owners: tuple[str, ...] = ()
+    # The STILL FIRING cadence; None sends no reminders.
+    remind_every: timedelta | None = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
 class Space:
     """A group of dashboards: a folder under dashboards/ whose subfolders are dashboards."""
 
@@ -81,6 +108,7 @@ class Dashboard:
     # In run order: every dataset comes after the ones it reads.
     datasets: dict[str, Dataset] = field(default_factory=dict)
     space: str = DEFAULT_SPACE
+    alerts: dict[str, Alert] = field(default_factory=dict)
 
     def downstream(self, names: set[str]) -> set[str]:
         """names plus every transform that reads them, directly or through other transforms."""
@@ -91,9 +119,9 @@ class Dashboard:
         return out
 
 
-def load_transform(slug: str, path: Path) -> tuple[tuple[str, ...], Callable[..., list[dict]]]:
-    """Import transforms/<name>.py as part of a package per dashboard, so `from ._common import x` works."""
-    package = "dashsmith_transforms_" + slug.replace("-", "_")
+def _import(slug: str, path: Path, package: str) -> ModuleType:
+    """Import a .py file as a submodule of `package`, one package per dashboard and folder, so relative imports
+    of the folder's `_*.py` helpers work."""
     if package not in sys.modules:
         spec = importlib.util.spec_from_file_location(
             package, path.parent / "__init__.py", submodule_search_locations=[str(path.parent)]
@@ -109,14 +137,112 @@ def load_transform(slug: str, path: Path) -> tuple[tuple[str, ...], Callable[...
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
-        raise DashboardError(f"{slug}: transforms/{path.name} fails to import: {type(exc).__name__}: {exc}") from exc
+        where = f"{path.parent.name}/{path.name}"
+        raise DashboardError(f"{slug}: {where} fails to import: {type(exc).__name__}: {exc}") from exc
+    return module
+
+
+def _inputs(module: ModuleType) -> tuple[str, ...] | None:
     inputs = getattr(module, "INPUTS", None)
-    build = getattr(module, "build", None)
     if not isinstance(inputs, list | tuple) or not inputs or not all(isinstance(i, str) for i in inputs):
+        return None
+    return tuple(inputs)
+
+
+def load_transform(slug: str, path: Path) -> tuple[tuple[str, ...], Callable[..., list[dict]]]:
+    """Import transforms/<name>.py as part of a package per dashboard, so `from ._common import x` works."""
+    module = _import(slug, path, "dashsmith_transforms_" + slug.replace("-", "_"))
+    inputs = _inputs(module)
+    build = getattr(module, "build", None)
+    if inputs is None:
         raise DashboardError(f"{slug}: transforms/{path.name} needs INPUTS, a non-empty list of dataset names")
     if not callable(build):
         raise DashboardError(f"{slug}: transforms/{path.name} needs a build(**inputs) function")
-    return tuple(inputs), build
+    return inputs, build
+
+
+def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset]) -> Alert:
+    """alerts/<name>.py, imported like a transform, with its routing from dashboard.yml's `alerts:` entry."""
+    name = path.stem
+    where = f"alerts/{path.name}"
+    if not isinstance(entry, dict):
+        raise DashboardError(f"{slug}: alerts.{name} in dashboard.yml must be a mapping with 'notify'")
+    unknown = set(entry) - ALERT_KEYS
+    if unknown:
+        raise DashboardError(
+            f"{slug}: unknown keys for alert {name}: {sorted(unknown)} (allowed: {sorted(ALERT_KEYS)})"
+        )
+    notify = entry.get("notify")
+    if not isinstance(notify, list) or not notify or not all(isinstance(n, str) and n.strip() for n in notify):
+        raise DashboardError(f"{slug}: alert {name} needs 'notify', a non-empty list of notifier names")
+    owners = entry.get("owners") or []
+    if not isinstance(owners, list) or not all(isinstance(o, str) and o.strip() for o in owners):
+        raise DashboardError(f"{slug}: 'owners' of alert {name} must be a list of emails")
+    remind = entry.get("remind_every", DEFAULT_REMIND_EVERY)
+    if not isinstance(remind, str):
+        raise DashboardError(f"{slug}: remind_every of alert {name} must be like 30m, 4h, 1d or never")
+    try:
+        remind_every = parse_interval(remind)
+    except ValueError as exc:
+        raise DashboardError(f"{slug}: remind_every of alert {name}: {exc}") from exc
+
+    module = _import(slug, path, "dashsmith_alerts_" + slug.replace("-", "_"))
+    inputs = _inputs(module)
+    check = getattr(module, "check", None)
+    if inputs is None:
+        raise DashboardError(f"{slug}: {where} needs INPUTS, a non-empty list of dataset names")
+    if not callable(check):
+        raise DashboardError(f"{slug}: {where} needs a check(**inputs) function")
+    unknown_inputs = [i for i in inputs if i not in datasets]
+    if unknown_inputs:
+        raise DashboardError(f"{slug}: alert {name} reads unknown datasets: {unknown_inputs}")
+    title = getattr(module, "TITLE", None)
+    if title is None:
+        title = name.replace("_", " ").capitalize()
+    elif not isinstance(title, str) or not title.strip():
+        raise DashboardError(f"{slug}: TITLE in {where} must be a non-empty string")
+    try:
+        now = inspect.signature(check).parameters.get("now")
+    except (TypeError, ValueError):
+        now = None
+    return Alert(
+        name=name,
+        title=title.strip(),
+        inputs=inputs,
+        check=check,
+        takes_now=now is not None and now.kind is inspect.Parameter.KEYWORD_ONLY,
+        notify=tuple(n.strip() for n in notify),
+        owners=tuple(o.strip() for o in owners),
+        remind_every=remind_every,
+    )
+
+
+def load_alerts(slug: str, folder: Path, entries: object, datasets: dict[str, Dataset]) -> dict[str, Alert]:
+    """Every alerts/<name>.py with its `alerts:` entry; a file without an entry, or an entry without a file, is an
+    error. Files starting with "_" are helpers the alerts import."""
+    entries = entries or {}
+    if not isinstance(entries, dict):
+        raise DashboardError(f"{slug}: 'alerts' must map alert names to their routing")
+    alert_dir = folder / "alerts"
+    files = sorted(p for p in alert_dir.glob("*.py") if not p.name.startswith("_")) if alert_dir.is_dir() else []
+    alerts: dict[str, Alert] = {}
+    for path in files:
+        name = path.stem
+        if not ALERT_RE.match(name):
+            raise DashboardError(f"{slug}: alerts/{path.name} must be named like snake_case.py")
+        if name not in entries:
+            raise DashboardError(
+                f"{slug}: alerts/{path.name} has no entry under 'alerts' in dashboard.yml, so it would tell no one; "
+                f"add alerts: {{{name}: {{notify: [<notifier>]}}}}"
+            )
+        alerts[name] = load_alert(slug, path, entries[name], datasets)
+    missing = sorted(set(entries) - set(alerts))
+    if missing:
+        raise DashboardError(
+            f"{slug}: dashboard.yml routes alerts with no alerts/<name>.py: "
+            + ", ".join(f"no alerts/{n}.py" for n in missing)
+        )
+    return alerts
 
 
 def run_order(slug: str, datasets: dict[str, Dataset]) -> dict[str, Dataset]:
@@ -277,6 +403,7 @@ def load_dashboard(
     if missing:
         raise DashboardError(f"{slug}: dashboard.yml describes datasets with no query or transform: {sorted(missing)}")
     datasets = run_order(slug, datasets)
+    alerts = load_alerts(slug, folder, meta.get("alerts"), datasets)
 
     return Dashboard(
         slug=slug,
@@ -288,6 +415,7 @@ def load_dashboard(
         datasets=datasets,
         timezone=timezone,
         space=space,
+        alerts=alerts,
     )
 
 

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en" data-theme-default="{{ theme_default }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alerts · {{ dashboard.title }} · {{ project.title }}</title>
+<link rel="icon" href="{{ static('favicon.svg') }}" type="image/svg+xml">
+<script src="{{ static('theme.js') }}"></script>
+<link rel="stylesheet" href="{{ static('dash.css') }}">
+<script id="dash-index" type="application/json">{{ index | safe }}</script>
+<script src="{{ static('nav.js') }}" defer></script>
+</head>
+<body>
+{% macro when(iso) %}{% if iso %}<time datetime="{{ iso }}">{{ iso[:16] | replace('T', ' ') }} UTC</time>{% else %}never{% endif %}{% endmacro %}
+<header class="app-bar">
+  <div class="bar-left">
+    <span class="crumb"><a class="crumb-link" href="/d/{{ dashboard.slug }}/">{{ dashboard.title }}</a> <span class="crumb-sep">/</span> Alerts</span>
+  </div>
+  {% include '_search_button.html' %}
+  <div class="bar-right">
+  {% include '_bar_right.html' %}
+  </div>
+</header>
+<main class="page">
+<div class="alerts">
+  <h1 class="alerts-title">Alerts</h1>
+  <p class="alerts-intro">Checks on <a href="/d/{{ dashboard.slug }}/">{{ dashboard.title }}</a>, evaluated each time their data refreshes. Acknowledging a firing alert stops its reminders until it is back to normal.</p>
+{% for alert in alerts %}
+  <section class="alert-card" id="{{ alert.name }}">
+    <div class="alert-head">
+      <h2>{{ alert.title }}</h2>
+      {% if alert.error %}<span class="chip chip-bad">Error</span>
+      {% elif alert.firing %}<span class="chip chip-bad">{{ alert.firing }} firing</span>
+      {% else %}<span class="chip chip-ok">All clear</span>{% endif %}
+      {% if alert.delivery_failing %}<span class="chip chip-bad">Delivery failing</span>{% endif %}
+    </div>
+    <dl class="alert-meta">
+      <div><dt>Notifies</dt><dd>{{ alert.notify | join(', ') }}</dd></div>
+      {% if alert.owners %}<div><dt>Owners</dt><dd>{{ alert.owners | join(', ') }}</dd></div>{% endif %}
+      <div><dt>Reminders</dt><dd>{% if alert.remind_every == 'never' %}never{% else %}every {{ alert.remind_every }}{% endif %}</dd></div>
+      <div><dt>Last evaluated</dt><dd>{{ when(alert.last_evaluated_at) }}</dd></div>
+    </dl>
+    {% if alert.error %}<p class="alert-error">{{ alert.error }}</p>{% endif %}
+    {% for i in alert.instances %}
+    {% set acked = i.ack is not none %}
+    {% set undelivered_fire = i.pending and i.pending.kind == 'fire' %}
+    <article class="instance {{ 'instance-firing' if i.state == 'firing' or undelivered_fire else 'instance-normal' }}" id="{{ alert.name }}/{{ i.key }}">
+      <div class="instance-head">
+        <h3>{{ i.key }}</h3>
+        {% if undelivered_fire %}<span class="chip chip-bad">Firing · not delivered</span>
+        {% elif i.state == 'firing' and acked %}<span class="chip chip-warn">Firing · acknowledged</span>
+        {% elif i.state == 'firing' %}<span class="chip chip-bad">Firing</span>
+        {% else %}<span class="chip chip-ok">Normal</span>{% endif %}
+      </div>
+      {% if i.summary %}<p class="instance-summary">{{ i.summary }}</p>{% endif %}
+      {% if i.pending %}
+      <p class="alert-error instance-pending">The {{ i.pending.kind }} message is not delivered yet; it is retried on the next scheduler tick or evaluation.{% for name in i.pending.failing %}<br>{{ name }}: {{ i.pending.errors[name] }}{% endfor %}</p>
+      {% endif %}
+      <p class="instance-meta">
+        {% if i.state == 'firing' %}Firing since {{ when(i.firing_since) }}{% else %}Fired {{ when(i.firing_since) }}, back to normal {{ when(i.last_notified_at) }}{% endif %}{% if i.as_of %} · data through {{ i.as_of }}{% endif %}
+      </p>
+      {% if i['values'] is mapping and i['values'] %}
+      <div class="table-wrap">
+        <table class="instance-values">
+          <tbody>
+          {% for name, value in i['values'].items() %}
+            <tr><th scope="row">{{ name }}</th><td>{{ value | value_text }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% elif i['values'] is not none %}<p class="instance-values-raw"><code>{{ i['values'] | value_text }}</code></p>{% endif %}
+      {% if acked %}
+      <p class="instance-ack">Acknowledged by <strong>{{ i.ack.by }}</strong> {{ when(i.ack.at) }}: {{ i.ack.reason }}</p>
+      {% elif i.state == 'firing' %}
+      <form class="ack-form" method="post" action="/d/{{ dashboard.slug }}/alerts/{{ alert.name }}/ack">
+        <input type="hidden" name="key" value="{{ i.key }}">
+        <label for="reason-{{ alert.name }}-{{ loop.index }}">Why acknowledge it? The reason goes to the alert's channel.</label>
+        <textarea id="reason-{{ alert.name }}-{{ loop.index }}" name="reason" rows="2" maxlength="{{ max_reason }}" required></textarea>
+        <button class="pill-btn ack-btn" type="submit">Acknowledge</button>
+      </form>
+      {% endif %}
+    </article>
+    {% else %}
+    <p class="instance-none">Nothing has fired in the last 30 days.</p>
+    {% endfor %}
+  </section>
+{% endfor %}
+  <section class="alert-events">
+    <h2>History</h2>
+    {% if events %}
+    <ol>
+    {% for e in events %}
+      <li>
+        <span class="event-when">{{ when(e.at) }}</span>
+        <span class="event-text">{{ (e.text or '').split('\n')[0] }}{% if e.by %} <span class="event-by">by {{ e.by }}</span>{% endif %}</span>
+      </li>
+    {% endfor %}
+    </ol>
+    {% else %}
+    <p class="instance-none">No messages yet.</p>
+    {% endif %}
+  </section>
+</div>
+</main>
+{% include '_palette.html' %}
+</body>
+</html>

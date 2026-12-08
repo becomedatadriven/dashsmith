@@ -50,6 +50,12 @@
   <div class="bar-right">
     <span id="dash-status">Loading…</span>
     <button id="dash-refresh" class="pill-btn" type="button" title="Run this dashboard's queries now">Refresh now</button>
+    {% if dashboard.alerts %}
+    <a class="icon-btn bell" href="/d/{{ dashboard.slug }}/alerts/" aria-label="Alerts" title="Alerts{% if firing %}: {{ firing }} firing{% endif %}">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 13.5V9a5 5 0 0 1 10 0v4.5l1.5 1.5h-13z"/><path d="M8.3 17a1.8 1.8 0 0 0 3.4 0"/></svg>
+      {% if firing %}<span class="bell-count">{{ firing }}</span>{% endif %}
+    </a>
+    {% endif %}
     {% include '_bar_right.html' %}
   </div>
 </header>

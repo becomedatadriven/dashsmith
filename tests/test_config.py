@@ -71,3 +71,19 @@ def test_theme_defaults_to_auto_and_is_checked(tmp_path):
     path.write_text("theme: sepia\n")
     with pytest.raises(ConfigError, match="theme must be one of"):
         load_settings(path)
+
+
+def test_public_url_and_notifiers_parsed(tmp_path):
+    path = write(
+        tmp_path,
+        "public_url: https://dash.example.com/\nnotifiers:\n  ops:\n    type: slack\n    channel: C1\n",
+    )
+    s = load_settings(path)
+    assert s.public_url == "https://dash.example.com"
+    assert s.notifiers == {"ops": {"type": "slack", "channel": "C1"}}
+    assert load_settings(write(tmp_path, "title: x\n")).notifiers == {}
+
+
+def test_notifiers_need_type(tmp_path):
+    with pytest.raises(ConfigError, match="notifiers must map"):
+        load_settings(write(tmp_path, "notifiers:\n  ops: {channel: C1}\n"))

@@ -1,0 +1,252 @@
+# Alerts
+
+An alert is a Python check over a dashboard's datasets. Each time its data refreshes, dashsmith runs the check,
+and when something it watches goes wrong it tells people through a notifier (Slack, the log, or a plugin): once
+when it starts, again on a cadence while it lasts, and once when it is back. Someone can acknowledge it from a
+page in dashsmith to stop the reminders.
+
+## Write an alert
+
+A dashboard that projects each cloud provider's spend for the month has a `budget` transform with one row per
+provider and month: `provider`, `month`, `projected`, `budget`. The alert posts when a projection is more than
+10% over budget:
+
+```
+dashboards/cloud-costs/
+  dashboard.yml
+  queries/spend.sql
+  transforms/budget.py
+  alerts/
+    over_budget.py
+```
+
+```python
+# alerts/over_budget.py
+INPUTS = ["budget"]  # the datasets it reads, as for a transform
+TITLE = "Cloud spend over budget"  # optional; default: the file name, "Over budget"
+
+
+def check(budget, *, now):
+    """What is firing now: one item per instance. An empty list means all clear."""
+    month = now.strftime("%Y-%m")
+    items = []
+    for r in budget:
+        if r["month"] != month or not r["projected"] or not r["budget"]:
+            continue
+        over = r["projected"] / r["budget"] - 1
+        if over > 0.10:
+            items.append(
+                {
+                    "key": r["provider"],
+                    "summary": f"{r['provider']} projected ${r['projected']:,.0f} "
+                    f"vs budget ${r['budget']:,.0f} (+{over:.0%})",
+                    "values": {"projected": r["projected"], "budget": r["budget"]},
+                }
+            )
+    return items
+```
+
+```yaml
+# dashboard.yml
+alerts:
+  over_budget:
+    notify: [data-alerts]          # notifier names from dashsmith.yml; at least one
+    owners: [someone@example.com]  # mentioned in FIRING and reminders; optional
+    remind_every: 24h              # 30m, 4h, 1d…; "never" sends no reminders; default 24h
+```
+
+- `check` gets each input's stored rows (a list of dicts), as a transform's `build` does. It may declare a
+  keyword-only `now` (an aware UTC datetime); dashsmith passes the time of the evaluation.
+- Each item is one **instance** with its own episode: AWS and GCP fire and resolve on their own.
+  - `key` (required): a string of up to 200 characters, unique within one result.
+  - `summary` (required): one line shown in the messages and on the page.
+  - `values` (optional): a mapping shown as a small table on the page.
+  - `as_of` (optional): the date the data runs to, shown as "data through". Without it, messages show the
+    oldest refresh time of the alert's inputs.
+- Files starting with `_` in `alerts/` are helpers: `from ._rules import over` works as in `transforms/`.
+- An alert file with no entry under `alerts:` in `dashboard.yml`, or an entry with no file, does not load: an
+  alert that tells no one is a mistake.
+
+## Routing
+
+The names in `notify` are notifiers defined in `dashsmith.yml`, with the URL messages link to:
+
+```yaml
+# dashsmith.yml
+public_url: https://dashboards.example.com   # required once any alert exists
+notifiers:
+  data-alerts:
+    type: slack                    # the slack extra
+    token: ${SLACK_BOT_TOKEN}
+    channel: C0123456789
+  local:
+    type: log
+```
+
+A notifier `notify` names that `dashsmith.yml` does not define is a `validate` error. Changes to `notify`,
+`owners` or `remind_every` apply from the alert's next message.
+
+## When it runs
+
+After a refresh in which at least one of the alert's inputs ran (on its cron, at start-up or on "Refresh now"),
+once that refresh's transforms are done. An alert has no schedule of its own.
+
+The refresher's scheduler, every 30 seconds, also works from the stored state without running `check`: it sends
+reminders that are due and retries messages that a notifier did not accept. With the scheduler off
+(`scheduler: false` or `serve --no-scheduler`), those retries, reminders and error notices wait for the alert's
+next evaluation.
+
+## Lifecycle
+
+Per instance there are two states, `normal` and `firing`. One evaluation decides, for each key, whether it fires
+now; a key seen before and missing from the result does not.
+
+| Was | Fires now | Acknowledged | Becomes | Message |
+|---|---|---|---|---|
+| normal | yes | – | firing | `[FIRING]`, a new thread |
+| firing | yes | no | firing | `[STILL FIRING Nh]` once `remind_every` has passed since the last message |
+| firing | yes | yes | firing | none: the acknowledgement holds reminders |
+| firing | no | – | normal | `[RESOLVED]`, with the acknowledgement if there was one |
+| normal | no | – | normal | none |
+
+`N` is the whole hours since the episode started. Every message after `[FIRING]` is a reply in its thread, and
+the first message is rewritten to the latest status, so the channel shows where each instance stands and the
+thread its history. A notifier without threads sends each message on its own.
+
+```
+[FIRING] Cloud spend over budget — AWS
+AWS projected $18,412 vs budget $16,447 (+12%)
+Cloud costs · data through 2026-12-07
+See the dashboard → https://dashboards.example.com/d/cloud-costs/
+Acknowledge → https://dashboards.example.com/d/cloud-costs/alerts/#over_budget/AWS
+Owners: someone@example.com
+```
+
+## Acknowledge
+
+`/d/<folder>/alerts/` lists each alert of the dashboard: where it notifies, its owners and reminder cadence,
+when it last evaluated and its error, if any. Under each alert are its instances, firing ones first, then those
+back to normal in the last 30 days, with their summary, values and acknowledgement; below, the dashboard's last
+50 messages. The bell in the dashboard's top bar opens it and shows how many instances are firing.
+
+A firing instance that is not acknowledged has a form: write why, then **Acknowledge**. That posts
+`[ACKED] <title> — <key>` in the thread, with the last summary and a line
+`Acknowledged <date> <time> UTC by <who>: <reason>`, rewrites the thread's first message to it, and stops reminders until the instance is back to normal; `[FIRING]` and
+`[RESOLVED]` always go out. The acknowledgement belongs to that episode only: the next time the instance fires it
+starts unacknowledged.
+
+- The page has the dashboard's access: someone who can't open the dashboard gets "Dashboard not found".
+- The acknowledgement is recorded with the viewer's email from [auth](auth.md); with `auth.mode: none` it is
+  `anonymous`.
+- It applies to the episode firing when the form is sent. An instance that is no longer firing answers "Nothing
+  to acknowledge".
+
+`GET /api/dashboards/<folder>/alerts` returns the same as JSON: per alert its `name`, `title`, `firing` count,
+`error` and `instances`.
+
+## Errors
+
+An evaluation that can't decide is an **error**: an input, or a dataset it is built from, failed on its last run
+or has no rows yet; `check` raised; or it returned something other than a list of items with a `key` and a
+`summary`. Then:
+
+- instance states stay as they are: nothing resolves because data is missing, and reminders of firing instances
+  continue;
+- one `[ERROR]` message goes out when the alert enters error, and one `[ERROR CLEARED]` when an evaluation
+  succeeds again; repeated errors send nothing more;
+- the alerts page shows the error under the alert, and the log has the traceback.
+
+A message a notifier does not accept (Slack down, a revoked token) is logged and leaves the instance where it
+was: the next scheduler tick sends it again, only to the notifiers that have not accepted it yet. Until it is
+delivered, the alerts page marks the alert **Delivery failing** and shows, on the instance, the message kind and
+each failing notifier with its last error; an undelivered `[FIRING]` counts as firing for the bell. Once a
+notifier can't be reached (a network error, HTTP 429 or 5xx), it is not called again for the rest of that
+evaluation or tick, so an outage costs one failed call per alert, not one per instance; any other failure
+affects only that message. A notifier that could not be built at start-up is logged and skipped.
+
+## Notifiers
+
+| Type | Options | Needs |
+|---|---|---|
+| `log` | none | nothing: writes each message to the application log, for local runs |
+| `slack` | `token`, `channel` (id or name), `timeout` (seconds, default 5) | the `slack` extra: `pip install "dashsmith[slack]"` |
+
+The Slack token is a bot token with `chat:write`, and `users:read.email` to mention owners: each owner's email is
+looked up and mentioned; an email Slack does not know is written out as text. The bot must be in the channel.
+
+A notifier that can't be built (a missing extra or option, such as an unset token) is logged at start-up, and
+the alerts that name it skip it. `dashsmith validate` reports an unknown type or a missing extra; it reads no
+credentials, so it does not check tokens.
+
+### Write a notifier
+
+A notifier is a class in any package, registered under the `dashsmith.notifiers` entry point:
+
+```python
+# my_package/teams.py
+import httpx
+
+from dashsmith.notifiers import Message, Notifier, NotifierConfigError, NotifyError
+
+
+class TeamsNotifier(Notifier):
+    type = "teams"  # `type:` in dashsmith.yml
+    requires = None  # or (module, extra) when it needs a dashsmith extra
+
+    def __init__(self, name, webhook_url):
+        super().__init__(name)
+        self.webhook_url = webhook_url
+
+    @classmethod
+    def from_config(cls, name, options):
+        if not options.get("webhook_url"):
+            raise NotifierConfigError(f"notifier '{name}' needs webhook_url")
+        return cls(name, options["webhook_url"])
+
+    def send(self, message: Message) -> dict:
+        response = httpx.post(self.webhook_url, json={"text": message.text()}, timeout=5)
+        if response.status_code >= 300:
+            raise NotifyError(f"Teams: HTTP {response.status_code}")
+        return {}  # a JSON-able reference, passed back to reply and update
+```
+
+```toml
+# my_package's pyproject.toml
+[project.entry-points."dashsmith.notifiers"]
+teams = "my_package.teams:TeamsNotifier"
+```
+
+- `send` delivers a new message and returns a reference to it. `reply(parent, message)` posts in its thread
+  (default: `send`) and `update(parent, message)` rewrites it (default: nothing); override them where the
+  service has threads.
+- Raise `NotifyError` when a delivery fails; dashsmith keeps the state and retries. Raise its subclass
+  `TransientError` (from `dashsmith.notifiers`) when the service can't be reached or is overloaded (a network
+  error, HTTP 429 or 5xx): dashsmith then stops calling the notifier for the rest of that evaluation or tick.
+- A `Message` has `kind` (`fire`, `reminder`, `resolved`, `acked`, `error`, `error_cleared`), `headline`,
+  `lines`, `links` (label, URL) and `mentions` (emails); `message.text()` is the plain-text form.
+
+## Try it: validate --run
+
+```bash
+dashsmith validate                    # alerts load, their notifiers are defined and installed, public_url is set
+dashsmith validate --run cloud-costs  # also runs the queries and transforms, then evaluates each alert
+```
+
+`--run` evaluates each alert on the rows it just computed, as a first evaluation, and prints how many instances
+fire and the messages it would send. It sends nothing, writes nothing and needs no notifier credentials.
+
+## Where state lives
+
+Alert state is kept in files next to the cached results, under `<cache_dir>/_alerts/<folder>/`:
+
+- `<alert>.json`: each instance's state, when it started firing, its last summary and values, the message
+  references of its thread, its acknowledgement and any message still to deliver; and the alert's last
+  evaluation and error.
+- `events.jsonl`: every message sent and every acknowledgement, the page's history.
+
+Mount `cache_dir` on a volume (the image's `/data`) so state survives a restart. Losing it loses the open
+episodes: each instance still firing sends a fresh `[FIRING]` in a new thread on its next evaluation, and the
+acknowledgements and history are gone.
+
+An alert removed from the project leaves its file in place; `serve` logs a warning at start-up naming its open
+episodes and sends nothing for them.

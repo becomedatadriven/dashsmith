@@ -25,6 +25,8 @@ TOP_KEYS = {
     "sources",
     "auth",
     "scheduler",
+    "public_url",
+    "notifiers",
 }
 AUTH_MODES = {"none", "proxy", "oidc"}
 THEMES = {"auto", "light", "dark"}
@@ -92,6 +94,9 @@ class Settings:
     sources: dict[str, dict] = field(default_factory=dict)
     auth: AuthConfig = field(default_factory=AuthConfig)
     scheduler: bool = True
+    # The address people reach the app at, without a trailing slash; links in alerts start with it.
+    public_url: str = ""
+    notifiers: dict[str, dict] = field(default_factory=dict)
     # Restricts the app to these dashboards (folder names); empty is all.
     only: frozenset[str] = frozenset()
 
@@ -109,12 +114,19 @@ def load_settings(
     unknown = set(raw) - TOP_KEYS
     if unknown:
         raise ConfigError(f"{path}: unknown keys {sorted(unknown)}")
+    # Notifier options are always read leniently: a secret they need never stops a check or a start;
+    # a notifier left without one fails to build and is reported then.
+    raw_notifiers = raw.pop("notifiers", None)
     raw = expand(raw, strict=strict)
+    raw["notifiers"] = expand(raw_notifiers, "notifiers", strict=False)
     root = path.parent
 
     sources = raw.get("sources") or {}
     if not isinstance(sources, dict) or not all(isinstance(v, dict) and v.get("type") for v in sources.values()):
         raise ConfigError(f"{path}: sources must map a name to a mapping with a 'type'")
+    notifiers = raw.get("notifiers") or {}
+    if not isinstance(notifiers, dict) or not all(isinstance(v, dict) and v.get("type") for v in notifiers.values()):
+        raise ConfigError(f"{path}: notifiers must map a name to a mapping with a 'type'")
     default_source = str(raw.get("default_source") or (next(iter(sources)) if len(sources) == 1 else ""))
     if default_source and default_source not in sources:
         raise ConfigError(f"{path}: default_source '{default_source}' is not one of the sources {sorted(sources)}")
@@ -163,6 +175,8 @@ def load_settings(
         default_source=default_source,
         sources=sources,
         auth=auth,
+        public_url=str(raw.get("public_url") or "").strip().rstrip("/"),
+        notifiers=notifiers,
         scheduler=bool(sched) if not isinstance(sched, str) else sched.lower() not in ("0", "false", "no"),
         only=frozenset(only or ()),
     )

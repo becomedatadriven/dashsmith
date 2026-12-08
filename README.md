@@ -12,6 +12,7 @@ dashboards/
     dashboard.yml        # title, owner, refresh cron
     queries/daily.sql    # one dataset per query
     transforms/model.py  # optional: Python on top of the query results
+    alerts/over.py       # optional: a check that notifies people when it fires
     index.html           # the page: your markup, d3 and the `dash` runtime
   finance/               # a folder without dashboard.yml is a space
     space.yml            # optional: title, description, order
@@ -28,6 +29,9 @@ dashboards/
   rules over several result sets.
 - **Your warehouse.** ClickHouse, BigQuery and Postgres built in, each driver an extra; other sources are
   plugins (see [docs/sources.md](docs/sources.md)).
+- **Alerts.** A Python check over a dashboard's datasets posts to Slack (or any notifier plugin) when something
+  goes wrong, reminds while it lasts and says when it is back; acknowledge it from a page in dashsmith. See
+  [docs/alerts.md](docs/alerts.md).
 - **Spaces.** Group dashboards in folders; `access.yml` says who may open each one, and a space you can't open
   is invisible. See [docs/spaces.md](docs/spaces.md).
 - **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
@@ -36,7 +40,7 @@ dashboards/
 ## Quick start
 
 ```bash
-pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.6.1"
+pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v0.7.0"
 dashsmith init my-dashboards
 cd my-dashboards
 dashsmith serve          # http://127.0.0.1:8000
@@ -51,6 +55,7 @@ the ones you use instead, e.g. `dashsmith[clickhouse]` or `dashsmith[clickhouse,
 | `postgres` | psycopg | `type: postgres` |
 | `bigquery` | google-auth, httpx | `type: bigquery` |
 | `oidc` | authlib | `auth.mode: oidc` |
+| `slack` | httpx | alert notifiers of `type: slack` |
 
 `dashsmith sources` lists every source type and names the extra a missing driver needs.
 
@@ -102,12 +107,20 @@ sources:
 auth:
   mode: proxy                      # none | proxy | oidc
   allowed_domains: [acme.com]
+
+public_url: https://dashboards.example.com   # links in alert messages
+notifiers:                         # where alerts are delivered
+  data-alerts:
+    type: slack                    # the slack extra
+    token: ${SLACK_BOT_TOKEN}
+    channel: C0123456789
 ```
 
 `queries/<name>.sql` runs on the default source; `queries/<name>.bq.sql` on the source named `bq`.
 
 Full reference: [docs/configuration.md](docs/configuration.md). Authentication:
-[docs/auth.md](docs/auth.md). Spaces and access: [docs/spaces.md](docs/spaces.md). The page runtime:
+[docs/auth.md](docs/auth.md). Spaces and access: [docs/spaces.md](docs/spaces.md). Alerts:
+[docs/alerts.md](docs/alerts.md). The page runtime:
 [docs/runtime.md](docs/runtime.md). Moving a claude.ai artifact over:
 [docs/porting-artifacts.md](docs/porting-artifacts.md).
 
@@ -116,7 +129,7 @@ Full reference: [docs/configuration.md](docs/configuration.md). Authentication:
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.6.1
+FROM ghcr.io/becomedatadriven/dashsmith:0.7.0
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```
@@ -129,7 +142,7 @@ results at once). Put it behind your proxy or set `auth.mode: oidc`.
 | Command | Does |
 |---|---|
 | `dashsmith serve [--only a,b] [--no-scheduler]` | the web app and the refresh scheduler |
-| `dashsmith validate [--run] [folders…]` | checks every dashboard loads; `--run` also runs its queries and transforms |
+| `dashsmith validate [--run] [folders…]` | checks every dashboard and alert loads; `--run` also runs its queries and transforms and evaluates its alerts, sending nothing |
 | `dashsmith init [dir]` | a new project |
 | `dashsmith sources` | the installed source types, plugins included |
 

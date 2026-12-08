@@ -369,3 +369,37 @@ def test_index_carries_space_title(tmp_path):
     with make_client(project_with_ordered_spaces(tmp_path), FakeSource()) as c:
         html = c.get("/").text
     assert {e["slug"]: e["space"] for e in index_of(html)} == {"infra": "Default", "acq": "Growth", "budget": "Fin"}
+
+
+def test_alerts_evaluate_after_startup_refresh_and_orphans_warn(tmp_path, caplog):
+    from datetime import UTC, datetime
+
+    from dashsmith.alerting.files import FileStateStore
+    from dashsmith.alerting.lifecycle import FIRING, InstanceState
+    from tests.conftest import write_alert
+
+    folder = write_dashboard(
+        tmp_path / "dashboards", queries={"rows": "SELECT 1 AS x"}, alerts={"high": {"notify": ["local", "broken"]}}
+    )
+    write_alert(
+        folder, "high", 'INPUTS = ["rows"]\n\ndef check(rows):\n    return [{"key": "x", "summary": "x is high"}]\n'
+    )
+    since = datetime(2026, 12, 1, tzinfo=UTC)
+    FileStateStore(tmp_path / "cache").save(("demo", "removed", "AWS"), InstanceState(state=FIRING, firing_since=since))
+    notifiers = {"local": {"type": "log"}, "broken": {"type": "slack"}}
+    fake = FakeSource({"SELECT 1 AS x": [{"x": 1}]})
+    with caplog.at_level(logging.INFO, logger="dashsmith"), make_client(tmp_path, fake, notifiers=notifiers) as c:
+        wait_loaded(c)
+        states = c.app.state.engine.states
+        for _ in range(100):
+            if states.load(("demo", "high", "x")):
+                break
+            time.sleep(0.05)
+        assert states.load(("demo", "high", "x")).refs.keys() == {"local"}
+        assert states.load_pending(("demo", "high", "x")) is None
+    assert (
+        "alert state demo/removed has open episodes (AWS) but no such alert is configured; it is ignored"
+        in caplog.messages
+    )
+    assert any("notifier broken could not be built" in m for m in caplog.messages)
+    assert any("[FIRING] High — x" in m for m in caplog.messages)

@@ -1,4 +1,4 @@
-// App bar: when the data was last refreshed, failures, and the refresh button.
+// App bar: when the data was last refreshed, failures, the refresh button and the alerts bell.
 (function () {
   const slug = dash.manifest.slug;
   const status = document.getElementById('dash-status');
@@ -12,6 +12,34 @@
     if (min < 60) return `${min} min ago`;
     const h = Math.round(min / 60);
     return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+  }
+
+  // The alerts bell, on a dashboard with alerts: the number firing, re-read after each refresh.
+  const bell = document.querySelector('.bell');
+
+  async function updateBell() {
+    let body;
+    try {
+      const res = await fetch(`/api/dashboards/${slug}/alerts`, {credentials: 'same-origin'});
+      if (!res.ok) return;
+      body = await res.json();
+    } catch (err) {
+      return;
+    }
+    if (!body || !Array.isArray(body.alerts)) return;
+    const firing = body.alerts.reduce((n, a) => n + a.firing, 0);
+    let count = bell.querySelector('.bell-count');
+    if (!firing) {
+      if (count) count.remove();
+    } else {
+      if (!count) {
+        count = document.createElement('span');
+        count.className = 'bell-count';
+        bell.append(count);
+      }
+      count.textContent = firing;
+    }
+    bell.title = firing ? `Alerts: ${firing} firing` : 'Alerts';
   }
 
   async function poll() {
@@ -44,7 +72,10 @@
       status.append(e);
     }
     button.disabled = busy;
-    if (wasBusy && !busy) dash.reload();
+    if (wasBusy && !busy) {
+      dash.reload();
+      if (bell) updateBell();
+    }
     setTimeout(poll, busy ? 3000 : 60000);
   }
 

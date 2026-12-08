@@ -1,3 +1,27 @@
+# dashsmith 0.7.0
+
+- Alerts: `alerts/<name>.py` in a dashboard is a Python check over its datasets, run after each refresh of its
+  inputs. It returns what is firing now, one item per instance (`key`, `summary`, optional `values` and
+  `as_of`); each instance has its own episode: `[FIRING]` in a new thread, `[STILL FIRING Nh]` every
+  `remind_every`, `[RESOLVED]` when it is back. An evaluation that can't run (a failed input, `check` raising,
+  a malformed result) sends one `[ERROR]` and one `[ERROR CLEARED]` and changes no instance. docs/alerts.md
+  has the details.
+- Routing in `dashboard.yml` under `alerts:` (`notify`, `owners`, `remind_every`); `dashsmith.yml` gains
+  `public_url` (the links in messages) and `notifiers`.
+- Notifiers are plugins under the `dashsmith.notifiers` entry point. Built in: `log`, and `slack` (the `slack`
+  extra), which threads each episode, rewrites its first message to the latest status and mentions owners.
+  A message a notifier does not accept is retried on the next scheduler tick, only to that notifier.
+- The lifecycle rules live in `dashsmith.alerting.lifecycle`, a standard-library-only alert-state contract
+  (states, transitions, acknowledgement, per-notifier delivery, a storage interface) usable outside dashsmith.
+  dashsmith keeps the state in `<cache_dir>/_alerts/`.
+- `/d/<folder>/alerts/` lists a dashboard's alerts, their instances and last 50 messages, with the dashboard's
+  access. A firing instance can be acknowledged there with a reason: `[ACKED]` goes to its thread and reminders
+  stop until it is back. A bell in the dashboard's top bar links to it with the number firing.
+  `GET /api/dashboards/<folder>/alerts` returns the same as JSON.
+- `dashsmith validate` checks alerts, their routing, notifier types and extras, and `public_url`, without
+  reading credentials; `--run` also evaluates each alert on the rows it computed and prints the messages a first
+  evaluation would send, sending nothing.
+
 # dashsmith 0.6.4
 
 - Home page: every card on a row is as tall as the tallest one, across spaces too.
