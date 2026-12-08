@@ -5,7 +5,14 @@ from dashsmith.cli import main
 def test_init_creates_a_project(tmp_path, capsys):
     assert main(["init", str(tmp_path / "p")]) == 0
     root = tmp_path / "p"
-    for name in ("dashsmith.yml", "CLAUDE.md", "Dockerfile", ".gitignore", "dashboards/github-stars/index.html"):
+    for name in (
+        "dashsmith.yml",
+        "CLAUDE.md",
+        "Dockerfile",
+        ".gitignore",
+        "dashboards/github-stars/index.html",
+        ".claude/skills/dashsmith-access/SKILL.md",
+    ):
         assert (root / name).is_file(), name
     assert f"dashsmith:{__version__}" in (root / "Dockerfile").read_text()
     assert main(["init", str(root)]) == 1

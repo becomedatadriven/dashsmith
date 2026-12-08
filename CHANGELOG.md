@@ -1,3 +1,8 @@
+# dashsmith 0.6.1
+
+- `dashsmith init` adds a `dashsmith-access` skill (`.claude/skills/dashsmith-access/SKILL.md`): the access
+  rules and the steps for changing `access.yml`. The scaffold CLAUDE.md points to it.
+
 # dashsmith 0.6.0
 
 - Spaces: a folder under `dashboards/` without a `dashboard.yml` groups the dashboards inside it. The sidebar
