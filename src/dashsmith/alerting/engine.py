@@ -60,7 +60,7 @@ from dashsmith.alerting.lifecycle import (
     deliver,
     plan,
 )
-from dashsmith.notifiers import Message, Notifier, NotifyError, TransientError
+from dashsmith.notifiers import Message, Notifier, NotifyError, TransientError, deliver_in_thread
 from dashsmith.registry import Alert, Dashboard
 
 log = logging.getLogger("dashsmith.alerts")
@@ -379,19 +379,11 @@ class AlertEngine:
             )
 
     def _send_in_thread(self, name: str, parent: dict | None, message: Message) -> dict:
-        """Reply to `parent` and rewrite it, returning `parent`; with no parent, send a new message and return its
-        ref. A failed rewrite is logged; the reply counts as delivered."""
+        """`deliver_in_thread` through the notifier called `name`."""
         notifier = self.notifiers.get(name)
         if notifier is None:
             raise NotifyError(f"notifier '{name}' is not configured or could not be built")
-        if not parent:
-            return notifier.send(message)
-        notifier.reply(parent, message)
-        try:
-            notifier.update(parent, message)
-        except Exception as exc:
-            log.warning("%s: rewriting the thread's first message failed: %s", name, exc)
-        return parent
+        return deliver_in_thread(notifier, parent, message)
 
     # Errors
 

@@ -1,3 +1,17 @@
+# dashsmith 0.7.1
+
+- Slack messages are attachments with a color bar by kind: red for `[FIRING]` and `[STILL FIRING]`, grey for
+  `[ACKED]`, amber for `[ERROR]`, green for `[RESOLVED]` and `[ERROR CLEARED]`.
+- `[FIRING]` is also the first reply of its thread, so the thread holds the episode's every message while its
+  first message shows the latest status. The rule is `dashsmith.notifiers.deliver_in_thread`; a notifier with
+  threads sets `threads = True`.
+- The Slack notifier takes `members` (email → Slack member id) to mention owners without the
+  `users:read.email` scope. A lookup the token may not make writes the email as text and is not retried.
+- The Slack notifier uses only the standard library. The `slack` extra installs nothing and stays for existing
+  installs.
+- The alert contract is `dashsmith.alerting.lifecycle`, `dashsmith.notifiers.base` and
+  `dashsmith.notifiers.slack`: standard library only, checked by a test. docs/alerts.md describes it.
+
 # dashsmith 0.7.0
 
 - Alerts: `alerts/<name>.py` in a dashboard is a Python check over its datasets, run after each refresh of its

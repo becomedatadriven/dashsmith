@@ -2,7 +2,9 @@
 
 This module is self-contained: standard library only, no import from the rest
 of dashsmith. It knows nothing about dashboards, datasets, files or chat
-systems, and other alerting systems reuse it unchanged.
+systems, and other alerting systems reuse it unchanged. With
+`dashsmith.notifiers.base` (messages, notifiers, the thread rule) and
+`dashsmith.notifiers.slack` it makes up the alert contract.
 
 An alert instance is identified by an `InstanceKey` `(source, check, key)`.
 Each evaluation of an instance is an `Observation`; `plan` turns the previous

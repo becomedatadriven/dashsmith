@@ -1,7 +1,12 @@
-"""What a notifier is: something that delivers a message to people and can follow it up."""
+"""What a notifier is: something that delivers a message to people and can follow it up.
+
+Part of the alert contract with `dashsmith.alerting.lifecycle` and `dashsmith.notifiers.slack`: standard library
+only, no import from the rest of dashsmith.
+"""
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from importlib.util import find_spec
@@ -14,6 +19,9 @@ class NotifyError(RuntimeError):
 
 class TransientError(NotifyError):
     """A failure of the service or the way to it rather than of the message: a network error, HTTP 429 or 5xx."""
+
+
+log = logging.getLogger(__name__)
 
 
 class NotifierConfigError(ValueError):
@@ -54,6 +62,8 @@ class Notifier(ABC):
     type: ClassVar[str]
     #: The client module the notifier imports and the dashsmith extra that installs it, e.g. ("httpx", "slack").
     requires: ClassVar[tuple[str, str] | None] = None
+    #: True when `reply` posts inside the thread of the message it is given; see `deliver_in_thread`.
+    threads: ClassVar[bool] = False
 
     @classmethod
     def missing_extra(cls) -> str | None:
@@ -88,3 +98,28 @@ class Notifier(ABC):
 
     def update(self, parent: dict, message: Message) -> None:  # noqa: B027 - optional hook
         """Rewrite the message `parent` refers to; a notifier that cannot edit does nothing."""
+
+
+def deliver_in_thread(notifier: Notifier, parent: dict | None, message: Message) -> dict:
+    """Deliver one message of an episode, keeping its thread a complete log; return the thread's reference.
+
+    Thread rule: an episode is one thread. Its first message opens the thread and, on a notifier with threads,
+    is also posted as the thread's first reply, so the thread holds every message of the episode. Every later
+    message is a reply, and the thread's first message is rewritten to it, so the channel shows each episode's
+    current status. Only the send of a new thread and a reply count as delivery: a failed first reply or rewrite
+    is logged and the message is delivered.
+    """
+    if not parent:
+        ref = notifier.send(message)
+        if notifier.threads:
+            try:
+                notifier.reply(ref, message)
+            except Exception as exc:
+                log.warning("%s: posting the thread's first reply failed: %s", notifier.name, exc)
+        return ref
+    notifier.reply(parent, message)
+    try:
+        notifier.update(parent, message)
+    except Exception as exc:
+        log.warning("%s: rewriting the thread's first message failed: %s", notifier.name, exc)
+    return parent
