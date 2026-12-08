@@ -374,7 +374,6 @@ source = { editable = "." }
 dependencies = [
     { name = "croniter" },
     { name = "fastapi" },
-    { name = "httpx" },
     { name = "jinja2" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pyyaml" },
@@ -385,13 +384,18 @@ dependencies = [
 all = [
     { name = "authlib" },
     { name = "google-auth" },
+    { name = "httpx" },
     { name = "itsdangerous" },
     { name = "psycopg", extra = ["binary"] },
     { name = "requests" },
 ]
 bigquery = [
     { name = "google-auth" },
+    { name = "httpx" },
     { name = "requests" },
+]
+clickhouse = [
+    { name = "httpx" },
 ]
 oidc = [
     { name = "authlib" },
@@ -404,6 +408,7 @@ postgres = [
 [package.dev-dependencies]
 dev = [
     { name = "dashsmith", extra = ["all"] },
+    { name = "httpx" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -416,7 +421,9 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "google-auth", marker = "extra == 'all'", specifier = ">=2.30" },
     { name = "google-auth", marker = "extra == 'bigquery'", specifier = ">=2.30" },
-    { name = "httpx", specifier = ">=0.28" },
+    { name = "httpx", marker = "extra == 'all'", specifier = ">=0.28" },
+    { name = "httpx", marker = "extra == 'bigquery'", specifier = ">=0.28" },
+    { name = "httpx", marker = "extra == 'clickhouse'", specifier = ">=0.28" },
     { name = "itsdangerous", marker = "extra == 'all'", specifier = ">=2.2" },
     { name = "itsdangerous", marker = "extra == 'oidc'", specifier = ">=2.2" },
     { name = "jinja2", specifier = ">=3.1" },
@@ -428,11 +435,12 @@ requires-dist = [
     { name = "requests", marker = "extra == 'bigquery'", specifier = ">=2.32" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
-provides-extras = ["all", "bigquery", "oidc", "postgres"]
+provides-extras = ["all", "bigquery", "clickhouse", "oidc", "postgres"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "dashsmith", extras = ["all"] },
+    { name = "httpx", specifier = ">=0.28" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "ruff", specifier = ">=0.9" },
 ]

@@ -102,13 +102,15 @@ Whatever the design, every page:
 ## Run locally
 
 ```bash
-pip install "dashsmith[all] @ git+https://github.com/becomedatadriven/dashsmith@v{{version}}"
+pip install "dashsmith[clickhouse] @ git+https://github.com/becomedatadriven/dashsmith@v{{version}}"
 dashsmith validate                # what CI checks: every folder loads, every page reads known datasets
 dashsmith validate --run my-dash  # run its queries and transforms, print rows and timing
 dashsmith serve --only my-dash    # http://127.0.0.1:8000/d/my-dash/
 ```
 
-The sources read their credentials from the environment (see `dashsmith.yml`). Results are cached in `.cache/`.
+Install the extra of every source type in `dashsmith.yml`, e.g. `dashsmith[clickhouse,bigquery]`;
+`dashsmith sources` names the one a source is missing. The sources read their credentials from the environment
+(see `dashsmith.yml`). Results are cached in `.cache/`.
 
 ## Rules when working in this repo
 

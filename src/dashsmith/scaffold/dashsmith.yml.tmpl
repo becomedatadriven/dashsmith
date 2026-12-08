@@ -11,7 +11,7 @@ cache_dir: .cache
 default_source: clickhouse
 sources:
   clickhouse:
-    type: clickhouse
+    type: clickhouse                    # needs the clickhouse extra
     # The public ClickHouse playground, so the example dashboard works out of the box.
     # Point these at your warehouse, ideally a read-only service account:
     host: ${CLICKHOUSE_HOST:-play.clickhouse.com}

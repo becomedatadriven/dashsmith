@@ -1,13 +1,17 @@
-"""ClickHouse over its HTTP interface, read-only, rows as JSON objects."""
+"""ClickHouse over its HTTP interface, read-only, rows as JSON objects.
+
+Needs the `clickhouse` extra: pip install "dashsmith[clickhouse]".
+"""
 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import httpx
+from dashsmith.sources.base import QueryError, Source, SourceConfigError, option
 
-from dashsmith.sources.base import QueryError, Source, option
+if TYPE_CHECKING:
+    import httpx
 
 
 def error_text(body: str) -> str:
@@ -32,6 +36,7 @@ class ClickHouse(Source):
     source stops sending them (the comment in the query text stays)."""
 
     type = "clickhouse"
+    requires = ("httpx", "clickhouse")
 
     def __init__(
         self,
@@ -44,6 +49,13 @@ class ClickHouse(Source):
         readonly_user: bool = False,
     ):
         super().__init__(name)
+        try:
+            import httpx
+        except ImportError as exc:
+            raise SourceConfigError(
+                'ClickHouse needs the clickhouse extra: pip install "dashsmith[clickhouse]"'
+            ) from exc
+        self._httpx = httpx
         self.url = url
         self.max_execution_time = max_execution_time
         self.settings = settings
@@ -97,7 +109,7 @@ class ClickHouse(Source):
             params["log_comment"] = f"dashsmith:{label}"
         try:
             return self._client.post(self.url, params=params, content=text.encode())
-        except httpx.HTTPError as exc:
+        except self._httpx.HTTPError as exc:
             raise QueryError(f"ClickHouse unreachable: {exc}") from exc
 
     def close(self) -> None:

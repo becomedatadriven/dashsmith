@@ -48,3 +48,13 @@ def test_a_dotted_driver_whose_package_is_missing_is_missing():
         assert BigQuery.missing_extra() == "bigquery"
     finally:
         BigQuery.requires = ("google.oauth2", "bigquery")
+
+
+def test_sources_names_the_clickhouse_extra_when_httpx_is_missing(capsys, monkeypatch):
+    from dashsmith.sources.clickhouse import ClickHouse
+
+    assert ClickHouse.missing_extra() is None
+    monkeypatch.setattr(ClickHouse, "requires", ("dashsmith_no_such_driver", "clickhouse"))
+    assert main(["sources"]) == 0
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("clickhouse"))
+    assert 'not installed: pip install "dashsmith[clickhouse]"' in line

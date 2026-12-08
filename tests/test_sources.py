@@ -1,4 +1,5 @@
 import os
+import sys
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -120,6 +121,17 @@ def test_a_source_that_fails_to_build_is_unavailable_when_not_strict():
     assert isinstance(sources["bq"], Unavailable)
     with pytest.raises(QueryError, match="source 'bq' is not available: .*credentials_json"):
         sources["bq"].query("SELECT 1", "demo/x")
+
+
+def test_clickhouse_without_its_extra_fails_the_source_with_the_install_line(monkeypatch):
+    monkeypatch.setitem(sys.modules, "httpx", None)  # `import httpx` raises ImportError
+    config = {"wh": {"type": "clickhouse", "host": "ch"}}
+    with pytest.raises(SourceConfigError, match=r'pip install "dashsmith\[clickhouse\]"'):
+        build_sources(config)
+    sources = build_sources(config, strict=False)
+    assert isinstance(sources["wh"], Unavailable)
+    with pytest.raises(QueryError, match=r"source 'wh' is not available: ClickHouse needs the clickhouse extra"):
+        sources["wh"].query("SELECT 1", "demo/x")
 
 
 def test_postgres_is_built_in():
