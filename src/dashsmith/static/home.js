@@ -1,5 +1,6 @@
-// Home page: each space folds on a click of its name. The folded names are kept in localStorage; when a space
-// folds or opens, the cards around it slide to their new places.
+// Home page: each space folds on a click of its name. A folded space leaves the grid for one line of folded
+// spaces above it and goes back to its place when it opens; the cards around it slide to their new places.
+// The folded names are kept in localStorage.
 (function () {
   const KEY = 'dashboards.home-folded';
   const read = () => { try { const v = JSON.parse(localStorage.getItem(KEY)); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
@@ -8,9 +9,22 @@
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const EASE = 'cubic-bezier(0.2, 0.7, 0.2, 1)';
 
+  const grid = document.querySelector('.home-spaces');
+  const line = document.createElement('div');
+  line.className = 'home-folded';
+  grid.before(line);
+  groups.forEach((group, i) => { group.dataset.index = String(i); });
+
+  // Puts the group in `box` before the first one that comes after it in the page's order.
+  const insert = (box, group) => {
+    const next = [...box.children].find((g) => Number(g.dataset.index) > Number(group.dataset.index));
+    box.insertBefore(group, next || null);
+  };
+
   const set = (group, folded) => {
     group.classList.toggle('folded', folded);
     group.querySelector('.home-space-toggle').setAttribute('aria-expanded', String(!folded));
+    insert(folded ? line : grid, group);
   };
 
   // Everything that can move when the grid reflows. Groups are left out: moving one would move its cards twice.
@@ -36,7 +50,9 @@
     const folding = !group.classList.contains('folded');
     const name = group.dataset.space;
     save(folding ? [...new Set([...read(), name])] : read().filter((n) => n !== name));
-    if (still.matches || !Element.prototype.animate) { set(group, folding); return; }
+    // Moving the group in the page drops the focus from its button; give it back so the keyboard stays put.
+    const refocus = () => group.querySelector('.home-space-toggle').focus({ preventScroll: true });
+    if (still.matches || !Element.prototype.animate) { set(group, folding); refocus(); return; }
     busy = true;
     const cards = [...group.querySelectorAll('.home-group > p, .home-card')];
     if (folding) {
@@ -53,6 +69,7 @@
         { duration: 240, delay: 80 + i * 30, easing: 'ease-out', fill: 'backwards' },
       ));
     }
+    refocus();
     busy = false;
   }
 

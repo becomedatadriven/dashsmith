@@ -1,3 +1,10 @@
+# dashsmith 0.7.2
+
+- Home: a space folds on a click of its name. A folded space leaves the grid for one line of folded spaces above
+  it, showing its name and dashboard count (`Default (6)`), and goes back to its place when it opens; the cards
+  around it slide to their new places. Each browser remembers the folded spaces. No animation under
+  `prefers-reduced-motion`.
+
 # dashsmith 0.7.1
 
 - Slack messages are attachments with a color bar by kind: red for `[FIRING]` and `[STILL FIRING]`, grey for

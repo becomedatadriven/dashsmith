@@ -212,7 +212,11 @@ kbd {
 .home-space { margin: 0 0 4px; font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); }
 .home-group > p { margin: 0 0 12px; color: var(--color-fg-muted); }
 .home-group > .home-space:not(:has(+ p)) { margin-bottom: 12px; }
-/* A space folds on a click of its name: it keeps one column and shows its name with its dashboard count. */
+/* A space folds on a click of its name: home.js moves it out of the grid into one line of folded spaces above
+   it, where it shows its name with its dashboard count, and back to its place when it opens. */
+.home-folded { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-bottom: 28px; }
+.home-folded:empty { display: none; }
+.home-folded > .home-group { display: block; }
 .home-space-toggle {
   display: inline-flex; align-items: center; gap: 6px; margin-left: -4px; padding: 0 6px 0 2px; border: 0;
   border-radius: 6px; background: none; font: inherit; color: inherit; cursor: pointer; text-align: left;
@@ -225,7 +229,6 @@ kbd {
 .home-space-toggle:hover .home-space-chevron { stroke: var(--color-fg); }
 .home-space-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; border-radius: 4px; }
 .home-space-count { display: none; margin-left: -2px; color: var(--color-fg-muted); font-weight: 400; }
-.home-group.folded { grid-column: span 1; grid-template-rows: auto; align-self: start; }
 .home-group.folded > p, .home-group.folded > .home-list { display: none; }
 .home-group.folded > .home-space { margin-bottom: 0; }
 .home-group.folded .home-space-chevron { transform: rotate(-90deg); }
