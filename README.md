@@ -15,15 +15,14 @@
 </p>
 
 <p align="center">
-  <a href="https://becomedatadriven.github.io/dashsmith/"><b>Live demo</b></a> ·
+  <a href="https://becomedatadriven.github.io/dashsmith/"><b>Demo</b></a> ·
   <a href="https://github.com/becomedatadriven/dashsmith/tree/main/docs"><b>Docs</b></a> ·
   <a href="docs/comparison.md"><b>How it compares</b></a>
 </p>
 
-Each dashboard is a folder: SQL files, one HTML page, optional Python and alerts. Your coding agent writes the
-whole folder in one pull request, you review it like code, and a service account runs the queries on a schedule,
-so the page loads at once for everyone behind your login and nobody needs warehouse access. A dashboard built as a
-claude.ai artifact moves over with its page unchanged.
+Each dashboard is a folder (SQL files, one HTML page, optional Python and alerts) that your coding agent writes
+in one pull request and you review like code. A service account runs the queries on a schedule, so the page loads
+at once for everyone behind your login, and nobody needs warehouse access.
 
 <p align="center">
   <a href="https://becomedatadriven.github.io/dashsmith/"><img alt="The demo: a home page of dashboards in spaces, a UK house prices dashboard, the switch to dark mode, and search to the US flights and GitHub dashboards" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/demo.gif" width="900"></a>
@@ -31,18 +30,62 @@ claude.ai artifact moves over with its page unchanged.
 
 <table>
   <tr>
-    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/uk-house-prices/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/housing-dark.png"><img alt="UK house prices dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/housing-light.png" width="280"></picture></a></td>
-    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/us-flights/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/flights-dark.png"><img alt="US flight punctuality dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/flights-light.png" width="280"></picture></a></td>
-    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/github-data-tools/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/github-dark.png"><img alt="GitHub stars of data tools dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/github-light.png" width="280"></picture></a></td>
+    <th width="50%" align="left">Simple: three commands, three files, one container</th>
+    <th width="50%" align="left">Flexible: any page in HTML, Python wherever SQL stops</th>
   </tr>
   <tr>
-    <td valign="top"><b>UK house prices</b><br>Three queries, a line chart with end labels, a ranked table and an alert on the national median.</td>
-    <td valign="top"><b>US flight punctuality</b><br>Yearly on-time rate, flights per year and airlines ranked against the average.</td>
-    <td valign="top"><b>GitHub stars of data tools</b><br>Small multiples and a leaderboard computed by a Python transform.</td>
+    <td valign="top">
+
+- `pip install`, `dashsmith init`, `dashsmith serve`: a working dashboard on public data, no credentials.
+- A new dashboard is three files: `dashboard.yml`, a `.sql` query, an `index.html`.
+- One config file, `dashsmith.yml`; secrets stay in environment variables.
+- One image to deploy: `FROM` the published image, `COPY` your dashboards.
+- One pull request per dashboard; `dashsmith validate --run` checks it before you merge.
+
+</td>
+    <td valign="top">
+
+- The page is your HTML, CSS and d3, not a widget grid or a fixed set of chart types.
+- A Python transform turns datasets into new rows: a forecast, a model, rules across several results.
+- An alert is a Python `check()` that returns what is firing.
+- Sources and notifiers are plugins: one package with an entry point adds a warehouse or a chat tool.
+- One dashboard can mix warehouses: `daily.sql` runs on the default source, `daily.bq.sql` on the source named `bq`.
+
+</td>
   </tr>
 </table>
 
-<p align="center"><sub>The demo is <a href="examples/demo">examples/demo</a>, exported to GitHub Pages every day with <code>dashsmith export</code> from the public datasets on play.clickhouse.com.</sub></p>
+<sub>In the team where it was built, 6 people added 11 dashboards in 6 weeks, most of them as one pull request
+written by a coding agent.</sub>
+
+## Quick start
+
+```bash
+pip install "dashsmith[clickhouse]"
+dashsmith init my-dashboards
+cd my-dashboards
+dashsmith serve          # http://127.0.0.1:8000
+```
+
+`init` writes a project that reads ClickHouse's public playground, so it works without credentials: a
+`dashsmith.yml`, a first dashboard, a `Dockerfile`, and a `CLAUDE.md` with skills that teach your coding agent
+how dashboards are written here.
+
+<details>
+<summary>Extras: one per source driver</summary>
+
+A bare `dashsmith` installs no driver. Pick the extras you use, e.g. `dashsmith[clickhouse,bigquery]`, or `all`.
+
+| Extra | Installs | For |
+|---|---|---|
+| `clickhouse` | httpx | `type: clickhouse` |
+| `postgres` | psycopg | `type: postgres` |
+| `bigquery` | google-auth, httpx | `type: bigquery` |
+| `oidc` | authlib | `auth.mode: oidc` |
+
+`dashsmith sources` lists every source type and names the extra a missing driver needs.
+
+</details>
 
 ## How a project looks
 
@@ -57,56 +100,63 @@ dashboards/
   finance/               # a folder without dashboard.yml is a space
     space.yml            # optional: title, description, order
     budget/              # dashboards in it, same layout as above
+access.yml               # who may open each space
 ```
 
-`access.yml` at the project root lists who may open each space.
+Also: spaces with access rules ([docs/spaces.md](docs/spaces.md)), your login behind a proxy or with OIDC
+([docs/auth.md](docs/auth.md)), ClickHouse, BigQuery and Postgres built in with other sources as plugins
+([docs/sources.md](docs/sources.md)), and a static copy for any static host ([docs/export.md](docs/export.md)).
 
-- **Anyone in the company can open it.** Queries run on the schedule, not when someone opens the page, so
-  pages load instantly and nobody needs warehouse access or a personal token.
-- **Plain files in git.** Review a dashboard like code; a coding agent writes one as easily as you do.
-- **Any page you want.** No widget grid: the page is HTML with d3 and the `dash` runtime.
-- **Python when SQL is not enough.** A transform reads other datasets and returns rows: a forecast, a model,
-  rules over several result sets.
-- **Your warehouse.** ClickHouse, BigQuery and Postgres built in, each driver an extra; other sources are
-  plugins (see [docs/sources.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/sources.md)).
-- **Alerts.** A Python check over a dashboard's datasets posts to Slack (or any notifier plugin) when something
-  goes wrong, reminds while it lasts and says when it is back; acknowledge it from a page in dashsmith. See
-  [docs/alerts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/alerts.md).
-- **Spaces.** Group dashboards in folders; `access.yml` says who may open each one, and a space you can't open
-  is invisible. See [docs/spaces.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/spaces.md).
-- **Your login.** Behind Cloudflare Access, oauth2-proxy or any proxy that sets an email header, or with OIDC
-  (Google, Okta, Entra…) built in.
+## Alerts
 
-When to pick dashsmith, and when Streamlit, Evidence or Lightdash fits better: [docs/comparison.md](docs/comparison.md).
+An alert is a Python function next to the dashboard. It reads the dashboard's datasets after each refresh and
+returns what is firing; dashsmith posts it to Slack (or any notifier plugin), reminds while it lasts, takes an
+acknowledgement from a page in dashsmith, and says when it is back. Each episode is one thread; the first message
+always shows the latest status.
 
-## Quick start
+<p align="center">
+  <img alt="An alert in a chat channel: FIRING with the owner mentioned, a reminder after 24 hours in the thread, an acknowledgement given on the dashboard's alerts page that turns the message grey, then RESOLVED in green" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/alerts.gif" width="820">
+</p>
 
-```bash
-pip install "dashsmith[all]"
-dashsmith init my-dashboards
-cd my-dashboards
-dashsmith serve          # http://127.0.0.1:8000
+```python
+# dashboards/cloud-costs/alerts/over_budget.py
+INPUTS = ["budget"]
+TITLE = "Cloud spend over budget"
+
+
+def check(budget, *, now):
+    return [
+        {
+            "key": r["provider"],
+            "summary": f"{r['provider']} projected ${r['projected']:,.0f} vs budget ${r['budget']:,.0f}",
+        }
+        for r in budget
+        if r["projected"] > r["budget"] * 1.10
+    ]
 ```
 
-Each source's driver is an extra, and a bare `dashsmith` installs none. `all` installs every extra; pick only
-the ones you use instead, e.g. `dashsmith[clickhouse]` or `dashsmith[clickhouse,bigquery]`.
+Routing, owners and reminders go in `dashboard.yml`; the rest is in [docs/alerts.md](docs/alerts.md).
 
-| Extra | Installs | For |
-|---|---|---|
-| `clickhouse` | httpx | `type: clickhouse` |
-| `postgres` | psycopg | `type: postgres` |
-| `bigquery` | google-auth, httpx | `type: bigquery` |
-| `oidc` | authlib | `auth.mode: oidc` |
+## Examples
 
-`dashsmith sources` lists every source type and names the extra a missing driver needs.
+<table>
+  <tr>
+    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/uk-house-prices/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/housing-dark.png"><img alt="UK house prices dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/housing-light.png" width="280"></picture></a></td>
+    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/us-flights/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/flights-dark.png"><img alt="US flight punctuality dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/flights-light.png" width="280"></picture></a></td>
+    <td width="33%" align="center"><a href="https://becomedatadriven.github.io/dashsmith/d/github-data-tools/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/github-dark.png"><img alt="GitHub stars of data tools dashboard" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/github-light.png" width="280"></picture></a></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>UK house prices</b><br>Three queries, a line chart with end labels, a ranked table and an alert on the national median (<code>check()</code> in 20 lines).</td>
+    <td valign="top"><b>US flight punctuality</b><br>Yearly on-time rate, flights per year and airlines ranked against the average.</td>
+    <td valign="top"><b>GitHub stars of data tools</b><br>Small multiples and a leaderboard computed by a Python transform.</td>
+  </tr>
+</table>
 
-`init` creates a project that reads ClickHouse's public playground (the `clickhouse` extra), so it works
-without credentials: a `dashsmith.yml`, a first dashboard, a `Dockerfile` and a `CLAUDE.md` that teaches an AI
-assistant how to write dashboards here.
+<p align="center"><sub>The demo is <a href="examples/demo">examples/demo</a>, exported to GitHub Pages every day with <code>dashsmith export</code> from the public datasets on play.clickhouse.com.</sub></p>
 
 ## From a claude.ai artifact
 
-An artifact queries the warehouse with its author's connection every time it opens, so it stops when their
+A dashboard built as a claude.ai artifact moves over with its page unchanged. An artifact queries the warehouse with its author's connection every time it opens, so it stops when their
 access does and colleagues without warehouse access see nothing. On dashsmith the same page reads results a
 service account computed on a schedule.
 
@@ -116,7 +166,7 @@ service account computed on a schedule.
    `dash.setParams` and `dash.setLink` work as in the artifact.
 3. `dashsmith validate --run <folder>` runs everything; compare the numbers, then open the page.
 
-Step by step: [docs/porting-artifacts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/porting-artifacts.md).
+Step by step: [docs/porting-artifacts.md](docs/porting-artifacts.md).
 
 ## Configuration
 
@@ -136,14 +186,6 @@ sources:
     user: ${CLICKHOUSE_USER}
     password: ${CLICKHOUSE_PASSWORD}
     secure: true
-  bq:
-    type: bigquery                 # the bigquery extra
-    credentials_json: ${BIGQUERY_CREDENTIALS_JSON}
-    project: acme-analytics
-  app:
-    type: postgres                 # the postgres extra
-    dsn: ${APP_DATABASE_URL}
-    sslmode: require
 
 auth:
   mode: proxy                      # none | proxy | oidc
@@ -157,20 +199,15 @@ notifiers:                         # where alerts are delivered
     channel: C0123456789
 ```
 
-`queries/<name>.sql` runs on the default source; `queries/<name>.bq.sql` on the source named `bq`.
-
-Full reference: [docs/configuration.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/configuration.md). Authentication:
-[docs/auth.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/auth.md). Spaces and access: [docs/spaces.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/spaces.md). Alerts:
-[docs/alerts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/alerts.md). The page runtime:
-[docs/runtime.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/runtime.md). Moving a claude.ai artifact over:
-[docs/porting-artifacts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/porting-artifacts.md).
+More sources (BigQuery, Postgres, plugins) and every option: [docs/configuration.md](docs/configuration.md). The
+page runtime: [docs/runtime.md](docs/runtime.md).
 
 ## Deploy
 
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.7
+FROM ghcr.io/becomedatadriven/dashsmith:0.7.0
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```

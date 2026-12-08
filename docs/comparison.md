@@ -18,8 +18,8 @@ better choice.
 - **An AI assistant writes your dashboards.** A dashboard is plain files with one job each, and `dashsmith init`
   writes the guide and skills that teach Claude Code how to write them here. A claude.ai artifact moves over with
   its page unchanged ([porting](porting-artifacts.md)).
-- **Pages must load instantly for everyone, whatever the query costs.** The queries run on their cron, not on a
-  page view, so one heavy query serves the whole company and nobody needs warehouse access.
+- **Pages must load at once for everyone, whatever the query costs.** The queries run on their cron, not on a
+  page view, so one heavy query serves everyone and nobody needs warehouse access.
 - **You want a page of your own design**, not a grid of widgets: a custom chart, a table with your rules, a
   layout that tells one story.
 - **Python belongs between the SQL and the page** (a forecast, a model, rules over several result sets), or
@@ -34,10 +34,10 @@ better choice.
 - **You want reports written as prose with charts**, built once and hosted anywhere with no server: Evidence. (A
   dashsmith project can also be exported as a static site with [`dashsmith export`](export.md), but its pages are
   HTML, not Markdown.)
-- **The data must be live to the second.** dashsmith serves the last scheduled run; a monitoring tool such as
+- **The data must be current to the second.** dashsmith serves the last scheduled run; a monitoring tool such as
   Grafana suits per-second metrics.
 
 ## Running them side by side
 
 They do not exclude each other. A common split: Lightdash for exploration on the dbt models, dashsmith for the
-curated dashboards and alerts the whole company opens every day, Streamlit for the odd interactive tool.
+curated dashboards and alerts everyone opens every day, Streamlit for the odd interactive tool.
