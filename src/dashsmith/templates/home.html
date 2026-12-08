@@ -37,7 +37,7 @@
 {% for space, members in groups %}
   {% if show_spaces %}
   {% set n = members | length %}
-  <section class="home-group home-group-{{ 'one' if n == 1 else 'two' if n == 2 else 'wide' }}" data-space="{{ space.name }}">
+  <section class="home-group home-span-{{ n if n <= 6 else 'all' }}" data-space="{{ space.name }}">
     <h2 class="home-space">{{ space.title }}</h2>
     {% if space.description %}<p>{{ space.description }}</p>{% endif %}
     <div class="home-list">{% for d in members %}{{ card(d) }}{% endfor %}</div>
