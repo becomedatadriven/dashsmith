@@ -132,7 +132,57 @@ def test_slack_mentions_lookup_cached_and_fallback():
     assert post.calls[2][1]["text"] == "h\n<@U1> b@example.com"
     n.send(msg)
     lookups = [c for c in post.calls if c[0] == "users.lookupByEmail"]
-    assert len(lookups) == 3  # a is cached; the unknown b is looked up again
+    assert len(lookups) == 2  # a and the unknown b are each looked up once
+
+
+def test_slack_other_lookup_failures_are_not_cached():
+    post = Fake({"ok": False, "error": "ratelimited"}, {"ok": True, "channel": "C1", "ts": "1"})
+    post.responses += [{"ok": True, "user": {"id": "U2"}}, {"ok": True, "channel": "C1", "ts": "2"}]
+    n = slack(post)
+    msg = Message("firing", "h", mentions=("a@example.com",))
+    n.send(msg)
+    n.send(msg)
+    assert post.calls[-1][1]["text"] == "h\n<@U2>"
+
+
+def test_slack_escapes_markup():
+    post = Fake()
+    msg = Message("k", "A & B <!channel>", lines=("x <!here> y",), links=(("a|b <c>", "https://x.example.com"),))
+    slack(post).send(msg)
+    assert (
+        post.calls[0][1]["text"]
+        == "A &amp; B &lt;!channel&gt;\nx &lt;!here&gt; y\n<https://x.example.com|ab &lt;c&gt;>"
+    )
+
+
+@pytest.mark.parametrize("body", [["x"], "x", {"ok": True}, {"ok": True, "channel": "C"}])
+def test_slack_malformed_response_raises_notify_error(body):
+    with pytest.raises(NotifyError):
+        slack(Fake(body)).send(Message("k", "h"))
+
+
+@pytest.mark.parametrize("parent", [{}, {"channel": "C"}, {"ts": "1"}, None])
+def test_slack_malformed_parent_raises_notify_error(parent):
+    with pytest.raises(NotifyError):
+        slack(Fake()).reply(parent, Message("k", "h"))
+    with pytest.raises(NotifyError):
+        slack(Fake()).update(parent, Message("k", "h"))
+
+
+def test_slack_non_object_http_body_raises(monkeypatch):
+    pytest.importorskip("httpx")
+    import httpx
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return [1]
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: R())
+    n = SlackNotifier.from_config("s", {"token": "t", "channel": "C"})
+    with pytest.raises(NotifyError, match="not a JSON object"):
+        n.send(Message("k", "h"))
 
 
 @pytest.mark.parametrize("options", [{"channel": "C"}, {"token": "t"}, {"token": "", "channel": "C"}])

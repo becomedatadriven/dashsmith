@@ -15,10 +15,38 @@ API = "https://slack.com/api/"
 RETRY_DELAY = 0.5
 
 
+class TransientError(NotifyError):
+    """A failure worth one retry: a network error, HTTP 429 or 5xx."""
+
+
+class UnknownUser(NotifyError):
+    """Slack has no user with the looked-up email."""
+
+
+def escape(text: str) -> str:
+    """Text with the characters Slack treats as markup (& < >) written as entities, so it shows as typed."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def ref(body: dict, method: str) -> dict:
+    """The `{channel, ts}` reference to a posted message, from Slack's response."""
+    try:
+        return {"channel": body["channel"], "ts": body["ts"]}
+    except KeyError as exc:
+        raise NotifyError(f"Slack {method}: the response has no {exc.args[0]}") from None
+
+
+def parent_ref(parent: dict) -> tuple[str, str]:
+    try:
+        return parent["channel"], parent["ts"]
+    except (KeyError, TypeError):
+        raise NotifyError("Slack: the message reference has no channel and ts") from None
+
+
 def default_post(token: str, timeout: float) -> Callable[[str, dict], dict]:
     """A `post(method, payload)` that calls the Slack Web API with a bearer token.
 
-    Raises NotifyError for a network error, HTTP 5xx and 429 (marked `retryable`), and any other HTTP error."""
+    Raises TransientError for a network error, HTTP 5xx and 429, and NotifyError for any other HTTP error."""
     try:
         import httpx
     except ImportError as exc:
@@ -36,15 +64,14 @@ def default_post(token: str, timeout: float) -> Callable[[str, dict], dict]:
         if response.status_code >= 400:
             raise NotifyError(f"Slack {method}: HTTP {response.status_code}")
         try:
-            return response.json()
+            body = response.json()
         except ValueError:
             raise NotifyError(f"Slack {method}: the response is not JSON") from None
+        if not isinstance(body, dict):
+            raise NotifyError(f"Slack {method}: the response is not a JSON object")
+        return body
 
     return post
-
-
-class TransientError(NotifyError):
-    """A failure worth one retry: a network error, HTTP 429 or 5xx."""
 
 
 class SlackNotifier(Notifier):
@@ -92,35 +119,43 @@ class SlackNotifier(Notifier):
             raise
         except Exception as exc:
             raise NotifyError(f"Slack {method}: {type(exc).__name__}") from None
+        if not isinstance(body, dict):
+            raise NotifyError(f"Slack {method}: the response is not a JSON object")
         if not body.get("ok"):
-            raise NotifyError(f"Slack {method}: {body.get('error', 'unknown error')}")
+            error = body.get("error", "unknown error")
+            if method == "users.lookupByEmail" and error == "users_not_found":
+                raise UnknownUser(f"Slack {method}: {error}")
+            raise NotifyError(f"Slack {method}: {error}")
         return body
 
     def _mention(self, email: str) -> str:
         if email not in self._users:
             try:
                 user = self._call("users.lookupByEmail", {"email": email})["user"]["id"]
+            except UnknownUser:
+                self._users[email] = email
             except (NotifyError, KeyError, TypeError):
                 return email
-            self._users[email] = f"<@{user}>"
+            else:
+                self._users[email] = f"<@{user}>"
         return self._users[email]
 
     def _text(self, message: Message) -> str:
-        lines = [message.headline, *message.lines, *(f"<{url}|{label}>" for label, url in message.links)]
+        links = (f"<{url}|{escape(label).replace('|', '')}>" for label, url in message.links)
+        lines = [escape(message.headline), *(escape(line) for line in message.lines), *links]
         if message.mentions:
             lines.append(" ".join(self._mention(e) for e in message.mentions))
         return "\n".join(lines)
 
     def send(self, message: Message) -> dict:
         body = self._call("chat.postMessage", {"channel": self.channel, "text": self._text(message)})
-        return {"channel": body["channel"], "ts": body["ts"]}
+        return ref(body, "chat.postMessage")
 
     def reply(self, parent: dict, message: Message) -> dict:
-        body = self._call(
-            "chat.postMessage",
-            {"channel": parent["channel"], "thread_ts": parent["ts"], "text": self._text(message)},
-        )
-        return {"channel": body["channel"], "ts": body["ts"]}
+        channel, ts = parent_ref(parent)
+        body = self._call("chat.postMessage", {"channel": channel, "thread_ts": ts, "text": self._text(message)})
+        return ref(body, "chat.postMessage")
 
     def update(self, parent: dict, message: Message) -> None:
-        self._call("chat.update", {"channel": parent["channel"], "ts": parent["ts"], "text": self._text(message)})
+        channel, ts = parent_ref(parent)
+        self._call("chat.update", {"channel": channel, "ts": ts, "text": self._text(message)})
