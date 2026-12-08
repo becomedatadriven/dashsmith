@@ -301,7 +301,11 @@ def test_sidebar_groups_in_order(tmp_path):
     heads = re.findall(r'class="nav-space-head"[^>]*>([^<]+)<', html)
     assert heads == ["Default", "Fin", "Growth"]
     assert re.findall(r'data-space="([^"]+)"', html) == ["default", "fin", "growth"]
-    assert re.findall(r'class="home-space-toggle"[^>]*><svg[^>]*>.*?</svg>([^<]+)<', home) == ["Default", "Fin", "Growth"]
+    assert re.findall(r'class="home-space-toggle"[^>]*><svg[^>]*>.*?</svg>([^<]+)<', home) == [
+        "Default",
+        "Fin",
+        "Growth",
+    ]
     assert "<p>Acquisition</p>" in home
 
 
