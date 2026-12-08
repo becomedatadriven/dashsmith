@@ -12,6 +12,8 @@ def test_message_text():
     m = Message("firing", "Head", lines=("a", "b"), links=(("Open", "https://x.example.com/d"),))
     assert m.text() == "Head\na\nb\nOpen → https://x.example.com/d"
     assert Message("k", "only").text() == "only"
+    owned = Message("k", "h", links=(("Open", "https://x.example.com/d"),), mentions=("a@example.com", "b@example.com"))
+    assert owned.text() == "h\nOpen → https://x.example.com/d\nOwners: a@example.com, b@example.com"
 
 
 def test_available_has_builtins():
@@ -129,7 +131,7 @@ def test_slack_mentions_lookup_cached_and_fallback():
     n = slack(post)
     msg = Message("firing", "h", mentions=("a@example.com", "b@example.com"))
     n.send(msg)
-    assert post.calls[2][1]["text"] == "h\n<@U1> b@example.com"
+    assert post.calls[2][1]["text"] == "h\nOwners: <@U1>, b@example.com"
     n.send(msg)
     lookups = [c for c in post.calls if c[0] == "users.lookupByEmail"]
     assert len(lookups) == 2  # a and the unknown b are each looked up once
@@ -142,7 +144,7 @@ def test_slack_other_lookup_failures_are_not_cached():
     msg = Message("firing", "h", mentions=("a@example.com",))
     n.send(msg)
     n.send(msg)
-    assert post.calls[-1][1]["text"] == "h\n<@U2>"
+    assert post.calls[-1][1]["text"] == "h\nOwners: <@U2>"
 
 
 def test_slack_escapes_markup():

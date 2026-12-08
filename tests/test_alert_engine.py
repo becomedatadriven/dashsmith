@@ -322,7 +322,8 @@ def test_owner_mentions_passed(tmp_path):
     h.evaluate()
     fire = a.calls[0][2]
     assert fire.mentions == ("someone@example.com", "other@example.com")
-    assert "Owners: someone@example.com, other@example.com" in fire.lines
+    assert not any(line.startswith("Owners:") for line in fire.lines)
+    assert fire.text().endswith("\nOwners: someone@example.com, other@example.com")
 
     h.spend(("AWS", 50))
     h.evaluate()
@@ -345,15 +346,26 @@ def test_notifier_added_mid_episode_gets_send(tmp_path):
     assert h.state("AWS").refs == {"a": {"id": "a-1"}, "b": {"id": "b-1"}}
 
 
-def test_unavailable_notifier_records_a_failure_each_try(tmp_path):
+def test_notifier_that_was_not_built_is_skipped(tmp_path, caplog):
     notifiers = {"a": Recorder("a")}
     h = Harness(tmp_path, notify=("a", "gone"), notifiers=notifiers)
     h.spend(("AWS", 150))
-    h.evaluate()
-    h.engine.tick()
+    with caplog.at_level("ERROR", logger="dashsmith.alerts"):
+        h.evaluate()
+    assert sum("gone" in m for m in caplog.messages) == 1
     assert len(notifiers["a"].calls) == 1
-    assert h.state("AWS") is None
-    assert h.states.load_pending((SLUG, "over_budget", "AWS"))["delivered"] == {"a": {"id": "a-1"}}
+    assert h.state("AWS").state == lc.FIRING
+    assert h.state("AWS").refs == {"a": {"id": "a-1"}}
+    assert h.states.load_pending((SLUG, "over_budget", "AWS")) is None
+
+    h.spend(("AWS", 50))
+    h.evaluate()
+    assert h.state("AWS").state == lc.NORMAL
+    assert notifiers["a"].calls[-2][2].headline == "[RESOLVED] Cloud spend over budget — AWS is back"
+
+    h.spend(("AWS", 50), error="boom")
+    h.evaluate()
+    assert h.states.read_meta(SLUG, "over_budget")["pending_error_kind"] is None
 
 
 def test_ack_holds_reminder_and_resolved_carries_ack_line(tmp_path):

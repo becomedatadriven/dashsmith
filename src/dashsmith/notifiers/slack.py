@@ -144,7 +144,7 @@ class SlackNotifier(Notifier):
         links = (f"<{url}|{escape(label).replace('|', '')}>" for label, url in message.links)
         lines = [escape(message.headline), *(escape(line) for line in message.lines), *links]
         if message.mentions:
-            lines.append(" ".join(self._mention(e) for e in message.mentions))
+            lines.append("Owners: " + ", ".join(self._mention(e) for e in message.mentions))
         return "\n".join(lines)
 
     def send(self, message: Message) -> dict:

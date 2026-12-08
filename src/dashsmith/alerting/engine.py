@@ -7,7 +7,9 @@ An instance is `(dashboard slug, alert name, item key)`. Two clocks drive it:
 - `tick` (the refresher's scheduler tick) works from stored state alone: it retries deliveries that some
   notifier did not accept, sends due reminders, and retries a pending error notice.
 
-Delivery follows the contract: send first, persist after. A transition whose message every notifier of the
+Delivery follows the contract: send first, persist after. It goes to the alert's notifiers that were built; one
+that is not (not configured, or its options are incomplete) is skipped, with an error logged once per
+evaluation and per tick. A transition whose message every notifier of the
 alert accepted is saved as the instance's state; otherwise it is kept as the instance's pending delivery, with
 the refs of the notifiers that accepted, and only the others get it again. While a delivery is pending the
 instance takes no new transition.
@@ -149,6 +151,7 @@ class AlertEngine:
     def evaluate(self, dashboard: Dashboard, alert: Alert) -> None:
         with self.states.lock(dashboard.slug, alert.name):
             now = self.clock()
+            self._log_unavailable(dashboard, alert)
             try:
                 items = validate_items(self._run_check(dashboard, alert, now))
             except EvaluationError as exc:
@@ -176,7 +179,7 @@ class AlertEngine:
             self.states.save(ikey, acked)
             message = self.render(ACKED, dashboard, alert, key, acked, acked.last_payload, timedelta(0), acked.ack)
             self._event(dashboard, alert, key, message, now, by=by)
-            for name in alert.notify:
+            for name in self._targets(alert):
                 try:
                     self._send_in_thread(name, acked.refs.get(name), message)
                 except Exception as exc:
@@ -224,6 +227,7 @@ class AlertEngine:
     def _tick_alert(self, dashboard: Dashboard, alert: Alert) -> None:
         with self.states.lock(dashboard.slug, alert.name):
             now = self.clock()
+            self._log_unavailable(dashboard, alert)
             meta = self.states.read_meta(dashboard.slug, alert.name)
             if meta["pending_error_kind"]:
                 self._send_error_notice(dashboard, alert, meta, now)
@@ -267,7 +271,7 @@ class AlertEngine:
         def send(name: str) -> dict:
             return self._send_in_thread(name, parents.get(name), message)
 
-        names = [n for n in alert.notify if n not in delivered]
+        names = [n for n in self._targets(alert) if n not in delivered]
         refs, failed = deliver(names, self._logged(send, dashboard, alert, ikey[2]))
         delivered.update(refs)
         if failed:
@@ -279,12 +283,26 @@ class AlertEngine:
             # An ack saved while this delivery was pending belongs to the same episode.
             if current.ack.episode == new_state.firing_since:
                 ack = current.ack
-        refs_now = {n: delivered.get(n) or new_state.refs.get(n) for n in alert.notify}
+        refs_now = {n: delivered.get(n) or new_state.refs.get(n) for n in self._targets(alert)}
         final = replace(new_state, refs={n: r for n, r in refs_now.items() if r}, ack=ack)
         self.states.save(ikey, final)
         self.states.clear_pending(ikey)
         self._event(dashboard, alert, ikey[2], message, now)
         return True
+
+    def _targets(self, alert: Alert) -> list[str]:
+        """The alert's notifiers that were built, in its order."""
+        return [n for n in alert.notify if n in self.notifiers]
+
+    def _log_unavailable(self, dashboard: Dashboard, alert: Alert) -> None:
+        missing = [n for n in alert.notify if n not in self.notifiers]
+        if missing:
+            log.error(
+                "%s/%s: notifiers %s are not configured or could not be built; their messages are skipped",
+                dashboard.slug,
+                alert.name,
+                ", ".join(missing),
+            )
 
     def _send_in_thread(self, name: str, parent: dict | None, message: Message) -> dict:
         """Reply to `parent` and rewrite it, returning `parent`; with no parent, send a new message and return its
@@ -340,7 +358,7 @@ class AlertEngine:
     def _send_error_notice(self, dashboard: Dashboard, alert: Alert, meta: dict, now: datetime) -> None:
         kind = meta["pending_error_kind"]
         message = self.render_error(kind, dashboard, alert, meta.get("error") or "")
-        names = [n for n in alert.notify if n not in meta["error_refs"]]
+        names = [n for n in self._targets(alert) if n not in meta["error_refs"]]
 
         def send(name: str) -> dict:
             notifier = self.notifiers.get(name)
@@ -396,9 +414,7 @@ class AlertEngine:
                 else f"[STILL FIRING {_hours(firing_for)}h] {alert.title} — {key}"
             )
             lines = [summary, context]
-            if alert.owners:
-                lines.append("Owners: " + ", ".join(alert.owners))
-                mentions = alert.owners
+            mentions = alert.owners
             links.append(ack_link)
         elif kind == RESOLVED:
             headline = f"[RESOLVED] {alert.title} — {key} is back"

@@ -13,7 +13,7 @@ from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import MemoryStateStore
 from dashsmith.alerting.lifecycle import FIRING
 from dashsmith.config import Settings
-from dashsmith.notifiers import Message, Notifier, build_notifiers
+from dashsmith.notifiers import Message, Notifier, NotifierConfigError, available
 from dashsmith.registry import Dashboard, DashboardError, dashboard_spaces, load_all, load_spaces
 from dashsmith.sources import QueryError, build_sources
 
@@ -28,7 +28,9 @@ def page_problems(dashboard: Dashboard) -> list[str]:
 
 
 def alert_problems(settings: Settings, dashboards: dict[str, Dashboard]) -> list[str]:
-    """Alerts that notify an undefined notifier, alerts without a public_url, and notifiers that cannot be built."""
+    """Alerts that notify an undefined notifier, alerts without a public_url, and notifiers of an unknown type or
+    whose extra is not installed. Notifier options (tokens and the like) are not checked: they are secrets, and a
+    notifier missing one is logged and left out when the app starts."""
     problems = []
     alerts = [(d, a) for d in dashboards.values() for a in d.alerts.values()]
     for d, alert in alerts:
@@ -40,11 +42,18 @@ def alert_problems(settings: Settings, dashboards: dict[str, Dashboard]) -> list
                 )
     if alerts and not settings.public_url:
         problems.append("dashsmith.yml needs public_url: alert messages link to the dashboards with it")
+    try:
+        types = available()
+    except NotifierConfigError as exc:
+        return [*problems, str(exc)]
     for name, options in settings.notifiers.items():
-        try:
-            build_notifiers({name: options}, strict=True)
-        except Exception as exc:
-            problems.append(str(exc))
+        kind = options["type"]
+        if kind not in types:
+            problems.append(f"notifier '{name}': unknown type '{kind}'; installed types are {sorted(types)}")
+            continue
+        extra = types[kind].missing_extra()
+        if extra:
+            problems.append(f"notifier '{name}' needs the {extra} extra: pip install \"dashsmith[{extra}]\"")
     return problems
 
 

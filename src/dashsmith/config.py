@@ -114,7 +114,11 @@ def load_settings(
     unknown = set(raw) - TOP_KEYS
     if unknown:
         raise ConfigError(f"{path}: unknown keys {sorted(unknown)}")
+    # Notifier options are always read leniently: a secret they need never stops a check or a start;
+    # a notifier left without one fails to build and is reported then.
+    raw_notifiers = raw.pop("notifiers", None)
     raw = expand(raw, strict=strict)
+    raw["notifiers"] = expand(raw_notifiers, "notifiers", strict=False)
     root = path.parent
 
     sources = raw.get("sources") or {}

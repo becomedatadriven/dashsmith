@@ -20,7 +20,8 @@ class NotifierConfigError(ValueError):
 class Message:
     """What to tell people: a kind (e.g. "firing"), a headline, detail lines, labelled links and who to mention.
 
-    `mentions` are email addresses; a notifier turns them into whatever its service uses to ping a person."""
+    `mentions` are email addresses; a notifier turns them into whatever its service uses to ping a person, on a
+    final `Owners:` line."""
 
     kind: str
     headline: str
@@ -29,8 +30,10 @@ class Message:
     mentions: tuple[str, ...] = ()
 
     def text(self) -> str:
-        """The plain-text form: the headline, the lines, then one `label → url` per link."""
-        return "\n".join([self.headline, *self.lines, *(f"{label} → {url}" for label, url in self.links)])
+        """The plain-text form: the headline, the lines, one `label → url` per link, then `Owners:` and the mentioned
+        emails when there are any."""
+        owners = [f"Owners: {', '.join(self.mentions)}"] if self.mentions else []
+        return "\n".join([self.headline, *self.lines, *(f"{label} → {url}" for label, url in self.links), *owners])
 
 
 class Notifier(ABC):

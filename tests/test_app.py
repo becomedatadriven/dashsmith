@@ -392,10 +392,11 @@ def test_alerts_evaluate_after_startup_refresh_and_orphans_warn(tmp_path, caplog
         wait_loaded(c)
         states = c.app.state.engine.states
         for _ in range(100):
-            if states.load_pending(("demo", "high", "x")):
+            if states.load(("demo", "high", "x")):
                 break
             time.sleep(0.05)
-        assert states.load_pending(("demo", "high", "x"))["delivered"].keys() == {"local"}
+        assert states.load(("demo", "high", "x")).refs.keys() == {"local"}
+        assert states.load_pending(("demo", "high", "x")) is None
     assert (
         "alert state demo/removed has open episodes (AWS) but no such alert is configured; it is ignored"
         in caplog.messages
