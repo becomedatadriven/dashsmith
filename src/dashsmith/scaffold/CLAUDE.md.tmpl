@@ -97,9 +97,8 @@ dashboards/
 Dashboard slugs are unique across the whole project. A dashboard directly under `dashboards/` is in the Default
 space. Moving a dashboard between spaces is a `git mv`; its link and cached results stay.
 
-Who may open a space is written in `access.yml` at the project root and nowhere else: never in `space.yml`, and
-never by hiding a dashboard in the page. A space with no rule there is open to everyone. Run `dashsmith validate`
-after changing it; it prints who can open each space. See docs/spaces.md in dashsmith.
+Who may open a space is written in `access.yml` at the project root and nowhere else. For any question or
+change about access, use the `dashsmith-access` skill (`.claude/skills/dashsmith-access/SKILL.md`).
 
 ## Page rules
 
