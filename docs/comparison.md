@@ -15,13 +15,14 @@ better choice.
 
 ## Pick dashsmith when
 
-- **An AI assistant writes your dashboards.** A dashboard is plain files with one job each, and `dashsmith init`
-  writes the guide and skills that teach Claude Code how to write them here. A claude.ai artifact moves over with
-  its page unchanged ([porting](porting-artifacts.md)).
+- **A coding agent writes your dashboards.** A dashboard is SQL, HTML and optional Python, which every model
+  writes fluently, so the agent learns no modelling language, chart configuration or tool API first.
+  `dashsmith init` writes the guide and skills that teach it the rest. A claude.ai artifact moves over with its
+  page unchanged ([porting](porting-artifacts.md)).
+- **The chart you need is not in the tool's list.** The page is HTML and d3: any chart a browser can draw, in the
+  layout you want, without waiting for a vendor to ship it.
 - **Pages must load at once for everyone, whatever the query costs.** The queries run on their cron, not on a
   page view, so one heavy query serves everyone and nobody needs warehouse access.
-- **You want a page of your own design**, not a grid of widgets: a custom chart, a table with your rules, a
-  layout that tells one story.
 - **Python belongs between the SQL and the page** (a forecast, a model, rules over several result sets), or
   **alerts belong next to the dashboard** they watch.
 

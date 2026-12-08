@@ -28,6 +28,21 @@ at once for everyone behind your login, and nobody needs warehouse access.
   <a href="https://becomedatadriven.github.io/dashsmith/"><img alt="The demo: a home page of dashboards in spaces, a UK house prices dashboard, the switch to dark mode, and search to the US flights and GitHub dashboards" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/demo.gif" width="900"></a>
 </p>
 
+## Why SQL, HTML and Python
+
+**Your agent already speaks them.** A BI tool has its own modelling language, chart configuration and API, and a
+coding agent has to learn them first: pages of docs and tool descriptions read on every task, and tokens spent
+on the tool instead of the dashboard. dashsmith asks for what every model writes fluently. The whole guide an agent
+reads to write a dashboard here is one 144-line `CLAUDE.md`.
+
+**Any chart, today.** A BI tool draws the chart types it has shipped; anything else waits on its roadmap, and a
+page that almost fits still breaks on layout. Here the page is HTML and d3: if an agent can draw it in a browser,
+it is on your dashboard, in the layout you asked for.
+
+**Easy in, easy out.** A dashboard from a BI tool or a claude.ai artifact moves here as its SQL and a page that
+draws the same thing. Going the other way means rebuilding every chart in that tool's own terms. Your dashboards
+stay plain files you can take anywhere.
+
 <table>
   <tr>
     <th width="50%" align="left">Simple: three commands, three files, one container</th>
