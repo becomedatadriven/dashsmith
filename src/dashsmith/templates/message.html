@@ -22,7 +22,8 @@
   <section class="message">
     <h1>{{ heading }}</h1>
     <p>{{ text }}</p>
-    {% if home %}<a class="pill-btn message-home" href="/">Go back home</a>{% endif %}
+    {% if back %}<a class="pill-btn message-home" href="{{ back[0] }}">{{ back[1] }}</a>
+    {% elif home %}<a class="pill-btn message-home" href="/">Go back home</a>{% endif %}
     {% if user %}<p class="message-user">Signed in as {{ user }}{% if auth_mode == 'oidc' %} · <a href="/auth/logout">Sign out</a>{% endif %}</p>{% endif %}
   </section>
 </main>

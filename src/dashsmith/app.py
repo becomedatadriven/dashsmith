@@ -12,9 +12,10 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -22,6 +23,7 @@ from dashsmith import __version__
 from dashsmith.access import Access, load_access
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import FileStateStore
+from dashsmith.alerting.lifecycle import FIRING, InstanceState, NotFiring
 from dashsmith.auth import Auth
 from dashsmith.config import Settings
 from dashsmith.notifiers import build_notifiers
@@ -31,6 +33,10 @@ from dashsmith.sources import Source, build_sources
 from dashsmith.store import Store
 
 PACKAGE_DIR = Path(__file__).resolve().parent
+# The alerts page lists instances that are firing, and those whose last message is at most this old.
+ALERT_HISTORY = timedelta(days=30)
+ALERT_EVENTS = 50
+MAX_ACK_REASON = 1000
 log = logging.getLogger("dashsmith")
 
 INLINE_SCRIPT = re.compile(r"<script>(.*?)</script>", re.DOTALL | re.IGNORECASE)
@@ -60,6 +66,53 @@ def script_json(value) -> str:
     return json.dumps(value).replace("</", "<\\/")
 
 
+def interval_text(delta: timedelta | None) -> str:
+    """`remind_every` in dashboard.yml's units: whole days from two days up (2d), else hours (24h) or minutes (90m),
+    or never."""
+    if delta is None:
+        return "never"
+    minutes = int(delta.total_seconds() // 60)
+    if minutes % (24 * 60) == 0 and minutes >= 2 * 24 * 60:
+        return f"{minutes // (24 * 60)}d"
+    if minutes % 60 == 0:
+        return f"{minutes // 60}h"
+    return f"{minutes}m"
+
+
+def value_text(value) -> str:
+    """A value of an alert item as the alerts page shows it: numbers with thousands separators."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return value if isinstance(value, str) else json.dumps(value)
+    if isinstance(value, int):
+        return f"{value:,}"
+    return f"{value:,.2f}" if abs(value) >= 1 else f"{value:.4g}"
+
+
+def instance_view(key: str, state: InstanceState) -> dict:
+    """One alert instance as the alerts page and API show it; `ack` is the ack of its current or last episode."""
+    payload = state.last_payload or {}
+    ack = state.ack if state.ack is not None and state.ack.episode == state.firing_since else None
+    return {
+        "key": key,
+        "state": state.state,
+        "firing_since": state.firing_since.isoformat() if state.firing_since else None,
+        "last_notified_at": state.last_notified_at.isoformat() if state.last_notified_at else None,
+        "summary": payload.get("summary"),
+        "values": payload.get("values"),
+        "as_of": payload.get("as_of"),
+        "ack": {"by": ack.by, "at": ack.at.isoformat(), "reason": ack.reason} if ack else None,
+    }
+
+
+def same_origin(request: Request) -> bool:
+    """True when the request's Origin, or its Referer when there is no Origin, names the host it was sent to."""
+    source = request.headers.get("origin") or request.headers.get("referer")
+    if not source:
+        return False
+    host = urlsplit(source).netloc.lower()
+    return bool(host) and host == request.headers.get("host", "").lower()
+
+
 def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Source]] | None = None) -> FastAPI:
     """The app for one project. sources_factory replaces the sources dashsmith.yml defines (tests use fakes)."""
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
@@ -68,6 +121,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
     templates.env.globals["project"] = {"title": settings.title, "repo_url": settings.repo_url}
     templates.env.globals["auth_mode"] = settings.auth.mode
     templates.env.globals["theme_default"] = settings.theme
+    templates.env.filters["value_text"] = value_text
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -142,10 +196,19 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
                 names,
             )
 
-    def message_page(request: Request, status: int, heading: str, text: str, home: bool, user: str) -> Response:
-        """A short message in the app chrome: the not-found and forbidden pages."""
+    def message_page(
+        request: Request,
+        status: int,
+        heading: str,
+        text: str,
+        home: bool,
+        user: str,
+        back: tuple[str, str] | None = None,
+    ) -> Response:
+        """A short message in the app chrome: the not-found and forbidden pages, and the answers to an ack that
+        was not taken. `back` is a (url, label) link shown in place of the link home."""
         index = dashboard_index(request)[2] if home else script_json([])
-        context = {"heading": heading, "text": text, "home": home, "user": user, "index": index}
+        context = {"heading": heading, "text": text, "home": home, "user": user, "index": index, "back": back}
         return templates.TemplateResponse(request, "message.html", context, status_code=status)
 
     def forbidden_page(request: Request, email: str) -> Response:
@@ -285,6 +348,7 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
                 "index": index,
                 "manifest": script_json(manifest),
                 "user": user_email(request),
+                "firing": firing_count(request, dashboard) if dashboard.alerts else 0,
             },
         )
 
@@ -321,5 +385,118 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
         queued = request.app.state.refresher.enqueue(slug, reason=f"manual by {who}")
         log.info("manual refresh of %s by %s: %s", slug, who, "queued" if queued else "already queued")
         return {"queued": queued}
+
+    def alert_engine(request: Request) -> AlertEngine | None:
+        return getattr(request.app.state, "engine", None)
+
+    def alerts_view(engine: AlertEngine, dashboard: Dashboard) -> list[dict]:
+        """Each alert of the dashboard with its routing, last evaluation and instances: the firing ones (longest
+        firing first), then the others whose last message is within ALERT_HISTORY (newest first)."""
+        cutoff = engine.clock() - ALERT_HISTORY
+        out = []
+        for alert in dashboard.alerts.values():
+            meta = engine.states.read_meta(dashboard.slug, alert.name)
+            states = {key: s for (_, _, key), s in engine.states.load_all(dashboard.slug, alert.name).items()}
+            firing = sorted((k for k, s in states.items() if s.state == FIRING), key=lambda k: states[k].firing_since)
+            recent = sorted(
+                (
+                    k
+                    for k, s in states.items()
+                    if s.state != FIRING and s.last_notified_at is not None and s.last_notified_at >= cutoff
+                ),
+                key=lambda k: states[k].last_notified_at,
+                reverse=True,
+            )
+            out.append(
+                {
+                    "name": alert.name,
+                    "title": alert.title,
+                    "notify": list(alert.notify),
+                    "owners": list(alert.owners),
+                    "remind_every": interval_text(alert.remind_every),
+                    "last_evaluated_at": meta["last_evaluated_at"],
+                    "error": meta["error"],
+                    "firing": len(firing),
+                    "instances": [instance_view(k, states[k]) for k in firing + recent],
+                }
+            )
+        return out
+
+    def firing_count(request: Request, dashboard: Dashboard) -> int:
+        engine = alert_engine(request)
+        if engine is None:
+            return 0
+        return sum(
+            s.state == FIRING
+            for name in dashboard.alerts
+            for s in engine.states.load_all(dashboard.slug, name).values()
+        )
+
+    @app.get("/d/{slug}/alerts", response_class=HTMLResponse)
+    @app.get("/d/{slug}/alerts/", response_class=HTMLResponse)
+    def alerts_page(request: Request, slug: str):
+        try:
+            dashboard = get_dashboard(request, slug)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return not_found_page(request)
+        engine = alert_engine(request)
+        if engine is None or not dashboard.alerts:
+            return not_found_page(request)
+        context = {
+            "dashboard": dashboard,
+            "alerts": alerts_view(engine, dashboard),
+            "events": engine.states.events(dashboard.slug, ALERT_EVENTS),
+            "index": dashboard_index(request)[2],
+            "user": user_email(request),
+            "max_reason": MAX_ACK_REASON,
+        }
+        return templates.TemplateResponse(request, "alerts.html", context)
+
+    @app.post("/d/{slug}/alerts/{alert}/ack")
+    async def acknowledge(request: Request, slug: str, alert: str):
+        user = user_email(request)
+        if not same_origin(request):
+            text = "An acknowledgement is accepted only from this app's own alerts page."
+            return message_page(request, 403, "Request refused", text, True, user)
+        try:
+            dashboard = get_dashboard(request, slug)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            return not_found_page(request)
+        engine = alert_engine(request)
+        if engine is None or alert not in dashboard.alerts:
+            return not_found_page(request)
+        form = parse_qs((await request.body()).decode("utf-8", "replace"))
+        key = (form.get("key") or [""])[0]
+        reason = (form.get("reason") or [""])[0].strip()
+        page_url = f"/d/{slug}/alerts/"
+        back = (page_url, "Back to the alerts")
+        if not reason or len(reason) > MAX_ACK_REASON:
+            text = (
+                f"Say why you acknowledge it, in up to {MAX_ACK_REASON} characters: "
+                "the reason goes to the alert's channel."
+            )
+            return message_page(request, 400, "A reason is required", text, True, user, back)
+        by = viewer(request) or "anonymous"
+        try:
+            # acknowledge holds the alert's lock while it tells the notifiers: off the event loop.
+            await asyncio.to_thread(engine.acknowledge, dashboard, alert, key, by, reason)
+        except NotFiring:
+            text = "This alert is not firing now, so there is nothing to acknowledge."
+            return message_page(request, 409, "Nothing to acknowledge", text, True, user, back)
+        log.info("%s/%s/%s acknowledged by %s", slug, alert, key, by)
+        return RedirectResponse(f"{page_url}#{alert}/{quote(key, safe='')}", status_code=303)
+
+    @app.get("/api/dashboards/{slug}/alerts")
+    def get_alerts(request: Request, slug: str) -> dict:
+        dashboard = get_dashboard(request, slug)
+        engine = alert_engine(request)
+        if engine is None:
+            return {"alerts": []}
+        fields = ("name", "title", "firing", "error", "instances")
+        return {"alerts": [{f: a[f] for f in fields} for a in alerts_view(engine, dashboard)]}
 
     return app

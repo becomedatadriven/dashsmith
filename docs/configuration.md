@@ -18,6 +18,8 @@ belong in the environment, not in the file.
 | `sources` | none | Name → `{type, ...options}`; see [sources.md](sources.md) |
 | `auth` | `{mode: none}` | See [auth.md](auth.md) |
 | `scheduler` | `true` | `false` refreshes only at start-up and on "Refresh now" |
+| `public_url` | none | The URL people open the app at; alert messages link to it. Required once any dashboard has an alert |
+| `notifiers` | none | Name → `{type, ...options}`: where alerts are delivered (`log`, `slack`, plugins); see [alerts.md](alerts.md) |
 
 ## Environment
 
@@ -36,6 +38,7 @@ dashboards/<folder>/          # the folder name is the URL: /d/<folder>/
   queries/<name>.sql          # dataset <name> on default_source
   queries/<name>.<source>.sql # dataset <name> on <source>
   transforms/<name>.py        # dataset <name> computed in Python
+  alerts/<name>.py            # a check that notifies when it fires; see alerts.md
 ```
 
 `dashboard.yml`:
@@ -54,6 +57,11 @@ datasets:
     refresh: "0 9 2 * *"       # this dataset's own cron
   orders:
     sources: [eu, us]          # queries/orders.sql on each source: datasets orders_eu and orders_us
+alerts:                        # one entry per alerts/<name>.py; see alerts.md
+  over_budget:
+    notify: [data-alerts]      # notifier names from dashsmith.yml
+    owners: [ann@acme.com]     # optional: mentioned in FIRING and reminders
+    remind_every: 24h          # optional: 30m, 4h, 1d or never (default 24h)
 ```
 
 `timezone` is an IANA name; a cron in it follows daylight saving, so `0 5 * * *` with
@@ -71,6 +79,7 @@ without `FORMAT`.
 - At start-up, every dataset with no result, a changed query or transform, or a missed scheduled run.
 - On "Refresh now" (`POST /api/dashboards/<folder>/refresh`): every dataset of the dashboard.
 - A transform after its inputs, and again whenever one of them is refreshed.
+- An alert after a refresh in which one of its inputs ran, once the transforms are done.
 
 One dataset runs at a time. A failed run keeps serving the last good rows and shows the error.
 
