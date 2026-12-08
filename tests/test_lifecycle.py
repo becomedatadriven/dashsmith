@@ -199,3 +199,46 @@ def test_lifecycle_imports_stdlib_only():
             top = n.split(".")[0]
             assert top != "dashsmith"
             assert top == "__future__" or top in sys.stdlib_module_names
+
+
+def test_resolve_keeps_last_firing_payload():
+    prev = firing(last_payload={"v": 9})
+    t = lc.plan(prev, obs(False, payload={"v": 0}), now=NOW, remind_every=EVERY)
+    assert t.notify == lc.RESOLVED
+    assert t.new_state.last_payload == {"v": 9}
+
+
+def test_parse_interval_rejects_zero_and_non_ascii_digits():
+    for bad in ("0m", "0h", "٣m", "-1h", "1.5h", ""):
+        with pytest.raises(ValueError):
+            lc.parse_interval(bad)
+
+
+def test_held_payload_change_stays_silent():
+    held = lc.InstanceState(state=lc.HELD, last_payload={"v": 1})
+    o = obs(True, lc.HOLD, payload={"v": 2})
+    assert lc.plan(held, o, now=NOW, remind_every=EVERY) is None
+
+
+def test_reminder_due_exactly_at_boundary():
+    prev = firing(notified=NOW - EVERY)
+    assert lc.reminder_due(prev, now=NOW, remind_every=EVERY)
+    assert lc.plan(prev, obs(True), now=NOW, remind_every=EVERY).notify == lc.REMINDER
+
+
+def test_ack_from_older_episode_does_not_hold_reminder():
+    old = lc.Ack(episode=NOW - timedelta(days=2), at=NOW, by="a", reason="r")
+    prev = firing(ack=old)
+    t = lc.plan(prev, obs(True), now=NOW, remind_every=EVERY)
+    assert t.notify == lc.REMINDER
+
+
+def test_fire_after_resolve_clears_ack():
+    since = NOW - timedelta(hours=5)
+    ack = lc.Ack(episode=since, at=NOW, by="a", reason="r")
+    resolved = lc.plan(firing(since=since, ack=ack), obs(False), now=NOW, remind_every=EVERY).new_state
+    later = NOW + timedelta(hours=1)
+    t = lc.plan(resolved, obs(True), now=later, remind_every=EVERY)
+    assert t.notify == lc.FIRE
+    assert t.new_state.ack is None
+    assert t.new_state.firing_since == later

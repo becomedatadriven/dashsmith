@@ -40,6 +40,10 @@ evaluation retries. `deliver` tracks per-notifier outcomes: the refs of the
 notifiers that accepted, and the names of those that failed, so a retry sends
 only to the failed ones.
 
+Dataclass fields that hold dicts (`last_payload`, `refs`, payloads) are shared
+by reference between states and transitions, not copied. Callers must treat
+them as read-only and build a new dict to change one.
+
 Storage is behind the `StateStore` protocol.
 """
 
@@ -173,7 +177,7 @@ class Transition:
         )
 
 
-_INTERVAL = re.compile(r"(\d+)([mhd])")
+_INTERVAL = re.compile(r"([0-9]+)([mhd])")
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 
 
@@ -185,7 +189,10 @@ def parse_interval(text: str) -> timedelta | None:
     m = _INTERVAL.fullmatch(text)
     if not m:
         raise ValueError(f"invalid interval {text!r}: use e.g. 30m, 4h, 1d or never")
-    return timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
+    amount = int(m.group(1))
+    if amount == 0:
+        raise ValueError(f"invalid interval {text!r}: must be greater than zero")
+    return timedelta(**{_UNITS[m.group(2)]: amount})
 
 
 def reminder_due(state: InstanceState, *, now: datetime, remind_every: timedelta | None) -> bool:
@@ -234,16 +241,16 @@ def plan(
             state=NORMAL,
             firing_since=prev.firing_since,
             last_notified_at=now,
-            last_payload=obs.payload or prev.last_payload,
+            last_payload=prev.last_payload,
             refs=prev.refs,
             ack=prev.ack,
         )
         return Transition(new, RESOLVED, _firing_for(prev, now))
     if not hold and reminder_due(prev, now=now, remind_every=remind_every):
-        new = replace_state(prev, last_notified_at=now, last_payload=obs.payload)
+        new = _replace_state(prev, last_notified_at=now, last_payload=obs.payload)
         return Transition(new, REMINDER, _firing_for(prev, now))
     if obs.payload != prev.last_payload:
-        return Transition(replace_state(prev, last_payload=obs.payload), None)
+        return Transition(_replace_state(prev, last_payload=obs.payload), None)
     return None
 
 
@@ -263,7 +270,7 @@ def _fire(obs: Observation, now: datetime) -> Transition:
     )
 
 
-def replace_state(state: InstanceState, **changes) -> InstanceState:
+def _replace_state(state: InstanceState, **changes) -> InstanceState:
     """A copy of `state` with the given fields replaced."""
     return replace(state, **changes)
 
@@ -276,7 +283,7 @@ def acknowledge(state: InstanceState, *, at: datetime, by: str, reason: str) -> 
     """Ack the current episode. Raises `NotFiring` unless the instance is firing."""
     if state.state != FIRING or state.firing_since is None:
         raise NotFiring("instance is not firing")
-    return replace_state(state, ack=Ack(episode=state.firing_since, at=at, by=by, reason=reason))
+    return _replace_state(state, ack=Ack(episode=state.firing_since, at=at, by=by, reason=reason))
 
 
 def deliver(pending: list[str], send: Callable[[str], dict | None]) -> tuple[dict[str, dict], list[str]]:
