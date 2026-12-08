@@ -3,7 +3,8 @@
 `<root>/_alerts/<source>/<check>.json` holds one check's instances and its evaluation record:
 
     {
-      "_meta": {"last_evaluated_at", "error", "error_refs", "error_notified", "pending_error_kind"},
+      "_meta": {"last_evaluated_at", "error", "error_refs", "cleared_refs", "error_notified",
+                "pending_error_kind"},
       "instances": {
         "<key>": {"instance": InstanceState dict or null, "pending": pending delivery or null}
       }
@@ -15,7 +16,8 @@ mapping keys, never in file names.
 
 `<root>/_alerts/<source>/events.jsonl` is the source's history, one JSON object per line, oldest first.
 
-Every write replaces the whole file atomically (write + rename). The store does not lock: a caller holds
+Every write replaces the whole file atomically (write + rename), and drops instances that are `normal`, carry no
+ack and no pending delivery, and whose last message is older than PRUNE_AFTER. The store does not lock: a caller holds
 `lock(source, check)` around each read-modify-write of a check's file.
 """
 
@@ -25,30 +27,40 @@ import json
 import os
 import tempfile
 import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from dashsmith.alerting.lifecycle import InstanceKey, InstanceState
+from dashsmith.alerting.lifecycle import NORMAL, InstanceKey, InstanceState
 
 ALERTS_DIR = "_alerts"
 EVENTS_FILE = "events.jsonl"
 # events.jsonl keeps the last KEEP_EVENTS lines; it is trimmed once it grows past TRIM_EVENTS_AT.
 KEEP_EVENTS = 1000
 TRIM_EVENTS_AT = 1200
+PRUNE_AFTER = timedelta(days=30)
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC)
 
 
 def default_meta() -> dict:
     return {
         "last_evaluated_at": None,
         "error": None,
+        # Notifiers that accepted the [ERROR], and those that accepted the [ERROR CLEARED].
         "error_refs": {},
+        "cleared_refs": {},
         "error_notified": False,
         "pending_error_kind": None,
     }
 
 
 class FileStateStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, clock: Callable[[], datetime] = now_utc):
         self.root = root / ALERTS_DIR
+        self.clock = clock
         self._locks: dict[tuple[str, str], threading.RLock] = {}
         self._locks_guard = threading.Lock()
 
@@ -99,7 +111,20 @@ class FileStateStore:
         data.setdefault("instances", {})
         return data
 
+    def _prunable(self, entry: dict, cutoff: datetime) -> bool:
+        instance = entry.get("instance") or {}
+        last = instance.get("last_notified_at")
+        return (
+            not entry.get("pending")
+            and instance.get("state") == NORMAL
+            and not instance.get("ack")
+            and last is not None
+            and datetime.fromisoformat(last) < cutoff
+        )
+
     def _write(self, source: str, check: str, data: dict) -> None:
+        cutoff = self.clock() - PRUNE_AFTER
+        data["instances"] = {k: e for k, e in data["instances"].items() if not self._prunable(e, cutoff)}
         self._write_text(self._path(source, check), json.dumps(data, separators=(",", ":"), default=str))
 
     def _entry(self, key: InstanceKey) -> dict:
@@ -147,6 +172,10 @@ class FileStateStore:
     def clear_pending(self, key: InstanceKey) -> None:
         self._update_entry(key, pending=None)
 
+    def save_and_clear_pending(self, key: InstanceKey, state: InstanceState) -> None:
+        """Save the state a pending delivery led to and drop the pending record, in one write."""
+        self._update_entry(key, instance=state.to_dict(), pending=None)
+
     def pending_keys(self, source: str, check: str) -> list[str]:
         """Instance keys of the check that have a pending delivery."""
         return [item for item, entry in self._read(source, check)["instances"].items() if entry.get("pending")]
@@ -188,8 +217,8 @@ class FileStateStore:
 class MemoryStateStore(FileStateStore):
     """A FileStateStore that keeps its files in memory: nothing touches the disk."""
 
-    def __init__(self):
-        super().__init__(Path("memory"))
+    def __init__(self, clock: Callable[[], datetime] = now_utc):
+        super().__init__(Path("memory"), clock)
         self._texts: dict[Path, str] = {}
 
     def _read_text(self, path: Path) -> str | None:

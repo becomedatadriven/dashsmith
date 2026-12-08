@@ -20,8 +20,9 @@ the episode gets a new message, which becomes its parent. ERROR and ERROR CLEARE
 episode.
 
 An evaluation that cannot run (an input missing or in error, `check` raising, a malformed result) is an error:
-instance states stay as they are, one `[ERROR]` notice goes out when the alert enters error and one
-`[ERROR CLEARED]` when it leaves it.
+instance states stay as they are, one `[ERROR]` notice goes out when the alert enters error, and one
+`[ERROR CLEARED]` when it leaves it, to the notifiers that accepted the `[ERROR]`. An input counts as in error
+when it, or any dataset it is built from, failed on its last run.
 
 `evaluate_affected` and `tick` never raise: every failure is logged.
 """
@@ -197,12 +198,38 @@ class AlertEngine:
 
     # Evaluation
 
+    def _read(self, dashboard: Dashboard, name: str) -> dict:
+        try:
+            return self.store.read(dashboard.slug, name) or {}
+        except Exception as exc:
+            raise EvaluationError(f"reading dataset {name} failed: {type(exc).__name__}: {exc}") from exc
+
     def _run_check(self, dashboard: Dashboard, alert: Alert, now: datetime) -> Any:
+        """Run `check` on its inputs' stored rows. The inputs and every dataset they are built from, directly or
+        through transforms, must have no error: a transform keeps computing on the last good rows of a failed
+        query, so its own entry alone does not show the failure."""
+        upstream_of: dict[str, str] = {}
+        for name in alert.inputs:
+            todo = [name]
+            while todo:
+                current = todo.pop()
+                if current in upstream_of:
+                    continue
+                upstream_of[current] = name
+                dataset = dashboard.datasets.get(current)
+                todo.extend(dataset.inputs if dataset else ())
+        entries = {}
+        for name in dashboard.datasets:
+            if name not in upstream_of:
+                continue
+            entry = entries[name] = self._read(dashboard, name)
+            if entry.get("error"):
+                if name in alert.inputs:
+                    raise EvaluationError(f"input {name} failed: {entry['error']}")
+                raise EvaluationError(f"upstream {name} of {upstream_of[name]} failed: {entry['error']}")
         inputs = {}
         for name in alert.inputs:
-            entry = self.store.read(dashboard.slug, name) or {}
-            if entry.get("error"):
-                raise EvaluationError(f"input {name} failed: {entry['error']}")
+            entry = entries.get(name) or self._read(dashboard, name)
             if "rows" not in entry:
                 raise EvaluationError(f"input {name} has no rows yet")
             inputs[name] = entry["rows"]
@@ -283,10 +310,9 @@ class AlertEngine:
             # An ack saved while this delivery was pending belongs to the same episode.
             if current.ack.episode == new_state.firing_since:
                 ack = current.ack
-        refs_now = {n: delivered.get(n) or new_state.refs.get(n) for n in self._targets(alert)}
+        refs_now = {n: delivered.get(n) or new_state.refs.get(n) for n in alert.notify}
         final = replace(new_state, refs={n: r for n, r in refs_now.items() if r}, ack=ack)
-        self.states.save(ikey, final)
-        self.states.clear_pending(ikey)
+        self.states.save_and_clear_pending(ikey, final)
         self._event(dashboard, alert, ikey[2], message, now)
         return True
 
@@ -336,7 +362,7 @@ class AlertEngine:
         log.error("%s/%s: %s", dashboard.slug, alert.name, error)
         meta = self.states.read_meta(dashboard.slug, alert.name)
         if meta["error"] is None:
-            meta.update(error_notified=False, pending_error_kind=ERROR, error_refs={})
+            meta.update(error_notified=False, pending_error_kind=ERROR, error_refs={}, cleared_refs={})
         meta.update(error=error, last_evaluated_at=now.isoformat())
         self.states.write_meta(dashboard.slug, alert.name, meta)
         if meta["pending_error_kind"]:
@@ -345,9 +371,9 @@ class AlertEngine:
     def _leave_error(self, dashboard: Dashboard, alert: Alert, now: datetime) -> None:
         meta = self.states.read_meta(dashboard.slug, alert.name)
         if meta["error"] is not None:
-            # [ERROR CLEARED] goes out only when someone was told about the error.
-            told = meta["error_notified"] or (meta["pending_error_kind"] == ERROR and meta["error_refs"])
-            meta.update(error=None, error_refs={}, pending_error_kind=ERROR_CLEARED if told else None)
+            # [ERROR CLEARED] goes only to the notifiers that accepted the [ERROR].
+            told = bool(meta["error_refs"])
+            meta.update(error=None, cleared_refs={}, pending_error_kind=ERROR_CLEARED if told else None)
             if not told:
                 meta["error_notified"] = False
         meta["last_evaluated_at"] = now.isoformat()
@@ -356,9 +382,12 @@ class AlertEngine:
             self._send_error_notice(dashboard, alert, meta, now)
 
     def _send_error_notice(self, dashboard: Dashboard, alert: Alert, meta: dict, now: datetime) -> None:
+        """Send the pending [ERROR] to the notifiers that have not accepted it, or the pending [ERROR CLEARED] to
+        those that accepted the [ERROR] and have not accepted the [ERROR CLEARED]."""
         kind = meta["pending_error_kind"]
         message = self.render_error(kind, dashboard, alert, meta.get("error") or "")
-        names = [n for n in self._targets(alert) if n not in meta["error_refs"]]
+        done = meta["error_refs"] if kind == ERROR else meta["cleared_refs"]
+        names = [n for n in self._targets(alert) if n not in done and (kind == ERROR or n in meta["error_refs"])]
 
         def send(name: str) -> dict:
             notifier = self.notifiers.get(name)
@@ -367,9 +396,15 @@ class AlertEngine:
             return notifier.send(message)
 
         refs, failed = deliver(names, self._logged(send, dashboard, alert, None))
-        meta["error_refs"] = {**meta["error_refs"], **refs}
+        if kind == ERROR:
+            meta["error_refs"] = {**meta["error_refs"], **refs}
+        else:
+            meta["cleared_refs"] = {**meta["cleared_refs"], **refs}
         if not failed:
-            meta.update(error_notified=kind == ERROR, pending_error_kind=None, error_refs={})
+            if kind == ERROR:
+                meta.update(error_notified=True, pending_error_kind=None)
+            else:
+                meta.update(error_notified=False, pending_error_kind=None, error_refs={}, cleared_refs={})
             self._event(dashboard, alert, None, message, now)
         self.states.write_meta(dashboard.slug, alert.name, meta)
 

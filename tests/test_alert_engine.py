@@ -101,10 +101,10 @@ class Harness:
         self.dashboards = load_root(tmp_path / "dashboards")
         self.dashboard = self.dashboards[SLUG]
         self.alert = self.dashboard.alerts["over_budget"]
-        self.store = Store(tmp_path / "cache")
-        self.states = FileStateStore(tmp_path / "cache")
-        self.notifiers = notifiers or {name: Recorder(name) for name in notify}
         self.clock = Clock()
+        self.store = Store(tmp_path / "cache")
+        self.states = FileStateStore(tmp_path / "cache", clock=self.clock)
+        self.notifiers = notifiers or {name: Recorder(name) for name in notify}
         self.engine = AlertEngine(self.dashboards, self.store, self.states, self.notifiers, URL, clock=self.clock)
 
     def spend(self, *amounts, error=None, **extra):
@@ -533,3 +533,177 @@ def test_refresh_triggers_alert_evaluation(tmp_path):
     asyncio.run(go())
     assert dashboards["alert-refresh"].alerts["big"].check.__globals__["CALLS"] == [[{"total": 7}]]
     assert a.headlines() == [("send", "[FIRING] Big — total")]
+
+
+BUDGET = """
+    INPUTS = ["spend"]
+
+    def build(spend):
+        return [{"provider": r["provider"], "amount": r["amount"]} for r in spend]
+"""
+
+OVER_BUDGET_TRANSFORM = """
+    INPUTS = ["budget"]
+
+    def check(budget):
+        return [{"key": r["provider"], "summary": "over"} for r in budget if r["amount"] > 100]
+"""
+
+
+def test_upstream_failure_is_an_error(tmp_path):
+    folder = write_dashboard(
+        tmp_path / "dashboards", "alert-upstream", queries={"spend": "SELECT 1"}, alerts={"over": {"notify": ["a"]}}
+    )
+    (folder / "transforms").mkdir()
+    (folder / "transforms" / "budget.py").write_text(textwrap.dedent(BUDGET))
+    write_alert(folder, "over", OVER_BUDGET_TRANSFORM)
+    d = load_root(tmp_path / "dashboards")["alert-upstream"]
+    store = Store(tmp_path / "cache")
+    states = FileStateStore(tmp_path / "cache")
+    a = Recorder("a")
+    engine = AlertEngine({d.slug: d}, store, states, {"a": a}, URL)
+    ok = {"refreshed_at": "2026-12-07T06:00:00+00:00", "error": None}
+    store.write(d.slug, "spend", {**ok, "rows": [{"provider": "AWS", "amount": 150}]})
+    store.write(d.slug, "budget", {**ok, "rows": [{"provider": "AWS", "amount": 150}]})
+    engine.evaluate(d, d.alerts["over"])
+    assert a.headlines() == [("send", "[FIRING] Over — AWS")]
+
+    # The query fails; the transform recomputed on its last good rows and has no error of its own.
+    store.write(d.slug, "spend", {**ok, "rows": [], "error": "Code: 241. MEMORY_LIMIT_EXCEEDED"})
+    store.write(d.slug, "budget", {**ok, "rows": []})
+    engine.evaluate(d, d.alerts["over"])
+    assert a.headlines()[1:] == [
+        ("send", "[ERROR] Over on Demo: upstream spend of budget failed: Code: 241. MEMORY_LIMIT_EXCEEDED")
+    ]
+    assert states.load((d.slug, "over", "AWS")).state == lc.FIRING
+
+
+def test_store_read_failure_is_an_error(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+
+    def broken(slug, name):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(h.store, "read", broken)
+    h.evaluate()
+    headline = h.notifiers["a"].calls[0][2].headline
+    assert (
+        headline == "[ERROR] Cloud spend over budget on Cloud costs: reading dataset spend failed: OSError: disk gone"
+    )
+
+
+def test_completed_delivery_saves_and_clears_pending_in_one_write(tmp_path, monkeypatch):
+    notifiers = {"a": Recorder("a"), "b": Recorder("b", fail=1)}
+    h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    writes = []
+    write_text = h.states._write_text
+    monkeypatch.setattr(h.states, "_write_text", lambda path, text: (writes.append(path), write_text(path, text)))
+    h.engine.tick()
+    assert len([w for w in writes if w.suffix == ".json"]) == 1
+    assert h.state("AWS").state == lc.FIRING
+    assert h.states.load_pending((SLUG, "over_budget", "AWS")) is None
+
+
+def test_refs_of_a_notifier_that_was_not_built_are_kept(tmp_path):
+    notifiers = {"a": Recorder("a"), "b": Recorder("b")}
+    h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    del h.engine.notifiers["b"]
+    h.spend(("AWS", 50))
+    h.evaluate()
+    assert h.state("AWS").state == lc.NORMAL
+    assert h.state("AWS").refs == {"a": {"id": "a-1"}, "b": {"id": "b-1"}}
+
+
+def test_error_cleared_goes_only_to_notifiers_that_got_the_error(tmp_path):
+    notifiers = {"a": Recorder("a"), "b": Recorder("b", fail=1)}
+    h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
+    h.spend(("AWS", 50), error="boom")
+    h.evaluate()
+    h.spend(("AWS", 50))
+    h.evaluate()
+    assert [m for _, m in notifiers["a"].headlines()] == [
+        "[ERROR] Cloud spend over budget on Cloud costs: input spend failed: boom",
+        "[ERROR CLEARED] Cloud spend over budget on Cloud costs evaluates again",
+    ]
+    assert notifiers["b"].calls == []
+    h.engine.tick()
+    assert notifiers["b"].calls == []
+    assert h.states.read_meta(SLUG, "over_budget")["pending_error_kind"] is None
+
+
+def test_no_error_cleared_when_no_notifier_got_the_error(tmp_path):
+    notifiers = {"a": Recorder("a", fail=1)}
+    h = Harness(tmp_path, notifiers=notifiers)
+    h.spend(("AWS", 50), error="boom")
+    h.evaluate()
+    h.spend(("AWS", 50))
+    h.evaluate()
+    h.engine.tick()
+    assert notifiers["a"].calls == []
+    assert h.states.read_meta(SLUG, "over_budget")["pending_error_kind"] is None
+
+
+def test_old_quiet_instances_are_pruned_on_save(tmp_path):
+    clock = Clock()
+    states = FileStateStore(tmp_path, clock=clock)
+    old = NOW - timedelta(days=31)
+    since = NOW - timedelta(days=40)
+    ack = lc.Ack(episode=since, at=since, by="someone@example.com", reason="r")
+    states.save((SLUG, "over_budget", "old"), lc.InstanceState(last_notified_at=old, firing_since=since))
+    states.save((SLUG, "over_budget", "acked"), lc.InstanceState(last_notified_at=old, firing_since=since, ack=ack))
+    states.save(
+        (SLUG, "over_budget", "firing"), lc.InstanceState(state=lc.FIRING, firing_since=since, last_notified_at=old)
+    )
+    states.save((SLUG, "over_budget", "recent"), lc.InstanceState(last_notified_at=NOW - timedelta(days=29)))
+    states.save_pending((SLUG, "over_budget", "pending"), {"kind": "fire"})
+    states.save((SLUG, "over_budget", "pending"), lc.InstanceState(last_notified_at=old))
+    assert set(k for _, _, k in states.load_all()) == {"acked", "firing", "recent", "pending"}
+
+
+def test_reminders_continue_on_the_tick_while_in_error(tmp_path):
+    h = Harness(tmp_path)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.spend(("AWS", 150), error="boom")
+    h.evaluate()
+    h.clock.advance(hours=24)
+    h.engine.tick()
+    assert [m for _, m in a.headlines()] == [
+        "[FIRING] Cloud spend over budget — AWS",
+        "[ERROR] Cloud spend over budget on Cloud costs: input spend failed: boom",
+        "[STILL FIRING 24h] Cloud spend over budget — AWS",
+        "[STILL FIRING 24h] Cloud spend over budget — AWS",
+    ]
+    assert h.states.read_meta(SLUG, "over_budget")["error"]
+
+
+def test_ack_while_resolved_is_pending_is_kept(tmp_path):
+    notifiers = {"a": Recorder("a"), "b": Recorder("b")}
+    h = Harness(tmp_path, notify=("a", "b"), notifiers=notifiers)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    notifiers["b"].fail = 1
+    h.clock.advance(hours=1)
+    h.spend(("AWS", 50))
+    h.evaluate()
+    assert h.states.load_pending((SLUG, "over_budget", "AWS"))["kind"] == "resolved"
+    assert h.state("AWS").state == lc.FIRING
+
+    acked = h.engine.acknowledge(h.dashboard, "over_budget", "AWS", "someone@example.com", "on it")
+    h.engine.tick()
+    state = h.state("AWS")
+    assert state.state == lc.NORMAL
+    assert state.ack == acked.ack
+    assert h.states.load_pending((SLUG, "over_budget", "AWS")) is None
+    assert [m for _, m in notifiers["b"].headlines()] == [
+        "[FIRING] Cloud spend over budget — AWS",
+        "[ACKED] Cloud spend over budget — AWS",
+        "[ACKED] Cloud spend over budget — AWS",
+        "[RESOLVED] Cloud spend over budget — AWS is back",
+        "[RESOLVED] Cloud spend over budget — AWS is back",
+    ]

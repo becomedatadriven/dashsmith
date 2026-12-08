@@ -106,13 +106,13 @@ def create_app(settings: Settings, sources_factory: Callable[[], dict[str, Sourc
                 source.close()
 
     def build_alert_notifiers():
-        """The notifiers of dashsmith.yml; one that cannot be built is logged and left out, so every delivery to it
-        fails and is retried."""
+        """The notifiers of dashsmith.yml; one that cannot be built is logged and left out, and alerts naming it skip
+        it when they deliver."""
         notifiers = build_notifiers(settings.notifiers, strict=False)
         for name in settings.notifiers:
             if name not in notifiers:
                 log.error(
-                    "notifier %s could not be built (run `dashsmith validate`); alerts naming it fail to send", name
+                    "notifier %s could not be built (run `dashsmith validate`); deliveries to it are skipped", name
                 )
         return notifiers
 
