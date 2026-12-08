@@ -20,9 +20,10 @@
   <a href="docs/comparison.md"><b>How it compares</b></a>
 </p>
 
-Each dashboard is a folder (SQL files, one HTML page, optional Python and alerts) that your coding agent writes
-in one pull request and you review like code. A service account runs the queries on a schedule, so the page loads
-at once for everyone behind your login, and nobody needs warehouse access.
+A dashboard is a folder of SQL, one HTML page and optional Python: languages your coding agent already writes, so
+there is no BI language to teach it and no chart type to wait for. It arrives as one pull request you review like
+code, and a service account runs the queries on a schedule, so the page loads at once for everyone behind your
+login, with no warehouse access needed.
 
 <p align="center">
   <a href="https://becomedatadriven.github.io/dashsmith/"><img alt="The demo: a home page of dashboards in spaces, a UK house prices dashboard, the switch to dark mode, and search to the US flights and GitHub dashboards" src="https://raw.githubusercontent.com/becomedatadriven/dashsmith/main/.github/assets/demo.gif" width="900"></a>
@@ -31,17 +32,18 @@ at once for everyone behind your login, and nobody needs warehouse access.
 ## Why SQL, HTML and Python
 
 **Your agent already speaks them.** A BI tool has its own modelling language, chart configuration and API, and a
-coding agent has to learn them first: pages of docs and tool descriptions read on every task, and tokens spent
-on the tool instead of the dashboard. dashsmith asks for what every model writes fluently. The whole guide an agent
-reads to write a dashboard here is one 144-line `CLAUDE.md`.
+coding agent has to learn them first, from docs and tool descriptions it carries in its context. dashsmith asks for
+SQL, HTML and Python, which coding agents write every day. The whole guide an agent reads here is a 144-line
+[`CLAUDE.md`](src/dashsmith/scaffold/CLAUDE.md.tmpl) and two
+[skills](src/dashsmith/scaffold/.claude/skills), about 320 lines in all.
 
-**Any chart, today.** A BI tool draws the chart types it has shipped; anything else waits on its roadmap, and a
-page that almost fits still breaks on layout. Here the page is HTML and d3: if an agent can draw it in a browser,
-it is on your dashboard, in the layout you asked for.
+**Any chart, today.** A BI tool draws the chart types it has shipped, in its own grid; anything else waits on its
+roadmap. Here the page is HTML and d3: if an agent can draw it in a browser, it is on your dashboard, in the layout
+you asked for.
 
 **Easy in, easy out.** A dashboard from a BI tool or a claude.ai artifact moves here as its SQL and a page that
-draws the same thing. Going the other way means rebuilding every chart in that tool's own terms. Your dashboards
-stay plain files you can take anywhere.
+draws the same thing; going the other way means rebuilding every chart in that tool's terms. Here a dashboard is
+plain files in your repo, and `dashsmith export` writes them out as a static site.
 
 <table>
   <tr>
@@ -60,7 +62,7 @@ stay plain files you can take anywhere.
 </td>
     <td valign="top">
 
-- The page is your HTML, CSS and d3, not a widget grid or a fixed set of chart types.
+- `dash.params` keeps a page's filters in its URL, so a link opens the same view.
 - A Python transform turns datasets into new rows: a forecast, a model, rules across several results.
 - An alert is a Python `check()` that returns what is firing.
 - Sources and notifiers are plugins: one package with an entry point adds a warehouse or a chat tool.
