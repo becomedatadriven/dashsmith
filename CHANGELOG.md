@@ -9,6 +9,8 @@
   `users:read.email` scope. A lookup the token may not make writes the email as text and is not retried.
 - The Slack notifier uses only the standard library. The `slack` extra installs nothing and stays for existing
   installs.
+- `dashsmith init` adds a `dashboards-alerts` skill: where an alert's logic goes, routing, notifiers, testing
+  without posting anywhere real, and why an alert did or didn't fire.
 - The alert contract is `dashsmith.alerting.lifecycle`, `dashsmith.notifiers.base` and
   `dashsmith.notifiers.slack`: standard library only, checked by a test. docs/alerts.md describes it.
 
