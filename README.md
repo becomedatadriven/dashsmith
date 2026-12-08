@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://becomedatadriven.github.io/dashsmith/"><b>Demo</b></a> ·
   <a href="https://github.com/becomedatadriven/dashsmith/tree/main/docs"><b>Docs</b></a> ·
-  <a href="docs/comparison.md"><b>How it compares</b></a>
+  <a href="https://github.com/becomedatadriven/dashsmith/blob/main/docs/comparison.md"><b>How it compares</b></a>
 </p>
 
 A dashboard is a folder of SQL, one HTML page and optional Python: languages your coding agent already writes, so
@@ -35,8 +35,8 @@ login, with no warehouse access needed.
 coding agent has to learn them first, from docs and tool descriptions it carries in its context: tokens spent on the
 tool before the first chart, on every task. dashsmith asks for
 SQL, HTML and Python, which coding agents write every day. The whole guide an agent reads here is a 144-line
-[`CLAUDE.md`](src/dashsmith/scaffold/CLAUDE.md.tmpl) and two
-[skills](src/dashsmith/scaffold/.claude/skills), about 320 lines in all.
+[`CLAUDE.md`](https://github.com/becomedatadriven/dashsmith/blob/main/src/dashsmith/scaffold/CLAUDE.md.tmpl) and two
+[skills](https://github.com/becomedatadriven/dashsmith/tree/main/src/dashsmith/scaffold/.claude/skills), about 320 lines in all.
 
 **Any chart, today.** A BI tool draws the chart types it has shipped, in its own grid; anything else waits on its
 roadmap. Here the page is HTML and d3: if an agent can draw it in a browser, it is on your dashboard, in the layout
@@ -121,9 +121,9 @@ dashboards/
 access.yml               # who may open each space
 ```
 
-Also: spaces with access rules ([docs/spaces.md](docs/spaces.md)), your login behind a proxy or with OIDC
-([docs/auth.md](docs/auth.md)), ClickHouse, BigQuery and Postgres built in with other sources as plugins
-([docs/sources.md](docs/sources.md)), and a static copy for any static host ([docs/export.md](docs/export.md)).
+Also: spaces with access rules ([docs/spaces.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/spaces.md)), your login behind a proxy or with OIDC
+([docs/auth.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/auth.md)), ClickHouse, BigQuery and Postgres built in with other sources as plugins
+([docs/sources.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/sources.md)), and a static copy for any static host ([docs/export.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/export.md)).
 
 ## Alerts
 
@@ -153,7 +153,7 @@ def check(budget, *, now):
     ]
 ```
 
-Routing, owners and reminders go in `dashboard.yml`; the rest is in [docs/alerts.md](docs/alerts.md).
+Routing, owners and reminders go in `dashboard.yml`; the rest is in [docs/alerts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/alerts.md).
 
 ## Examples
 
@@ -170,7 +170,7 @@ Routing, owners and reminders go in `dashboard.yml`; the rest is in [docs/alerts
   </tr>
 </table>
 
-<p align="center"><sub>The demo is <a href="examples/demo">examples/demo</a>, exported to GitHub Pages every day with <code>dashsmith export</code> from the public datasets on play.clickhouse.com.</sub></p>
+<p align="center"><sub>The demo is <a href="https://github.com/becomedatadriven/dashsmith/tree/main/examples/demo">examples/demo</a>, exported to GitHub Pages every day with <code>dashsmith export</code> from the public datasets on play.clickhouse.com.</sub></p>
 
 ## From a claude.ai artifact
 
@@ -184,7 +184,7 @@ service account computed on a schedule.
    `dash.setParams` and `dash.setLink` work as in the artifact.
 3. `dashsmith validate --run <folder>` runs everything; compare the numbers, then open the page.
 
-Step by step: [docs/porting-artifacts.md](docs/porting-artifacts.md).
+Step by step: [docs/porting-artifacts.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/porting-artifacts.md).
 
 ## Configuration
 
@@ -217,15 +217,15 @@ notifiers:                         # where alerts are delivered
     channel: C0123456789
 ```
 
-More sources (BigQuery, Postgres, plugins) and every option: [docs/configuration.md](docs/configuration.md). The
-page runtime: [docs/runtime.md](docs/runtime.md).
+More sources (BigQuery, Postgres, plugins) and every option: [docs/configuration.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/configuration.md). The
+page runtime: [docs/runtime.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/runtime.md).
 
 ## Deploy
 
 Build your project's image on the published one:
 
 ```dockerfile
-FROM ghcr.io/becomedatadriven/dashsmith:0.7.0
+FROM ghcr.io/becomedatadriven/dashsmith:0.8
 COPY dashsmith.yml /srv/project/
 COPY dashboards /srv/project/dashboards
 ```
@@ -239,7 +239,7 @@ results at once). Put it behind your proxy or set `auth.mode: oidc`.
 |---|---|
 | `dashsmith serve [--only a,b] [--no-scheduler]` | the web app and the refresh scheduler |
 | `dashsmith validate [--run] [folders…]` | checks every dashboard and alert loads; `--run` also runs its queries and transforms and evaluates its alerts, sending nothing |
-| `dashsmith export <dir> [--base /path/]` | a static copy of the dashboards open to everyone, for any static host ([docs/export.md](docs/export.md)) |
+| `dashsmith export <dir> [--base /path/]` | a static copy of the dashboards open to everyone, for any static host ([docs/export.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/export.md)) |
 | `dashsmith init [dir]` | a new project |
 | `dashsmith sources` | the installed source types, plugins included |
 
