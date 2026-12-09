@@ -19,6 +19,8 @@ import yaml
 from croniter import croniter
 
 from dashsmith.alerting.lifecycle import parse_interval
+from dashsmith.filters import check_declaration
+from dashsmith.sql.params import ParamError, scan
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DATASET_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
@@ -401,12 +403,14 @@ def load_filters(slug: str, entries: object, views: dict[str, View]) -> dict[str
                 raise DashboardError(
                     f"{slug}: filter {name}: options view {options_view} has no views/{options_view}.sql"
                 )
+        if options_view and kind != "select":
+            raise DashboardError(f"{slug}: filter {name} is not a select and cannot have options")
         if kind == "select" and values is None and not options_view:
             raise DashboardError(f"{slug}: filter {name} is a select and needs 'values' or 'options'")
         label = entry.get("label", "")
         if not isinstance(label, str):
             raise DashboardError(f"{slug}: label of filter {name} must be a string")
-        filters[name] = FilterDecl(
+        decl = FilterDecl(
             name=name,
             type=kind,
             multiple=multiple,
@@ -416,6 +420,11 @@ def load_filters(slug: str, entries: object, views: dict[str, View]) -> dict[str
             default=entry.get("default"),
             label=label.strip(),
         )
+        problem = check_declaration(decl)
+        if problem:
+            raise DashboardError(f"{slug}: {problem}")
+        filters[name] = decl
+    _check_options_views(slug, filters, views)
     ranges = {n for n, f in filters.items() if f.type == "date-range"}
     for name in filters:
         for r in sorted(ranges):
@@ -425,6 +434,34 @@ def load_filters(slug: str, entries: object, views: dict[str, View]) -> dict[str
                     f"({r}_from, {r}_to); rename it"
                 )
     return filters
+
+
+def _check_options_views(slug: str, filters: dict[str, FilterDecl], views: dict[str, View]) -> None:
+    """Each options view belongs to one filter and may use only the filters declared before it."""
+    owner: dict[str, str] = {}
+    position = {name: i for i, name in enumerate(filters)}
+    bind_owner = {name: name for name in filters}
+    for name, decl in filters.items():
+        if decl.type == "date-range":
+            bind_owner[f"{name}_from"] = bind_owner[f"{name}_to"] = name
+    for name, decl in filters.items():
+        if not decl.options_view:
+            continue
+        if decl.options_view in owner:
+            raise DashboardError(
+                f"{slug}: filters {owner[decl.options_view]} and {name} both use options view {decl.options_view}"
+            )
+        owner[decl.options_view] = name
+        try:
+            uses = scan(views[decl.options_view].sql)
+        except ParamError:
+            continue
+        for use in uses:
+            used = bind_owner.get(use.name)
+            if used is None or position[used] < position[name]:
+                continue
+            reason = "its own value" if used == name else "declared after it"
+            raise DashboardError(f"{slug}: options view of {name} uses :{use.name}, {reason}")
 
 
 def run_order(slug: str, datasets: dict[str, Dataset]) -> dict[str, Dataset]:

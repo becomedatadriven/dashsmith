@@ -187,3 +187,88 @@ def test_page_problems_report_unknown_views_and_query_datasets(tmp_path):
         "demo: index.html reads dash.data('big'), which is serve: query; read it through a view",
         "demo: index.html reads dash.view('ghost'), which is no view",
     ]
+
+
+def test_options_view_may_use_only_earlier_filters(tmp_path):
+    folder = make(
+        tmp_path,
+        sql={"institutions": "SELECT i FROM t WHERE s IN :supplier", "suppliers": "SELECT 1"},
+        filters={
+            "institution": {"type": "select", "options": {"view": "institutions"}},
+            "supplier": {"type": "select", "options": {"view": "suppliers"}},
+        },
+    )
+    with pytest.raises(DashboardError, match="options view of institution uses :supplier, declared after it"):
+        load(folder)
+
+
+def test_options_view_may_use_an_earlier_date_range_bind(tmp_path):
+    folder = make(
+        tmp_path,
+        sql={"states": "SELECT s FROM t WHERE d >= :period_from"},
+        filters={"period": {"type": "date-range"}, "state": {"type": "select", "options": {"view": "states"}}},
+    )
+    assert load(folder).views["states"].options_for == "state"
+
+
+def test_options_view_cannot_use_its_own_filter(tmp_path):
+    folder = make(
+        tmp_path,
+        sql={"states": "SELECT s FROM t WHERE s IN :state"},
+        filters={"state": {"type": "select", "options": {"view": "states"}}},
+    )
+    with pytest.raises(DashboardError, match="options view of state uses :state"):
+        load(folder)
+
+
+def test_two_filters_cannot_share_an_options_view(tmp_path):
+    folder = make(
+        tmp_path,
+        sql={"states": "SELECT 1"},
+        filters={
+            "a": {"type": "select", "options": {"view": "states"}},
+            "b": {"type": "select", "options": {"view": "states"}},
+        },
+    )
+    with pytest.raises(DashboardError, match="filters a and b both use options view states"):
+        load(folder)
+
+
+def test_options_on_a_non_select_filter_is_refused(tmp_path):
+    folder = make(tmp_path, sql={"v": "SELECT 1"}, filters={"q": {"type": "text", "options": {"view": "v"}}})
+    with pytest.raises(DashboardError, match="filter q is not a select and cannot have options"):
+        load(folder)
+
+
+@pytest.mark.parametrize(
+    "decl, message",
+    [
+        ({"type": "number", "default": "abc"}, "default of filter f"),
+        ({"type": "number", "value": "int", "default": 1.5}, "default of filter f"),
+        ({"type": "date", "default": "yesterday"}, "default of filter f"),
+        ({"type": "date-range", "default": "last_century"}, "default of filter f"),
+        ({"type": "text", "default": ["a"]}, "default of filter f"),
+        ({"type": "select", "values": ["a"], "multiple": True, "default": [[1]]}, "default of filter f"),
+        ({"type": "select", "values": ["a", "b"], "value": "int"}, "values of filter f: 'a'"),
+        ({"type": "select", "values": [1, 2], "value": "date"}, "values of filter f: 1"),
+    ],
+)
+def test_filter_default_and_values_are_type_checked(tmp_path, decl, message):
+    with pytest.raises(DashboardError, match=message):
+        load(make(tmp_path, filters={"f": decl}))
+
+
+def test_valid_defaults_load(tmp_path):
+    load(
+        make(
+            tmp_path,
+            sql={"v": "SELECT 1"},
+            filters={
+                "a": {"type": "number", "default": 3},
+                "b": {"type": "date-range", "default": "2026-01-01..2026-02-01"},
+                "c": {"type": "select", "options": {"view": "v"}, "default": "latest"},
+                "d": {"type": "select", "values": [1, 2], "value": "int", "default": 2},
+                "e": {"type": "select", "values": ["x"], "multiple": True, "default": ["x"]},
+            },
+        )
+    )
