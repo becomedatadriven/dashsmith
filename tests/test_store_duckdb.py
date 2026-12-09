@@ -234,3 +234,15 @@ def test_from_config_resolves_the_path_against_the_root(tmp_path):
     assert store.path == tmp_path / "data" / "s.duckdb"
     default = DuckDBStore.from_config("local", {}, root=tmp_path, cache_dir=tmp_path / ".cache")
     assert default.path == tmp_path / ".cache" / "dashsmith.duckdb"
+
+
+def test_a_value_duckdb_cannot_store_is_a_store_error_and_keeps_previous_rows(tmp_path):
+    store = DuckDBStore.open(tmp_path / "s.duckdb")
+    store.replace("demo", "a", [[{"x": "ok"}]], attempted_at="t1", source_hash="h", started=time.monotonic())
+    with pytest.raises(StoreError, match="dataset 'demo/a' could not be stored") as info:
+        store.replace("demo", "a", [[{"x": "a\ud800b"}]], attempted_at="t2", source_hash="h", started=time.monotonic())
+    assert isinstance(info.value.__cause__, duckdb.Error | UnicodeError)
+    assert store.rows("demo", "a") == [{"x": "ok"}]
+    assert store.meta("demo", "a").version == 1
+    tables = store.connection().execute("SELECT table_name FROM duckdb_tables()").fetchall()
+    assert ("demo__a__staging",) not in tables

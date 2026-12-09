@@ -160,37 +160,38 @@ def create_app(
         app.state.spaces = spaces
         app.state.access = access
         sources = sources_factory() if sources_factory else build_sources(settings.sources, strict=False)
-        store_config, default_store = effective_stores(settings)
-        dashboards = load_all(
-            settings.dashboards_dir,
-            set(settings.only) or None,
-            set(sources),
-            settings.default_source,
-            set(store_config),
-            default_store,
-        )
-        store = open_stores(settings, dashboards)
-        app.state.stores = store
-        engine = None
-        if static_base is None:
-            engine = AlertEngine(
-                dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
-            )
-            warn_orphaned_alerts(engine)
-            if not settings.public_url and any(d.alerts for d in dashboards.values()):
-                log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
-        refresher = Refresher(dashboards, store, sources, engine=engine)
-        app.state.dashboards = dashboards
-        app.state.refresher = refresher
-        app.state.engine = engine
+        store = None
         tasks = []
-        if static_base is None:
-            refresher.startup(now_utc())
-            tasks.append(asyncio.create_task(refresher.worker()))
-            if settings.scheduler:
-                tasks.append(asyncio.create_task(refresher.scheduler()))
-        log.info("dashsmith %s serving %d dashboards: %s", __version__, len(dashboards), ", ".join(dashboards))
         try:
+            store_config, default_store = effective_stores(settings)
+            dashboards = load_all(
+                settings.dashboards_dir,
+                set(settings.only) or None,
+                set(sources),
+                settings.default_source,
+                set(store_config),
+                default_store,
+            )
+            store = open_stores(settings, dashboards)
+            app.state.stores = store
+            engine = None
+            if static_base is None:
+                engine = AlertEngine(
+                    dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
+                )
+                warn_orphaned_alerts(engine)
+                if not settings.public_url and any(d.alerts for d in dashboards.values()):
+                    log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
+            refresher = Refresher(dashboards, store, sources, engine=engine)
+            app.state.dashboards = dashboards
+            app.state.refresher = refresher
+            app.state.engine = engine
+            if static_base is None:
+                refresher.startup(now_utc())
+                tasks.append(asyncio.create_task(refresher.worker()))
+                if settings.scheduler:
+                    tasks.append(asyncio.create_task(refresher.scheduler()))
+            log.info("dashsmith %s serving %d dashboards: %s", __version__, len(dashboards), ", ".join(dashboards))
             yield
         finally:
             for task in tasks:
@@ -199,7 +200,8 @@ def create_app(
                     await task
             for source in sources.values():
                 source.close()
-            store.close()
+            if store is not None:
+                store.close()
 
     def build_alert_notifiers():
         """The notifiers of dashsmith.yml; one that cannot be built is logged and left out, and alerts naming it skip

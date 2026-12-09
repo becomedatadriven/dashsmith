@@ -23,19 +23,28 @@ def cmd_serve(args) -> int:
     import uvicorn
 
     from dashsmith.app import create_app
+    from dashsmith.stores import build_stores, effective_stores
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = _settings(args, scheduler=False if args.no_scheduler else None)
-    # Behind a reverse proxy: trust its X-Forwarded-* headers for the scheme and client address.
-    uvicorn.run(
-        create_app(settings),
-        host=args.host,
-        port=args.port,
-        proxy_headers=True,
-        forwarded_allow_ips="*",
-        log_level="info",
-    )
+    # The stores open before the server starts, so a DuckDB file another process holds stops `serve` with a clear
+    # message; they stay open while it runs, and the app's own opens of the file share this process's database.
+    config, _ = effective_stores(settings)
+    held = build_stores(config, root=settings.root, cache_dir=settings.cache_dir)
+    try:
+        # Behind a reverse proxy: trust its X-Forwarded-* headers for the scheme and client address.
+        uvicorn.run(
+            create_app(settings),
+            host=args.host,
+            port=args.port,
+            proxy_headers=True,
+            forwarded_allow_ips="*",
+            log_level="info",
+        )
+    finally:
+        for store in held.values():
+            store.close()
     return 0
 
 

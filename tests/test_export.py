@@ -1,11 +1,9 @@
 import json
-import subprocess
-import sys
 
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.export import export, normalise_base
 from dashsmith.sources import QueryError
-from tests.conftest import FakeSource, write_alert, write_dashboard, write_space
+from tests.conftest import FakeSource, held_by_another_process, write_alert, write_dashboard, write_space
 
 
 def settings_for(tmp_path, **overrides) -> Settings:
@@ -132,22 +130,8 @@ def test_export_while_the_store_is_in_use_fails_cleanly(tmp_path, monkeypatch, c
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("DASHSMITH_CONFIG", raising=False)
     monkeypatch.delenv("DASHSMITH_CACHE_DIR", raising=False)
-    holder = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import duckdb, sys, time; db = duckdb.connect(sys.argv[1]); print('ready', flush=True); time.sleep(30)",
-            str(path),
-        ],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert holder.stdout.readline().strip() == "ready"
+    with held_by_another_process(path):
         assert main(["export", "site"]) == 2
-    finally:
-        holder.kill()
-        holder.wait()
     err = capsys.readouterr().err
     assert err.startswith("dashsmith: ") and "in use" in err
     assert "Traceback" not in err

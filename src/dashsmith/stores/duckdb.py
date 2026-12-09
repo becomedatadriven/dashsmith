@@ -265,7 +265,8 @@ class DuckDBStore(Store):
 
     def _write(self, slug: str, dataset: str, rows: Iterable[list[dict]] | None, finish) -> DatasetMeta:
         """Load `rows` (when given) into the staging table, then, in one transaction, swap it in and store the
-        metadata that `finish(previous, loader)` returns. Any exception drops the staging table and propagates."""
+        metadata that `finish(previous, loader)` returns. Any exception drops the staging table and propagates; a
+        DuckDB error, or a value DuckDB cannot encode, propagates as a StoreError."""
         table = table_name(slug, dataset)
         staging = table + STAGING_SUFFIX
         with self._lock:
@@ -288,11 +289,13 @@ class DuckDBStore(Store):
                 self._put_meta(cur, slug, dataset, meta)
                 cur.execute("COMMIT")
                 return meta
-            except BaseException:
+            except BaseException as exc:
                 if in_transaction:
                     cur.execute("ROLLBACK")
                 if rows is not None:
                     cur.execute(f"DROP TABLE IF EXISTS {quote(staging)}")
+                if isinstance(exc, duckdb.Error | UnicodeError):
+                    raise StoreError(f"dataset '{slug}/{dataset}' could not be stored: {exc}") from exc
                 raise
             finally:
                 cur.close()

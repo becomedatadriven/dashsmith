@@ -89,6 +89,23 @@ def test_worker_runs_queue_and_dedupes(tmp_path):
     assert r.queued == set()
 
 
+def test_a_failed_store_write_is_recorded_and_the_next_dataset_still_runs(tmp_path):
+    # A lone surrogate cannot be encoded as UTF-8, so the store's write fails.
+    fake = FakeSource({"SELECT 1": [{"x": "a\ud800b"}], "SELECT 2": [{"y": 1}]})
+    r, _ = make(tmp_path, fake)
+
+    async def go():
+        worker = asyncio.create_task(r.worker())
+        r.enqueue("demo")
+        await r._queue.join()
+        worker.cancel()
+
+    asyncio.run(go())
+    failed = r.store.meta("demo", "a")
+    assert failed is not None and failed.error and not failed.loaded
+    assert r.store.rows("demo", "b") == [{"y": 1}]
+
+
 def test_schedule_queues_only_due_datasets(tmp_path):
     folder = tmp_path / "dashboards"
     write_dashboard(folder, queries={"daily": "SELECT 1", "monthly": "SELECT 2"})

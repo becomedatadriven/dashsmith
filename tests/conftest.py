@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 import textwrap
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from dashsmith.registry import load_all, load_dashboard
@@ -33,6 +37,27 @@ class FakeSource(Source):
         if isinstance(result, Exception):
             raise result
         return result
+
+
+@contextmanager
+def held_by_another_process(path: Path) -> Iterator[None]:
+    """A second process holds the DuckDB file at path open for the duration of the block."""
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import duckdb, sys, time; db = duckdb.connect(sys.argv[1]); print('ready', flush=True); time.sleep(30)",
+            str(path),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        yield
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 def make_stores(tmp_path: Path) -> Stores:

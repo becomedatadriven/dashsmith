@@ -470,3 +470,23 @@ def test_alerts_evaluate_after_startup_refresh_and_orphans_warn(tmp_path, caplog
     )
     assert any("notifier broken could not be built" in m for m in caplog.messages)
     assert any("[FIRING] High — x" in m for m in caplog.messages)
+
+
+def test_a_failed_start_closes_the_stores_and_sources(tmp_path, monkeypatch):
+    import dashsmith.app
+    from dashsmith.stores.duckdb import DuckDBStore
+
+    write_dashboard(tmp_path / "dashboards")
+    closed = []
+    real_close = DuckDBStore.close
+    monkeypatch.setattr(DuckDBStore, "close", lambda self: (closed.append("store"), real_close(self)))
+
+    def broken_engine(*args, **kwargs):
+        raise RuntimeError("engine setup failed")
+
+    monkeypatch.setattr(dashsmith.app, "AlertEngine", broken_engine)
+    fake = FakeSource()
+    fake.close = lambda: closed.append("source")
+    with pytest.raises(RuntimeError, match="engine setup failed"), make_client(tmp_path, fake):
+        pass
+    assert sorted(closed) == ["source", "store"]
