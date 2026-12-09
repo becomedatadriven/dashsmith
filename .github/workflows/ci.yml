@@ -32,13 +32,23 @@ jobs:
       DASHSMITH_TEST_CLICKHOUSE_URL: http://default:test@localhost:8123
     steps:
       - uses: actions/checkout@v4
+      # No uv cache: every run downloads its packages through Safe Chain's proxy.
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python }}
+          enable-cache: false
+      - uses: ./.github/actions/safe-chain
       - run: uv sync --locked
+        env:
+          SAFE_CHAIN_LOGGING: verbose
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
+      # The release build. --no-cache makes uv fetch the build backend from PyPI, through Safe Chain's proxy,
+      # even though uv sync already has it.
+      - run: uv build --no-cache
+        env:
+          SAFE_CHAIN_LOGGING: verbose
 
   image:
     runs-on: ubuntu-latest

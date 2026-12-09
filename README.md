@@ -246,6 +246,9 @@ COPY dashboards /srv/project/dashboards
 The container listens on port 8000 and keeps results in `/data` (mount a volume so a restart serves the last
 results at once). Put it behind your proxy or set `auth.mode: oidc`.
 
+The image installs the exact versions in `uv.lock`, checked against their hashes, and CI, releases and the image
+build download packages through Aikido Safe Chain: [docs/security.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/security.md).
+
 ## Commands
 
 | Command | Does |

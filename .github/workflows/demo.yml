@@ -24,7 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/safe-chain
       - run: uv sync --locked
+        env:
+          SAFE_CHAIN_LOGGING: verbose
       - name: Export
         working-directory: examples/demo
         run: uv run dashsmith export "$GITHUB_WORKSPACE/_site" --base "/${GITHUB_REPOSITORY#*/}/"

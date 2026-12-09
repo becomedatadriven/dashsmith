@@ -1,3 +1,11 @@
+# Unreleased
+
+- The Docker image installs the versions pinned in `uv.lock`, each checked against its hash, then the dashsmith
+  wheel without dependencies, so it holds the versions CI tested.
+- CI, the release workflow, the demo export and the image build download packages through Aikido Safe Chain,
+  pinned to one release and checked against its hash. It blocks known malware and versions published less than
+  48 hours ago. The published image does not contain Safe Chain. See docs/security.md.
+
 # dashsmith 0.10.0
 
 - Every dataset is stored in DuckDB (<cache_dir>/dashsmith.duckdb by default). On the first start, dashsmith imports the JSON cache files in cache_dir and moves them to cache_dir/_imported/; nothing needs to change in a project. One process opens the file at a time: stop dashsmith serve before running dashsmith export on the same cache_dir.
