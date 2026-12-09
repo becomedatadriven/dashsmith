@@ -1,3 +1,11 @@
+# Unreleased
+
+- `GET /health/alerts` says, per alert, whether it was evaluated after the last scheduled refresh of its inputs:
+  `ok`, `late`, `never`, `error`, `delivery_failing` or `unscheduled` (scheduler off), with `expected_by` and
+  `last_evaluated_at`. It answers 200 when every alert is ok or unscheduled and 503 otherwise, so a scheduler
+  task polling it fails when an alert did not run. `dashboard` and `alert` narrow it, `late_after` sets the
+  grace in minutes (default 30). It is public like `/health` and returns no values or error text.
+
 # dashsmith 0.11.0
 
 - The alerts page links each alert to the code of its `check` on GitHub: the file that defines it, at the line

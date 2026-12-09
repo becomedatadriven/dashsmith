@@ -219,6 +219,76 @@ notifier can't be reached (a network error, HTTP 429 or 5xx), it is not called a
 evaluation or tick, so an outage costs one failed call per alert, not one per instance; any other failure
 affects only that message. A notifier that could not be built at start-up is logged and skipped.
 
+## Health check
+
+A quiet channel means either that nothing breached or that the alert never ran. `GET /health/alerts` tells the
+two apart, for a scheduler (Airflow, cron, a monitor) to poll: it answers **200** when every alert ran when it
+should have, and **503** when one did not, with the same JSON body.
+
+An alert runs after a refresh of its inputs, so it is due after the last scheduled fire of the crons of its
+inputs and of every dataset they are built from, read in the dashboard's `timezone`. The grace `late_after`
+(minutes, default 30) is the time a fire has to lead to an evaluation: the due fire is the latest one at or
+before now minus `late_after`, and an evaluation at or after it counts.
+
+| Status | Meaning | Answers |
+|---|---|---|
+| `ok` | evaluated at or after the due fire, with no error and every message delivered | 200 |
+| `unscheduled` | the scheduler is off (`scheduler: false` or `serve --no-scheduler`), so no run is expected | 200 |
+| `late` | last evaluated before the due fire | 503 |
+| `never` | never evaluated, although a fire is due | 503 |
+| `delivery_failing` | a message is still waiting for a notifier that does not accept it | 503 |
+| `error` | the last evaluation is an [error](#errors) | 503 |
+
+When several apply, the first of `error`, `delivery_failing`, then `late` or `never` wins; an error or a failing
+delivery shows even when the scheduler is off. A refresh whose query or transform fails still leads to an
+evaluation, and that evaluation is an error, so the alert shows `error`. A refresh pass that stops on an
+unexpected failure (in the log as `refresh of <folder> stopped`) evaluates nothing, and the alert shows `late`.
+An alert added to a dashboard whose results are fresh at start-up shows `never` until its inputs' next
+scheduled refresh.
+
+| Parameter | Value | Bad or unknown value |
+|---|---|---|
+| `dashboard` | a dashboard folder: only its alerts | 404 |
+| `alert` | an alert name: only alerts with that name | 404 |
+| `late_after` | whole minutes, from 0 to 527040 (366 days) | 400 |
+
+```json
+{
+  "ok": false,
+  "checked_at": "2026-12-09T07:00:00+00:00",
+  "late_after_minutes": 30,
+  "alerts": [
+    {"dashboard": "cloud-costs", "alert": "over_budget", "status": "late",
+     "expected_by": "2026-12-09T06:00:00+00:00", "last_evaluated_at": "2026-12-08T06:04:12+00:00"}
+  ]
+}
+```
+
+`expected_by` is the due fire, `null` when `unscheduled`. With no alerts the list is empty and the answer is 200.
+The route is under `/health`, which needs no sign-in under any [auth](auth.md) mode, so it returns names, statuses
+and times only: no values, summaries or error text. Reach it over the private network; the alerts page has the
+details.
+
+A scheduler task that fails when an alert did not run, with `curl`:
+
+```sh
+curl --fail --silent --show-error "http://dashsmith:8000/health/alerts?late_after=45"
+```
+
+or with Airflow's `HttpOperator`, which fails the task on any answer other than 2xx:
+
+```python
+from airflow.providers.http.operators.http import HttpOperator
+
+check_alerts = HttpOperator(
+    task_id="dashsmith_alerts_ran",
+    http_conn_id="dashsmith",  # the app's base URL on the private network
+    endpoint="health/alerts",
+    method="GET",
+    data={"late_after": "45"},
+)
+```
+
 ## Notifiers
 
 | Type | Options | Needs |

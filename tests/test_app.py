@@ -17,12 +17,12 @@ from tests.conftest import FakeSource, write_dashboard, write_space
 
 
 def make_client(tmp_path, fake, **settings):
+    settings.setdefault("scheduler", False)
     settings = Settings(
         root=tmp_path,
         dashboards_dir=tmp_path / "dashboards",
         cache_dir=tmp_path / "cache",
         default_source="warehouse",
-        scheduler=False,
         **settings,
     )
     client = TestClient(create_app(settings, lambda: {"warehouse": fake}))

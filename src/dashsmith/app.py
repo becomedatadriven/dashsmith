@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -27,7 +27,7 @@ from dashsmith.alerting.lifecycle import FIRING, InstanceState, NotFiring
 from dashsmith.auth import Auth
 from dashsmith.config import Settings
 from dashsmith.notifiers import build_notifiers
-from dashsmith.refresher import Refresher, now_utc
+from dashsmith.refresher import Refresher, alert_due, now_utc
 from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Alert, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
 from dashsmith.stores import DatasetMeta, StoreError, Stores, effective_stores, open_stores
@@ -40,6 +40,12 @@ ALERT_EVENTS = 50
 MAX_ACK_REASON = 1000
 # The largest acknowledgement form body accepted, in bytes.
 MAX_ACK_BODY = 16 * 1024
+# /health/alerts: the default grace, in minutes, between a scheduled fire and the evaluation it leads to.
+DEFAULT_LATE_AFTER = 30
+# The largest grace accepted, in minutes: one year.
+MAX_LATE_AFTER = 366 * 24 * 60
+# The /health/alerts statuses that answer 200.
+HEALTHY = {"ok", "unscheduled"}
 log = logging.getLogger("dashsmith")
 
 INLINE_SCRIPT = re.compile(r"<script>(.*?)</script>", re.DOTALL | re.IGNORECASE)
@@ -120,6 +126,20 @@ def instance_view(key: str, state: InstanceState, pending: dict | None = None) -
         "ack": {"by": ack.by, "at": ack.at.isoformat(), "reason": ack.reason} if ack else None,
         "pending": pending_view(pending),
     }
+
+
+def alert_status(due: datetime | None, last_evaluated_at: str | None, error: str | None, delivery_failing: bool) -> str:
+    """An alert's /health/alerts status. `due` is the scheduled fire it should have been evaluated after, None
+    when nothing is scheduled. An error comes first, then a failing delivery, then whether it ran after `due`."""
+    if error is not None:
+        return "error"
+    if delivery_failing:
+        return "delivery_failing"
+    if due is None:
+        return "unscheduled"
+    if last_evaluated_at is None:
+        return "never"
+    return "ok" if datetime.fromisoformat(last_evaluated_at) >= due else "late"
 
 
 def same_origin(request: Request, public_url: str = "") -> bool:
@@ -703,5 +723,49 @@ def create_app(
             return {"alerts": []}
         fields = ("name", "title", "description", "firing", "error", "delivery_failing", "instances")
         return {"alerts": [{f: a[f] for f in fields} for a in alerts_view(engine, dashboard)]}
+
+    @app.get("/health/alerts")
+    def alerts_health(
+        request: Request, dashboard: str | None = None, alert: str | None = None, late_after: str | None = None
+    ) -> JSONResponse:
+        """Whether every alert was evaluated after the last scheduled refresh of its inputs whose grace has
+        passed: 200 when all are ok or unscheduled, else 503. Public under /health, so it returns names,
+        statuses and times only, never values or error text."""
+        if late_after is None:
+            grace = DEFAULT_LATE_AFTER
+        elif late_after.isascii() and late_after.isdigit() and int(late_after) <= MAX_LATE_AFTER:
+            grace = int(late_after)
+        else:
+            raise HTTPException(400, f"late_after must be a whole number of minutes from 0 to {MAX_LATE_AFTER}")
+        dashboards: dict[str, Dashboard] = request.app.state.dashboards
+        if dashboard is not None and dashboard not in dashboards:
+            raise HTTPException(404, "unknown dashboard")
+        chosen = [dashboards[dashboard]] if dashboard is not None else list(dashboards.values())
+        if alert is not None:
+            chosen = [d for d in chosen if alert in d.alerts]
+            if not chosen:
+                raise HTTPException(404, "unknown alert")
+        engine = alert_engine(request)
+        now = engine.clock() if engine is not None else now_utc()
+        cutoff = now - timedelta(minutes=grace)
+        rows = []
+        for d in chosen if engine is not None else []:
+            for view in alerts_view(engine, d):
+                if alert is not None and view["name"] != alert:
+                    continue
+                due = alert_due(d, d.alerts[view["name"]], cutoff) if settings.scheduler else None
+                status = alert_status(due, view["last_evaluated_at"], view["error"], view["delivery_failing"])
+                rows.append(
+                    {
+                        "dashboard": d.slug,
+                        "alert": view["name"],
+                        "status": status,
+                        "expected_by": due.isoformat() if due else None,
+                        "last_evaluated_at": view["last_evaluated_at"],
+                    }
+                )
+        ok = all(row["status"] in HEALTHY for row in rows)
+        body = {"ok": ok, "checked_at": now.isoformat(), "late_after_minutes": grace, "alerts": rows}
+        return JSONResponse(body, status_code=200 if ok else 503)
 
     return app

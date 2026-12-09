@@ -124,3 +124,6 @@ notifiers:
   or raise `remind_every`.
 - "Delivery failing" on the page: the notifier refused (bot not in channel, revoked token) or Slack was down; it
   retries on the next scheduler tick.
+- Did it run at all? `GET /health/alerts` gives each alert's status (`ok`, `late`, `never`, `error`,
+  `delivery_failing`, `unscheduled`) against its inputs' crons, 200 when all ran and 503 otherwise; a scheduler
+  can poll it (`?late_after=<minutes>`, default 30). It shows no values or error text: the alerts page has those.

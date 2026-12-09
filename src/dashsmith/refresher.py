@@ -16,9 +16,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from croniter import croniter
+from croniter import CroniterBadDateError, croniter
 
-from dashsmith.registry import Dashboard
+from dashsmith.registry import Alert, Dashboard
 from dashsmith.sources import QueryError, Source
 from dashsmith.stores import StoreError, Stores
 from dashsmith.stores.values import normalise_rows
@@ -41,6 +41,27 @@ def previous_fire(cron: str, at: datetime, timezone: str = "UTC") -> datetime:
 def next_fire(cron: str, at: datetime, timezone: str = "UTC") -> datetime:
     """The cron's first fire after `at`, with the cron read as wall-clock time in `timezone`; in UTC."""
     return croniter(cron, at.astimezone(ZoneInfo(timezone))).get_next(datetime).astimezone(UTC)
+
+
+def alert_due(dashboard: Dashboard, alert: Alert, at: datetime) -> datetime | None:
+    """The latest fire, at or before `at`, of the crons that lead to the alert's evaluation: those of its inputs
+    and of every dataset they are built from, since a refresh of one runs the transforms that read it and then
+    the alert. None when none of those crons has a fire at or before `at`."""
+    fires = []
+    seen: set[str] = set()
+    todo = list(alert.inputs)
+    while todo:
+        name = todo.pop()
+        dataset = dashboard.datasets.get(name)
+        if name in seen or dataset is None:
+            continue
+        seen.add(name)
+        todo.extend(dataset.inputs)
+        try:
+            fires.append(previous_fire(dataset.refresh, at, dataset.timezone))
+        except CroniterBadDateError:
+            continue
+    return max(fires, default=None)
 
 
 class Refresher:

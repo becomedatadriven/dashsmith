@@ -3,7 +3,7 @@
 `auth.mode` decides who may open the dashboards. In `proxy` and `oidc` mode, `allowed_domains` and
 `allowed_emails` narrow it further; with neither set, everyone who signs in gets in.
 
-`/health` and `/static/` are always public.
+`/health` (with [`/health/alerts`](alerts.md#health-check)) and `/static/` are always public.
 
 To give some people only some dashboards, group them in spaces: [docs/spaces.md](spaces.md).
 
