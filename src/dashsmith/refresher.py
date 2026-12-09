@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
@@ -62,6 +63,16 @@ class Refresher:
         self._pending: dict[str, set[str]] = {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._next: dict[tuple[str, str], datetime] = {}
+        # Refreshes and alert work run on these threads, which nothing else uses: a request waiting on a view can
+        # never hold the thread a refresh needs.
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dashsmith-refresh")
+
+    async def _in_thread(self, fn: Callable[..., Any], *args: Any) -> Any:
+        return await asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
+
+    def close(self) -> None:
+        """Take no more work; a refresh running finishes on its own."""
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
     @property
     def queued(self) -> set[str]:
@@ -158,11 +169,11 @@ class Refresher:
                 for name in dashboard.datasets:
                     if name in names:
                         self.running = (slug, name)
-                        await asyncio.to_thread(self.run_dataset, dashboard, name)
+                        await self._in_thread(self.run_dataset, dashboard, name)
                         ran.add(name)
                 self.running = None
                 if self.engine is not None and ran:
-                    await asyncio.to_thread(self.engine.evaluate_affected, dashboard, ran)
+                    await self._in_thread(self.engine.evaluate_affected, dashboard, ran)
             except Exception:
                 log.exception("refresh of %s stopped", slug)
             finally:
@@ -198,7 +209,7 @@ class Refresher:
             self.schedule(now_utc())
             if self.engine is not None:
                 try:
-                    await asyncio.to_thread(self.engine.tick)
+                    await self._in_thread(self.engine.tick)
                 except Exception:
                     log.exception("alert tick failed")
 

@@ -1,4 +1,5 @@
 import dataclasses
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -318,3 +319,53 @@ def test_close_answers_the_views_still_queued(tmp_path):
         threading.Thread(target=runner.close).start()
         assert queued.result(timeout=0.5).result.error == "the app is stopping"
         assert first.result(timeout=5).result.error == "view timed out after 1 s"
+
+
+def test_refresh_worker_is_not_blocked_by_views_waiting_for_options(tmp_path):
+    with explorer_client(tmp_path, views={"slower": {"timeout": 4}}, view_workers=1) as c:
+        drain(c.app.state.refresher)
+        runner: ViewRunner = c.app.state.views
+        store = c.app.state.stores
+        threads = [threading.Thread(target=lambda: c.get("/api/dashboards/explorer/views/slower"))]
+        threads[0].start()
+        time.sleep(0.3)
+        # Every options view now misses the cache and queues behind the slow view.
+        runner._cache.clear()
+        threads += [
+            threading.Thread(target=lambda i=i: c.get(f"/api/dashboards/explorer/filters?supplier={i}"))
+            for i in range(60)
+        ]
+        for t in threads[1:]:
+            t.start()
+        time.sleep(0.3)
+        version = store.meta("explorer", "big").version
+        started = time.monotonic()
+        c.post("/api/dashboards/explorer/refresh")
+        while store.meta("explorer", "big").version == version and time.monotonic() - started < 10:
+            time.sleep(0.02)
+        elapsed = time.monotonic() - started
+        for t in threads:
+            t.join()
+    assert elapsed < 2
+
+
+def test_a_failing_view_answers_no_engine_text_and_logs_it(tmp_path, caplog):
+    sql = {**VIEWS, "bad": "SELECT CAST(state AS INTEGER) AS n FROM big"}
+    with explorer_client(tmp_path, sql=sql) as c:
+        drain(c.app.state.refresher)
+        with caplog.at_level("ERROR", logger="dashsmith.views"):
+            body = c.get("/api/dashboards/explorer/views/bad").json()
+    assert body["status"] == "error"
+    error_id = re.fullmatch(r"view bad failed \(error ([0-9a-f]{8})\)", body["error"]).group(1)
+    logged = [r.getMessage() for r in caplog.records if error_id in r.getMessage()]
+    assert logged and "explorer/view:bad" in logged[0] and "Conversion" in logged[0]
+    assert "big" not in body["error"] and "'N'" not in body["error"]
+
+
+def test_a_failing_transform_answers_no_exception_text(tmp_path):
+    folder = explorer(tmp_path)
+    (folder / "views" / "by_state.py").write_text("def build(rows, params):\n    raise ValueError(rows[0]['state'])\n")
+    with make_client(tmp_path, FakeSource({"SELECT big": ROWS})) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/explorer/views/by_state").json()
+    assert re.fullmatch(r"view by_state failed \(error [0-9a-f]{8}\)", body["error"])

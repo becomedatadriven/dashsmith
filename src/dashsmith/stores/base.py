@@ -29,6 +29,10 @@ class StoreError(RuntimeError):
     """A store that cannot be opened, written or read. The message is shown to whoever runs dashsmith."""
 
 
+class ViewTimeoutError(StoreError):
+    """A view cancelled at its timeout; the message says so and names no data."""
+
+
 class StoreConfigError(ValueError):
     """A store's options in dashsmith.yml are missing or wrong."""
 
@@ -181,8 +185,8 @@ class Store(ABC):
     @abstractmethod
     def run_view(self, sql: str, params: Any, *, max_rows: int, timeout_s: float, label: str) -> ViewRows:
         """Run one read-only SELECT with `params` bound in the store's dialect: at most `max_rows` rows, cancelled
-        after `timeout_s` seconds. `label` names the query in the store's logs. Raises StoreError, with the message
-        "view timed out after <timeout_s> s" on a timeout."""
+        after `timeout_s` seconds. `label` names the query in the store's logs. Raises ViewTimeoutError("view timed out
+        after <timeout_s> s") on a timeout and StoreError on any other failure."""
 
     def read(self, slug: str, dataset: str) -> dict[str, Any] | None:
         """The dataset as an entry: its metadata keys, plus "rows" once it has rows."""

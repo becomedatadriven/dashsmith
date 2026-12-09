@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import secrets
 import threading
 import time
 from collections import OrderedDict
@@ -24,7 +25,7 @@ from zoneinfo import ZoneInfo
 from dashsmith.filters import FilterValues, Option, OptionList, SoFar, resolve, value_type
 from dashsmith.sql.compose import Shadow, compose, dataset_refs
 from dashsmith.sql.params import ParamError, ValueType, lex, translate
-from dashsmith.stores import Store, StoreError, Stores, table_name
+from dashsmith.stores import Store, Stores, ViewTimeoutError, table_name
 from dashsmith.stores.values import to_json
 
 if TYPE_CHECKING:
@@ -285,9 +286,10 @@ class ViewRunner:
             job = self._prepare(dashboard, view, binds, types, values_key, identity, build_params)
         except ViewError as exc:
             return _done(_failed(str(exc), max_rows))
-        except Exception as exc:
-            log.exception("%s: view %s could not be prepared", dashboard.slug, view.name)
-            return _done(_failed(f"{type(exc).__name__}: {exc}", max_rows))
+        except Exception:
+            error_id = secrets.token_hex(4)
+            log.exception("%s/view:%s could not be prepared (error %s)", dashboard.slug, view.name, error_id)
+            return _done(_failed(f"view {view.name} failed (error {error_id})", max_rows))
         if isinstance(job, _Outcome):
             return _done(job)
         with self._lock:
@@ -373,8 +375,8 @@ class ViewRunner:
             self._running.add(job.key)
         try:
             outcome = self._compute(job)
-        except BaseException as exc:
-            self._finish(job, future, _failed(f"{type(exc).__name__}: {exc}", job.max_rows))
+        except BaseException:
+            self._finish(job, future, _failed(f"view {job.view.name} failed", job.max_rows))
             raise
         self._finish(job, future, outcome)
 
@@ -396,21 +398,26 @@ class ViewRunner:
             rows = job.store.run_view(
                 job.sql, job.params, max_rows=job.max_rows, timeout_s=job.timeout_s, label=job.label
             )
-        except StoreError as exc:
+        except ViewTimeoutError as exc:
             log.warning("%s failed: %s", job.label, exc)
             return _failed(str(exc), job.max_rows)
         except Exception as exc:
-            log.exception("%s failed", job.label)
-            return _failed(f"{type(exc).__name__}: {exc}", job.max_rows)
+            return self._hidden_failure(job, exc)
         out = [{str(k): to_json(v) for k, v in row.items()} for row in rows.rows]
         if job.view.build is not None:
             try:
                 built = job.view.build(out, job.build_params)
+                if not isinstance(built, list) or not all(isinstance(r, dict) for r in built):
+                    raise TypeError(f"view transform returned {type(built).__name__}, not a list of dicts")
             except Exception as exc:
-                log.exception("%s: transform failed", job.label)
-                return _failed(f"view transform failed: {type(exc).__name__}: {exc}", job.max_rows)
-            if not isinstance(built, list) or not all(isinstance(r, dict) for r in built):
-                return _failed(f"view transform returned {type(built).__name__}, not a list of dicts", job.max_rows)
+                return self._hidden_failure(job, exc)
             out = [{str(k): to_json(v) for k, v in row.items()} for row in built]
         log.info("%s: %d rows in %d ms", job.label, len(out), int((self.clock() - started) * 1000))
         return _Outcome(ViewResult(out, rows.truncated, None, job.max_rows), rows.types)
+
+    def _hidden_failure(self, job: _Job, exc: Exception) -> _Outcome:
+        """The engine's or the transform's error goes to the log under a short id; the browser gets only the id,
+        since the error text can name tables and quote values."""
+        error_id = secrets.token_hex(4)
+        log.error("%s failed (error %s): %s: %s", job.label, error_id, type(exc).__name__, exc, exc_info=exc)
+        return _failed(f"view {job.view.name} failed (error {error_id})", job.max_rows)

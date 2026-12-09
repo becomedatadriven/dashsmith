@@ -8,7 +8,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from dashsmith.stores.base import DatasetMeta, Store, StoreConfigError, StoreError, table_name
+from dashsmith.stores.base import DatasetMeta, Store, StoreConfigError, StoreError, ViewTimeoutError, table_name
 
 if TYPE_CHECKING:
     from dashsmith.config import Settings
@@ -26,6 +26,7 @@ __all__ = [
     "StoreConfigError",
     "StoreError",
     "Stores",
+    "ViewTimeoutError",
     "available",
     "build_stores",
     "effective_stores",

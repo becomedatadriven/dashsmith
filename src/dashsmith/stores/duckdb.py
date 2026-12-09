@@ -24,6 +24,7 @@ from dashsmith.stores.base import (
     StoreConfigError,
     StoreError,
     ViewRows,
+    ViewTimeoutError,
     table_name,
 )
 from dashsmith.stores.values import columns_of, decode
@@ -273,7 +274,7 @@ class DuckDBStore(Store):
             records = result.fetchmany(max_rows + 1)
             description = result.description or []
         except duckdb.InterruptException as exc:
-            raise StoreError(f"view timed out after {timeout_s:g} s") from exc
+            raise ViewTimeoutError(f"view timed out after {timeout_s:g} s") from exc
         except duckdb.Error as exc:
             raise StoreError(str(exc)) from exc
         finally:

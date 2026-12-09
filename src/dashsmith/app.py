@@ -163,6 +163,7 @@ def create_app(
         sources = sources_factory() if sources_factory else build_sources(settings.sources, strict=False)
         store = None
         runner = None
+        refresher = None
         tasks = []
         try:
             store_config, default_store = effective_stores(settings)
@@ -210,6 +211,8 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            if refresher is not None:
+                refresher.close()
             if runner is not None:
                 # Waits for the views running now, so the stores close under no query.
                 await asyncio.to_thread(runner.close)
