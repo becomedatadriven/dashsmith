@@ -82,6 +82,11 @@ def interval_text(delta: timedelta | None) -> str:
     return f"{minutes}m"
 
 
+def paragraphs(text: str) -> list[str]:
+    """text split into paragraphs at blank lines, each without its surrounding whitespace."""
+    return [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+
+
 def value_text(value) -> str:
     """A value of an alert item as the alerts page shows it: numbers with thousands separators."""
     if isinstance(value, bool) or not isinstance(value, int | float):
@@ -593,6 +598,8 @@ def create_app(
                 {
                     "name": alert.name,
                     "title": alert.title,
+                    "description": alert.description,
+                    "paragraphs": paragraphs(alert.description),
                     "notify": list(alert.notify),
                     "owners": list(alert.owners),
                     "remind_every": interval_text(alert.remind_every),
@@ -694,7 +701,7 @@ def create_app(
         engine = alert_engine(request)
         if engine is None:
             return {"alerts": []}
-        fields = ("name", "title", "firing", "error", "delivery_failing", "instances")
+        fields = ("name", "title", "description", "firing", "error", "delivery_failing", "instances")
         return {"alerts": [{f: a[f] for f in fields} for a in alerts_view(engine, dashboard)]}
 
     return app

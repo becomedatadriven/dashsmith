@@ -1,4 +1,6 @@
-"""Fires when the national median sale price of the last complete year is more than 5% below the year before."""
+"""Fires when the national median sale price of the last complete year is more than 5% below the year before.
+
+For anyone following the UK housing market: one message per year that drops, through the application log."""
 
 INPUTS = ["national_yearly"]
 TITLE = "National median house price down more than 5%"

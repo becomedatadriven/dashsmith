@@ -116,6 +116,17 @@ def test_other_pages_cover_their_part():
     assert "docs/query-datasets.md" in (ROOT / "README.md").read_text()
 
 
+def test_scaffold_asks_for_a_plain_language_alert_docstring():
+    guide = " ".join((SCAFFOLD / "CLAUDE.md.tmpl").read_text().split())
+    skill = " ".join((SKILLS / "dashboards-alerts" / "SKILL.md").read_text().split())
+    alerts = " ".join((DOCS / "alerts.md").read_text().split())
+    assert "plain-language module docstring" in guide
+    assert "Always start the file with a plain-language module docstring" in skill
+    for text in (guide, skill, alerts):
+        assert "who it is for" in text
+    assert "description:" in skill and "description:" in alerts
+
+
 def test_agent_guide_covers_large_data():
     guide = (SCAFFOLD / "CLAUDE.md.tmpl").read_text()
     assert "## Filters and large data: in the browser or on the server" in guide

@@ -34,6 +34,8 @@
       {% else %}<span class="chip chip-ok">All clear</span>{% endif %}
       {% if alert.delivery_failing %}<span class="chip chip-bad">Delivery failing</span>{% endif %}
     </div>
+    {% for p in alert.paragraphs %}<p class="alert-description">{{ p }}</p>
+    {% endfor %}
     <dl class="alert-meta">
       <div><dt>Notifies</dt><dd>{{ alert.notify | join(', ') }}</dd></div>
       {% if alert.owners %}<div><dt>Owners</dt><dd>{{ alert.owners | join(', ') }}</dd></div>{% endif %}
