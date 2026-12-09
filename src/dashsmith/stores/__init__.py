@@ -1,5 +1,5 @@
-"""Stores: the built-in DuckDB and ClickHouse stores, plugins under the `dashsmith.stores` group, and the router that
-sends each dataset to the store it is placed on."""
+"""Stores: the built-in DuckDB, ClickHouse and Postgres stores, plugins under the `dashsmith.stores` group, and the
+router that sends each dataset to the store it is placed on."""
 
 from __future__ import annotations
 
@@ -39,8 +39,13 @@ def available() -> dict[str, type[Store]]:
     """Store classes by `type`: the built-ins, then plugins, which may replace a built-in of the same type."""
     from dashsmith.stores.clickhouse import ClickHouseStore
     from dashsmith.stores.duckdb import DuckDBStore
+    from dashsmith.stores.postgres import PostgresStore
 
-    types: dict[str, type[Store]] = {DuckDBStore.type: DuckDBStore, ClickHouseStore.type: ClickHouseStore}
+    types: dict[str, type[Store]] = {
+        DuckDBStore.type: DuckDBStore,
+        ClickHouseStore.type: ClickHouseStore,
+        PostgresStore.type: PostgresStore,
+    }
     for ep in entry_points(group=ENTRY_POINT_GROUP):
         cls = ep.load()
         if not (isinstance(cls, type) and issubclass(cls, Store)):

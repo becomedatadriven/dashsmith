@@ -14,6 +14,31 @@ from dashsmith.stores.base import ViewRows
 from dashsmith.stores.values import to_json
 
 
+def connection_options(
+    name: str, options: dict[str, Any], *, kind: str = "source", error: type[ValueError] = SourceConfigError
+) -> tuple[str, dict[str, Any]]:
+    """The conninfo and connection parameters of the options dsn, or host, port (5432), dbname, user, password and
+    sslmode (prefer). Options set next to a dsn override the same key in it."""
+    dsn = option(options, "dsn", name, default="", kind=kind, error=error)
+    params: dict[str, Any] = {
+        "host": option(options, "host", name, default=None if dsn else ..., kind=kind, error=error),
+        "port": option(options, "port", name, default=None if dsn else 5432, cast=int, kind=kind, error=error),
+        "dbname": option(options, "dbname", name, default=None if dsn else ..., kind=kind, error=error),
+        "user": option(options, "user", name, default=None, kind=kind, error=error),
+        "password": option(options, "password", name, default=None, kind=kind, error=error),
+        "sslmode": option(options, "sslmode", name, default=None if dsn else "prefer", kind=kind, error=error),
+    }
+    return dsn, {key: value for key, value in params.items() if value is not None}
+
+
+def connect(conninfo: str, params: dict[str, Any], **kwargs: Any):
+    """A new psycopg connection, given up after 10 s. No server-side prepared statements, so a transaction-mode
+    pooler (PgBouncer) works too."""
+    import psycopg
+
+    return psycopg.connect(conninfo, **params, connect_timeout=10, prepare_threshold=None, **kwargs)
+
+
 class Postgres(Source):
     """Options: dsn (a libpq connection string or postgresql:// URL), or host, port (5432), dbname, user,
     password, sslmode (prefer); statement_timeout (900 s), search_path.
@@ -43,20 +68,11 @@ class Postgres(Source):
 
     @classmethod
     def from_config(cls, name: str, options: dict[str, Any]) -> Postgres:
-        dsn = option(options, "dsn", name, default="")
-        params: dict[str, Any] = {
-            "host": option(options, "host", name, default=None if dsn else ...),
-            "port": option(options, "port", name, default=None if dsn else 5432, cast=int),
-            "dbname": option(options, "dbname", name, default=None if dsn else ...),
-            "user": option(options, "user", name, default=None),
-            "password": option(options, "password", name, default=None),
-            "sslmode": option(options, "sslmode", name, default=None if dsn else "prefer"),
-        }
+        conninfo, params = connection_options(name, options)
         return cls(
             name,
-            conninfo=dsn,
-            # Options set next to a dsn override the same key in it.
-            params={key: value for key, value in params.items() if value is not None},
+            conninfo=conninfo,
+            params=params,
             statement_timeout=option(options, "statement_timeout", name, default=900, cast=int),
             search_path=option(options, "search_path", name, default=""),
         )
@@ -65,14 +81,7 @@ class Postgres(Source):
         """A new read-only connection: every transaction on it is READ ONLY."""
         from psycopg.rows import dict_row
 
-        conn = self._psycopg.connect(
-            self.conninfo,
-            **self.params,
-            connect_timeout=10,
-            row_factory=dict_row,
-            # No server-side prepared statements, so a transaction-mode pooler (PgBouncer) works too.
-            prepare_threshold=None,
-        )
+        conn = connect(self.conninfo, self.params, row_factory=dict_row)
         conn.read_only = True
         return conn
 

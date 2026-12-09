@@ -94,15 +94,25 @@ class Source(ABC):
         """Release connections; called once when the app stops."""
 
 
-def option(options: dict[str, Any], key: str, source: str, *, default: Any = ..., cast=str) -> Any:
-    """One option of a source, cast, with a SourceConfigError naming the source and key when it is missing."""
+def option(
+    options: dict[str, Any],
+    key: str,
+    source: str,
+    *,
+    default: Any = ...,
+    cast=str,
+    kind: str = "source",
+    error: type[ValueError] = SourceConfigError,
+) -> Any:
+    """One option of a source, cast, with a SourceConfigError naming the source and key when it is missing. A
+    store reading the same options passes kind="store" and its own `error` class."""
     if key not in options or options[key] in (None, ""):
         if default is ...:
-            raise SourceConfigError(f"source '{source}': option '{key}' is required")
+            raise error(f"{kind} '{source}': option '{key}' is required")
         return default
     try:
         if cast is bool and isinstance(options[key], str):
             return options[key].strip().lower() in ("1", "true", "yes", "on")
         return cast(options[key])
     except (TypeError, ValueError) as exc:
-        raise SourceConfigError(f"source '{source}': option '{key}' is not a valid {cast.__name__}") from exc
+        raise error(f"{kind} '{source}': option '{key}' is not a valid {cast.__name__}") from exc
