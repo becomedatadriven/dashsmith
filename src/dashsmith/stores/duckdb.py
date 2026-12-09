@@ -14,6 +14,7 @@ import duckdb
 
 from dashsmith.stores.base import (
     META_TABLE,
+    ROW_ORDINAL,
     STAGING_SUFFIX,
     Column,
     ColumnType,
@@ -89,12 +90,12 @@ class _Loader:
             return
         if not self.created:
             definitions = ", ".join(f"{quote(name)} {SQL_TYPES[type]}" for name, type in columns.items())
-            self.cur.execute(f"CREATE TABLE {self.table} ({definitions})")
+            self.cur.execute(f"CREATE TABLE {self.table} ({quote(ROW_ORDINAL)} BIGINT, {definitions})")
             self.created = True
             if self.row_count:
                 # Rows without keys that arrived before the first key.
                 self.cur.execute(
-                    f"INSERT INTO {self.table} ({quote(next(iter(columns)))}) SELECT NULL FROM range({self.row_count})"
+                    f"INSERT INTO {self.table} ({quote(ROW_ORDINAL)}) SELECT range FROM range({self.row_count})"
                 )
         else:
             for name, type in columns.items():
@@ -108,11 +109,15 @@ class _Loader:
         self.columns = columns
         names = list(columns)
         params = {f"c{i}": [_param(row.get(name), columns[name]) for row in batch] for i, name in enumerate(names)}
+        params["ordinal"] = list(range(self.row_count, self.row_count + len(batch)))
         selects = ", ".join(
-            f"unnest(CAST($c{i} AS {'VARCHAR' if columns[name] == 'json' else SQL_TYPES[columns[name]]}[]))"
-            for i, name in enumerate(names)
+            ["unnest(CAST($ordinal AS BIGINT[]))"]
+            + [
+                f"unnest(CAST($c{i} AS {'VARCHAR' if columns[name] == 'json' else SQL_TYPES[columns[name]]}[]))"
+                for i, name in enumerate(names)
+            ]
         )
-        targets = ", ".join(quote(name) for name in names)
+        targets = ", ".join(quote(name) for name in [ROW_ORDINAL, *names])
         self.cur.execute(f"INSERT INTO {self.table} ({targets}) SELECT {selects}", params)
         self.row_count += len(batch)
 
@@ -124,8 +129,9 @@ class DuckDBStore(Store):
     """Options: path (default <cache_dir>/dashsmith.duckdb, relative to the project folder).
 
     One process holds a DuckDB file; a second process opening it gets a StoreError. Inside the process every
-    store open on the file shares the database and one writer lock. Readers read a committed snapshot, so they
-    see the previous rows until a refresh swaps its staging table in."""
+    store open on the file shares the database and one writer lock. Rows read back in the order they were
+    written. Readers read a committed snapshot, so they see the previous rows until a refresh swaps its staging
+    table in."""
 
     type = "duckdb"
 
@@ -207,7 +213,10 @@ class DuckDBStore(Store):
                 if not meta.columns:
                     rows = [{} for _ in range(meta.row_count)]
                 else:
-                    result = cur.execute(f"SELECT * FROM {quote(table_name(slug, dataset))} ORDER BY rowid")
+                    result = cur.execute(
+                        f"SELECT * EXCLUDE ({quote(ROW_ORDINAL)}) FROM {quote(table_name(slug, dataset))} "
+                        f"ORDER BY {quote(ROW_ORDINAL)}"
+                    )
                     types = [c.type for c in meta.columns]
                     names = [d[0] for d in result.description]
                     rows = [

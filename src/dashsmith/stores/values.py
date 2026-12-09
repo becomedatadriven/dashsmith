@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from dashsmith.stores.base import ColumnType, StoreError
+from dashsmith.stores.base import ROW_ORDINAL, ColumnType, StoreError
 
 INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
 # The range every store can hold as a date (ClickHouse Date32 is the narrowest).
@@ -63,12 +63,17 @@ def widen(a: ColumnType | None, b: ColumnType | None) -> ColumnType | None:
 
 def columns_of(batch: list[dict], known: dict[str, ColumnType | None]) -> dict[str, ColumnType | None]:
     """The columns after this batch: the known ones widened by the batch's values, then new keys in the order first
-    seen. Two keys equal apart from case raise StoreError, as stores compare column names without case."""
+    seen. Two keys equal apart from case raise StoreError, as stores compare column names without case, and so does
+    a key equal to the hidden row-ordinal column apart from case."""
     columns = dict(known)
     lower = {name.lower(): name for name in columns}
     for row in batch:
         for key, value in row.items():
             if key not in columns:
+                if key.lower() == ROW_ORDINAL:
+                    raise StoreError(
+                        f"the result has a column {key!r}: dashsmith keeps the name {ROW_ORDINAL!r} for the row order"
+                    )
                 other = lower.get(key.lower())
                 if other is not None:
                     raise StoreError(f"the result has columns {other!r} and {key!r}, which differ only in case")

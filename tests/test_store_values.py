@@ -194,3 +194,13 @@ def test_postgres_values_as_json():
     assert to_json({"a": Decimal("2")}) == {"a": 2.0}
     assert to_json(UUID(int=1)) == "00000000-0000-0000-0000-000000000001"
     assert to_json(b"\x01\xff") == "01ff"
+
+
+def test_a_column_named_rowid_keeps_row_order():
+    rows = [{"rowid": 3, "v": "a"}, {"rowid": 1, "v": "b"}, {"rowid": 2, "v": "c"}]
+    assert roundtrip(rows) == rows
+
+
+def test_a_column_named_like_the_row_ordinal_fails():
+    with pytest.raises(StoreError, match="_dashsmith_row"):
+        roundtrip([{"_Dashsmith_Row": 1}])

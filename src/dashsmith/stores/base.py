@@ -17,6 +17,8 @@ MAX_IDENTIFIER_BYTES = 63
 STAGING_SUFFIX = "__staging"
 MAX_TABLE_NAME_BYTES = MAX_IDENTIFIER_BYTES - len(STAGING_SUFFIX)
 META_TABLE = "_dashsmith_datasets"
+#: A hidden column of every stored table: the row's position in the result, which reads order by.
+ROW_ORDINAL = "_dashsmith_row"
 
 
 class StoreError(RuntimeError):
