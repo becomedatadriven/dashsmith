@@ -130,7 +130,16 @@ class Stores:
 
 
 def open_stores(settings: Settings, dashboards: dict[str, Dashboard]) -> Stores:
-    """The project's stores, opened, with every dataset of `dashboards` placed on its own."""
+    """The project's stores, opened, with every dataset of `dashboards` placed on its own and the JSON cache files
+    of the cache dir imported."""
+    from dashsmith.stores.jsonimport import import_json_cache
+
     config, default = effective_stores(settings)
     built = build_stores(config, root=settings.root, cache_dir=settings.cache_dir)
-    return Stores.for_dashboards(built, dashboards, default)
+    stores = Stores.for_dashboards(built, dashboards, default)
+    try:
+        import_json_cache(settings.cache_dir, stores, dashboards)
+    except BaseException:
+        stores.close()
+        raise
+    return stores
