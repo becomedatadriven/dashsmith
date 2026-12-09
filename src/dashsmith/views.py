@@ -378,8 +378,8 @@ class ViewRunner:
             self._running.add(job.key)
         try:
             outcome = self._compute(job)
-        except BaseException:
-            self._finish(job, future, _failed(f"view {job.view.name} failed", job.max_rows))
+        except BaseException as exc:
+            self._finish(job, future, self._hidden_failure(job, exc))
             raise
         self._finish(job, future, outcome)
 
@@ -418,7 +418,7 @@ class ViewRunner:
         log.info("%s: %d rows in %d ms", job.label, len(out), int((self.clock() - started) * 1000))
         return _Outcome(ViewResult(out, rows.truncated, None, job.max_rows), rows.types)
 
-    def _hidden_failure(self, job: _Job, exc: Exception) -> _Outcome:
+    def _hidden_failure(self, job: _Job, exc: BaseException) -> _Outcome:
         """The engine's or the transform's error goes to the log under a short id; the browser gets only the id,
         since the error text can name tables and quote values."""
         error_id = secrets.token_hex(4)

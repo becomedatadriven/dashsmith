@@ -71,8 +71,9 @@ class Refresher:
         return await asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
 
     def close(self) -> None:
-        """Take no more work; a refresh running finishes on its own."""
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        """Drop the work queued on the refresh threads and return once the work running there has finished, so the
+        stores can close under no write. Blocks: call it off the event loop."""
+        self._executor.shutdown(wait=True, cancel_futures=True)
 
     @property
     def queued(self) -> set[str]:

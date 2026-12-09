@@ -212,7 +212,8 @@ def create_app(
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             if refresher is not None:
-                refresher.close()
+                # Waits for a refresh or alert pass running now, so the stores close under no write.
+                await asyncio.to_thread(refresher.close)
             if runner is not None:
                 # Waits for the views running now, so the stores close under no query.
                 await asyncio.to_thread(runner.close)

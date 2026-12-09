@@ -369,3 +369,32 @@ def test_a_failing_transform_answers_no_exception_text(tmp_path):
         drain(c.app.state.refresher)
         body = c.get("/api/dashboards/explorer/views/by_state").json()
     assert re.fullmatch(r"view by_state failed \(error [0-9a-f]{8}\)", body["error"])
+
+
+def test_shutdown_waits_for_a_refresh_in_progress(tmp_path, caplog):
+    from dashsmith.stores.duckdb import DuckDBStore
+
+    folder = write_dashboard(tmp_path / "dashboards", "slow", queries={"rows": "SELECT 1 AS x"})
+    marker = tmp_path / "building"
+    (folder / "transforms").mkdir()
+    (folder / "transforms" / "t.py").write_text(
+        "import pathlib, time\n"
+        "INPUTS = ['rows']\n"
+        "def build(rows):\n"
+        f"    pathlib.Path({str(marker)!r}).touch()\n"
+        "    time.sleep(0.5)\n"
+        "    return [{'n': len(rows)}]\n"
+    )
+    with caplog.at_level("ERROR"), make_client(tmp_path, FakeSource({"SELECT 1 AS x": [{"x": 1}]})):
+        for _ in range(100):
+            if marker.exists():
+                break
+            time.sleep(0.02)
+        assert marker.exists()
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == []
+    store = DuckDBStore.open(tmp_path / "cache" / "dashsmith.duckdb")
+    try:
+        meta = store.meta("slow", "t")
+        assert meta.error is None and store.rows("slow", "t") == [{"n": 1}]
+    finally:
+        store.close()
