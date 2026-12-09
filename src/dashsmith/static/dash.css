@@ -431,3 +431,83 @@ kbd {
 .export-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .export-actions .primary { background: var(--color-fg); color: var(--color-bg); border-color: var(--color-fg); }
 .export-actions button:disabled { opacity: 0.45; cursor: default; }
+
+/* Filter bar: the filters declared in dashboard.yml, above the page; one control per row on a phone. */
+.filter-bar {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cds-gap-md) var(--cds-gap-lg);
+  padding: var(--cds-gap-md) 24px; border-bottom: 1px solid var(--color-border-line);
+  font-size: var(--cds-font-size-body); color: var(--color-fg);
+}
+.filter-bar .filter { display: grid; gap: var(--cds-gap-xs); min-width: 0; }
+.filter-bar .filter-label {
+  font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-weight: var(--cds-font-weight-medium);
+}
+.filter-bar .filter-input, .filter-bar .filter-select {
+  font: inherit; color: var(--color-fg); background: var(--color-panel); min-height: 32px; min-width: 0;
+  border: 1px solid var(--color-border-line); border-radius: 8px; padding: 4px 10px;
+}
+.filter-bar .filter-input { max-width: 100%; }
+.filter-bar input.filter-input[type="search"], .filter-bar input.filter-input[type="number"] { width: 180px; }
+.filter-bar .filter-select {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--cds-gap-sm);
+  min-width: 150px; max-width: 260px; cursor: pointer; text-align: left;
+}
+.filter-bar .filter-select:disabled { color: var(--color-fg-muted); cursor: default; }
+.filter-bar .filter-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.filter-bar .filter-chevron {
+  flex: none; width: 7px; height: 7px; margin: -3px 2px 0;
+  border: solid var(--color-fg-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.filter-bar .filter-select:hover, .filter-bar .filter-input:hover {
+  border-color: color-mix(in srgb, var(--color-fg) 25%, var(--color-border-line));
+}
+.filter-bar .filter-input:focus-visible, .filter-bar .filter-select:focus-visible,
+.filter-pop .filter-search:focus-visible, .filter-pop .filter-options:focus-visible, .filter-pop .pill-btn:focus-visible {
+  outline: 2px solid var(--color-accent); outline-offset: 1px;
+}
+.filter-bar .filter-range { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cds-gap-sm); }
+.filter-bar .filter-dates { display: flex; align-items: center; gap: var(--cds-gap-xs); color: var(--color-fg-muted); }
+.filter-bar .filter-dates[hidden] { display: none; }
+.filter-bar[aria-busy="true"] .filter-value { color: var(--color-fg-muted); }
+.filter-pop {
+  position: fixed; z-index: 40; display: grid; gap: var(--cds-gap-sm); padding: var(--cds-gap-sm);
+  background: var(--color-panel); color: var(--color-fg); border: 1px solid var(--color-border-line);
+  border-radius: var(--cds-radius); box-shadow: var(--cds-shadow-popover);
+  font-family: var(--font-anthropic-sans); font-size: var(--cds-font-size-body); line-height: 1.45;
+}
+.filter-pop .filter-search {
+  font: inherit; color: var(--color-fg); background: var(--color-bg); width: 100%;
+  border: 1px solid var(--color-border-line); border-radius: 8px; padding: 6px 10px;
+}
+.filter-pop .filter-options {
+  list-style: none; margin: 0; padding: 0; max-height: min(280px, 45vh); overflow-y: auto; outline: none;
+}
+.filter-pop .filter-options li {
+  position: relative; padding: 6px 10px 6px 32px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere;
+}
+.filter-pop .filter-options li::before {
+  content: ""; position: absolute; left: 10px; top: 50%; width: 14px; height: 14px; margin-top: -7px;
+  border: 1px solid color-mix(in srgb, var(--color-fg) 35%, transparent); border-radius: 4px;
+}
+.filter-pop .filter-options:not([aria-multiselectable]) li::before { border-radius: 50%; }
+.filter-pop .filter-options li[aria-selected="true"]::before {
+  background: var(--color-accent); border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 2px var(--color-panel);
+}
+.filter-pop .filter-options li:hover, .filter-pop .filter-options li.active {
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+}
+.filter-pop .filter-more { margin: 0; padding: 0 10px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.filter-pop .filter-more[hidden] { display: none; }
+.filter-pop .filter-pop-actions {
+  display: flex; justify-content: flex-end; padding-top: var(--cds-gap-sm); border-top: 1px solid var(--color-border-line);
+}
+.filter-pop .pill-btn:disabled { opacity: 0.45; }
+@media (max-width: 760px) { .filter-bar { padding: var(--cds-gap-md) 16px; } }
+@media (max-width: 640px) {
+  .filter-bar { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .filter-bar .filter-select, .filter-bar input.filter-input[type="search"],
+  .filter-bar input.filter-input[type="number"], .filter-bar select.filter-input { width: 100%; max-width: none; }
+  .filter-bar .filter-dates { flex: 1 1 100%; }
+  .filter-bar .filter-dates .filter-input { flex: 1; min-width: 0; }
+}

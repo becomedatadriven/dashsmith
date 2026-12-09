@@ -1,0 +1,7 @@
+<section id="dash-filters" class="filter-bar" aria-label="Filters">
+{% for f in dashboard.filters.values() %}
+  <div class="filter" data-filter="{{ f.name }}" data-type="{{ f.type }}"{% if f.multiple %} data-multiple{% endif %}{% if f.default is not none %} data-has-default{% endif %}>
+    <label class="filter-label" id="filter-{{ f.name }}-label" for="filter-{{ f.name }}">{{ f.label or f.name }}</label>
+  </div>
+{% endfor %}
+</section>

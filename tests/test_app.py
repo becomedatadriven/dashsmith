@@ -2,10 +2,12 @@ import json
 import logging
 import re
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from dashsmith import app as app_module
 from dashsmith.access import AccessError
 from dashsmith.app import create_app, isolate_scripts, static_version
 from dashsmith.config import AuthConfig, Settings
@@ -187,6 +189,28 @@ def test_dashboard_page_loads_export_js(client):
     page = client.get("/d/demo/").text
     assert "/static/export.js" in page
     assert page.index("/static/dash.js") < page.index("/static/export.js")
+
+
+def test_filter_bar_is_rendered_only_with_filters(tmp_path):
+    filters = {"supplier": {"type": "text", "label": "Supplier name"}, "period": {"type": "date-range"}}
+    write_dashboard(tmp_path / "dashboards", "plain")
+    write_dashboard(tmp_path / "dashboards", "filtered", filters=filters)
+    with make_client(tmp_path, FakeSource()) as c:
+        plain = c.get("/d/plain/").text
+        filtered = c.get("/d/filtered/").text
+    assert 'id="dash-filters"' not in plain
+    assert "/static/filters.js" not in plain
+    assert 'id="dash-filters"' in filtered
+    assert "Supplier name" in filtered
+    assert filtered.index('id="dash-filters"') < filtered.index('<main class="page">')
+    assert filtered.index("/static/dash.js") < filtered.index("/static/filters.js")
+
+
+def test_filter_styles_use_theme_variables():
+    css = (Path(app_module.__file__).parent / "static" / "dash.css").read_text()
+    rules = re.findall(r"[^{}]*\.filter[-\w]*[^{}]*\{[^}]*\}", css)
+    assert rules, "dash.css has no .filter-bar rules"
+    assert not [r for r in rules if re.search(r"#[0-9a-fA-F]{3,8}\b", r)]
 
 
 def test_export_off_marks_the_page(tmp_path):
