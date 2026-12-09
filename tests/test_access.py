@@ -369,6 +369,8 @@ def test_row_filter_unmatched_is_deny_or_all(tmp_path):
         ("    datasets: [d]\n    values: [ana@x.com]\n", "row_filters.route.values: must be a mapping"),
         ("    datasets: [d]\n    values: {}\n    other: 1\n", "row_filters.route: unknown key 'other'"),
         ("    datasets: [a/b/c]\n    values: {}\n", "row_filters.route.datasets: 'a/b/c'"),
+        ("    datasets: [Deliveries]\n    values: {}\n", "row_filters.route.datasets: 'Deliveries'"),
+        ("    datasets: [Explorer/d]\n    values: {}\n", "row_filters.route.datasets: 'Explorer/d'"),
     ],
 )
 def test_row_filter_shape_errors(tmp_path, body, message):

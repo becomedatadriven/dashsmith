@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from dashsmith import __version__
-from dashsmith.access import Access, load_access
+from dashsmith.access import Access, AccessError, load_access
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import FileStateStore
 from dashsmith.alerting.lifecycle import FIRING, InstanceState, NotFiring
@@ -175,6 +175,10 @@ def create_app(
                 set(store_config),
                 default_store,
             )
+            # A row filter naming no dataset would leave the dataset it meant unfiltered: the app does not start.
+            unknown = access.unknown_row_datasets(dashboards, not settings.only)
+            if unknown:
+                raise AccessError("access.yml: " + "\n".join(unknown))
             store = open_stores(settings, dashboards)
             app.state.stores = store
             runner = ViewRunner(
@@ -336,7 +340,8 @@ def create_app(
         return dashboard
 
     def dataset_state(request: Request, dashboard: Dashboard, name: str, meta: DatasetMeta | None = None) -> dict:
-        """The dataset's refresh state; `meta` is its metadata when the caller has read it already."""
+        """The dataset's refresh state, as the viewer may see it; `meta` is its metadata when the caller has read it
+        already."""
         refresher: Refresher = request.app.state.refresher
         if meta is None:
             meta = refresher.store.meta(dashboard.slug, name) or DatasetMeta(attempted_at="")
@@ -344,6 +349,9 @@ def create_app(
         stale_after = timedelta(hours=dashboard.datasets[name].stale_after_hours)
         stale = refreshed_at is None or now_utc() - datetime.fromisoformat(refreshed_at) > stale_after
         next_run = refresher.next_run(dashboard.slug, name)
+        # A person a row filter covers learns neither the dataset's row count nor its error text, which can quote
+        # values; the refresher logs the full error.
+        row_filtered = request.app.state.access.row_scope(viewer(request), dashboard.slug, name) is not None
         return {
             "name": name,
             "description": dashboard.datasets[name].description,
@@ -351,8 +359,8 @@ def create_app(
             "next_run": next_run.isoformat() if next_run else None,
             "refreshed_at": refreshed_at,
             "duration_ms": meta.duration_ms,
-            "rows": meta.row_count,
-            "error": meta.error,
+            "rows": None if row_filtered else meta.row_count,
+            "error": "the last refresh failed" if row_filtered and meta.error else meta.error,
             "stale": stale,
         }
 

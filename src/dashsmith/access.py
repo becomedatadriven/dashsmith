@@ -18,7 +18,8 @@ TOP_KEYS = {"admins", "groups", "spaces", "row_filters"}
 RULE_KEYS = {"allow", "deny", "export"}
 ROW_FILTER_KEYS = {"datasets", "values", "unmatched"}
 COLUMN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-DATASET_REF_RE = re.compile(r"^(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_]+$")
+# A dataset name, or `<dashboard>/<dataset>`, spelled as registry.SLUG_RE and registry.DATASET_RE allow.
+DATASET_REF_RE = re.compile(r"^(?:[a-z0-9][a-z0-9-]*/)?[a-z][a-z0-9_]*$")
 GROUP_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 EMAIL_RE = re.compile(r"^[^@\s*]+@[^@\s*]+\.[^@\s*]+$")
 DOMAIN_RE = re.compile(r"^@[^@\s*]+\.[^@\s*]+$")
@@ -193,6 +194,24 @@ class Access:
                 if columns:
                     out[(slug, name)] = columns
         return out
+
+    def unknown_row_datasets(self, dashboards: dict[str, Dashboard], every_dashboard: bool) -> list[str]:
+        """The `row_filters.<column> lists <entry>, which is no dataset` problems among `dashboards`. A
+        `<dashboard>/<dataset>` entry is checked when its dashboard is loaded, a bare name only when
+        `every_dashboard` says no dashboard was left out."""
+        problems = []
+        for row_filter in self.row_filters:
+            for listed in row_filter.datasets:
+                slug, _, name = listed.rpartition("/")
+                if slug:
+                    known = slug in dashboards and name in dashboards[slug].datasets
+                    checked = slug in dashboards or every_dashboard
+                else:
+                    known = any(name in d.datasets for d in dashboards.values())
+                    checked = every_dashboard
+                if checked and not known:
+                    problems.append(f"row_filters.{row_filter.column} lists {listed}, which is no dataset")
+        return problems
 
     def _show(self, entry: str, seen: tuple[str, ...] = ()) -> str:
         if entry not in self.groups or entry in seen:

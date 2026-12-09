@@ -2,6 +2,7 @@ from contextlib import contextmanager
 
 import pytest
 
+from dashsmith.access import AccessError
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.stores.duckdb import DuckDBStore
 from dashsmith.validate import validate
@@ -37,25 +38,32 @@ VIEWS = {
 PROXY = AuthConfig(mode="proxy", email_header="X-Email")
 
 
-def project(tmp_path, access=ACCESS, rows=ROWS, datasets=None):
+def project(tmp_path, access=ACCESS, rows=ROWS, datasets=None, stops=None, views=None):
+    """The explorer dashboard over `deliveries` (and `stops` when its rows are given), with access.yml."""
+    queries = {"deliveries": "SELECT deliveries"}
+    results = {"SELECT deliveries": rows}
+    if stops is not None:
+        queries["stops"] = "SELECT stops"
+        results["SELECT stops"] = stops
     folder = write_dashboard(
         tmp_path / "dashboards",
         "explorer",
-        queries={"deliveries": "SELECT deliveries"},
-        datasets=datasets or {"deliveries": {"serve": "query"}},
+        queries=queries,
+        datasets=datasets or {name: {"serve": "query"} for name in queries},
         filters=FILTERS,
     )
     (folder / "index.html").write_text("<div></div>")
     (folder / "views").mkdir()
-    for name, text in VIEWS.items():
+    for name, text in {**VIEWS, **(views or {})}.items():
         (folder / "views" / f"{name}.sql").write_text(text)
-    (tmp_path / "access.yml").write_text(access)
-    return FakeSource({"SELECT deliveries": rows})
+    if access is not None:
+        (tmp_path / "access.yml").write_text(access)
+    return FakeSource(results)
 
 
 @contextmanager
-def row_client(tmp_path, access=ACCESS, rows=ROWS):
-    fake = project(tmp_path, access, rows)
+def row_client(tmp_path, access=ACCESS, rows=ROWS, **kw):
+    fake = project(tmp_path, access, rows, **kw)
     with make_client(tmp_path, fake, auth=PROXY) as c:
         yield c
 
@@ -234,3 +242,108 @@ def test_validate_refuses_row_filters_without_auth(tmp_path, capsys):
     project(tmp_path)
     assert validate(settings(tmp_path, auth=AuthConfig()), []) == 1
     assert "row_filters needs auth: auth.mode is none" in capsys.readouterr().err
+
+
+STOPS = [{"route": "NORTE", "stop": "n1"}, {"route": "SUR", "stop": "s1"}, {"route": "CENTRO", "stop": "c1"}]
+JOINED = {"joined": "SELECT d.route, s.stop FROM deliveries d JOIN stops s ON d.route = s.route"}
+
+
+def test_a_view_joining_two_row_filtered_datasets_filters_both(tmp_path):
+    access = ACCESS.replace("[deliveries]", "[deliveries, stops]")
+    # Stops of every route, so a join that filtered only deliveries would still leak nothing: check stops alone too.
+    with row_client(tmp_path, access, stops=STOPS, views={**JOINED, "stops_only": "SELECT route FROM stops"}) as c:
+        drain(c.app.state.refresher)
+        assert routes_of(c, "ana@example.com", "joined") == ["CENTRO", "NORTE"]
+        assert routes_of(c, "x@north.example.com", "joined") == ["NORTE"]
+        assert routes_of(c, "x@north.example.com", "stops_only") == ["NORTE"]
+        assert routes_of(c, "stranger@example.com", "joined") == []
+        assert routes_of(c, "boss@example.com", "joined") == ["CENTRO", "NORTE", "SUR"]
+
+
+def test_a_row_filter_column_of_two_types_in_one_view_is_an_error(tmp_path):
+    access = ACCESS.replace("[deliveries]", "[deliveries, stops]")
+    stops = [{"route": 1, "stop": "n1"}]
+    views = {"joined": "SELECT d.route FROM deliveries d, stops s"}
+    with row_client(tmp_path, access, stops=stops, views=views) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/explorer/views/joined", headers={"X-Email": "ana@example.com"}).json()
+        boss = c.get("/api/dashboards/explorer/views/joined", headers={"X-Email": "boss@example.com"}).json()
+    assert body["status"] == "error" and body["rows"] == []
+    assert "row filter route has different types" in body["error"]
+    assert boss["status"] == "ok"
+
+
+@pytest.mark.parametrize("ref", ['"Deliveries"', "DELIVERIES", '"deliveries"', "main.deliveries"])
+def test_a_quoted_or_case_variant_reference_is_shadowed(tmp_path, ref):
+    with row_client(tmp_path, views={"variant": f"SELECT route FROM {ref}"}) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/explorer/views/variant", headers={"X-Email": "stranger@example.com"}).json()
+    # Either the shadow applies (no rows) or the view fails; it never reads the stored rows.
+    assert body["rows"] == []
+
+
+def test_a_service_token_entry_scopes_that_token(tmp_path):
+    access = ACCESS.replace("nobody@example.com: []", "nobody@example.com: []\n      9f2c.access: [SUR]")
+    with row_client(tmp_path, access) as c:
+        drain(c.app.state.refresher)
+        token = routes_of(c, "9f2c.access")
+        other = routes_of(c, "77aa.access")
+    assert token == ["SUR"]
+    assert other == []
+
+
+def test_data_stored_before_the_filter_existed_fails_closed(tmp_path):
+    rows = [{"kind": "a", "amount": 1}, {"kind": "b", "amount": 2}]
+    fake = project(tmp_path, None, rows)
+    with make_client(tmp_path, fake, auth=PROXY) as c:
+        drain(c.app.state.refresher)
+    (tmp_path / "access.yml").write_text(ACCESS)
+    with make_client(tmp_path, fake, auth=PROXY) as c:
+        drain(c.app.state.refresher)
+        assert c.app.state.stores.meta("explorer", "deliveries").row_count == 2
+        body = c.get("/api/dashboards/explorer/views/every_row", headers={"X-Email": "ana@example.com"}).json()
+        boss = c.get("/api/dashboards/explorer/views/every_row", headers={"X-Email": "boss@example.com"}).json()
+    assert body["status"] == "error" and body["rows"] == []
+    assert body["error"] == "dataset deliveries has no column route to filter rows by"
+    assert len(boss["rows"]) == 2
+
+
+@pytest.mark.parametrize("listed", ["Deliveries", "delivries", "explorer/Deliveries", "explorer/delivries"])
+def test_serve_refuses_a_row_filter_naming_no_dataset(tmp_path, listed):
+    fake = project(tmp_path, ACCESS.replace("[deliveries]", f"[{listed}]"))
+    with pytest.raises(AccessError, match="which is no dataset|neither a dataset name"):
+        with make_client(tmp_path, fake, auth=PROXY):
+            pass
+
+
+def test_serve_with_only_checks_the_entries_of_loaded_dashboards(tmp_path):
+    fake = project(tmp_path, ACCESS.replace("[deliveries]", "[deliveries, other/stops, explorer/stopz]"))
+    with pytest.raises(AccessError, match="row_filters.route lists explorer/stopz, which is no dataset"):
+        with make_client(tmp_path, fake, auth=PROXY, only=frozenset({"explorer"})):
+            pass
+
+
+def test_validate_with_slugs_checks_entries_of_those_dashboards(tmp_path, capsys):
+    project(tmp_path, ACCESS.replace("[deliveries]", "[deliveries, explorer/delivries, other/x, stopz]"))
+    assert validate(settings(tmp_path), ["explorer"]) == 1
+    err = capsys.readouterr().err
+    assert "row_filters.route lists explorer/delivries, which is no dataset" in err
+    assert "other/x" not in err and "stopz" not in err
+
+
+def test_state_api_hides_count_and_error_of_a_row_filtered_dataset(tmp_path):
+    with row_client(tmp_path) as c:
+        drain(c.app.state.refresher)
+        c.app.state.refresher.sources["warehouse"].results["SELECT deliveries"] = [{"kind": "SUR-secret"}]
+        c.post("/api/dashboards/explorer/refresh", headers={"X-Email": "boss@example.com"})
+        drain(c.app.state.refresher)
+        states = {
+            who: c.get("/api/dashboards/explorer", headers={"X-Email": who}).json()["datasets"][0]
+            for who in ("ana@example.com", "boss@example.com")
+        }
+        listed = c.get("/api/dashboards", headers={"X-Email": "ana@example.com"}).json()[0]["datasets"][0]
+    assert states["boss@example.com"]["rows"] == 3
+    assert "has no column 'route'" in states["boss@example.com"]["error"]
+    for state in (states["ana@example.com"], listed):
+        assert state["rows"] is None
+        assert state["error"] == "the last refresh failed"

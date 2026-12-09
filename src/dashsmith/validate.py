@@ -145,21 +145,19 @@ def view_problems(dashboard: Dashboard, store_config: dict[str, dict], default_s
 def row_filter_problems(
     access: Access, dashboards: dict[str, Dashboard], store_config: dict[str, dict], every_dashboard: bool
 ) -> list[str]:
-    """Row filters that cannot hold: a listed dataset served to the browser whole, one on a store that cannot filter
-    rows, and, when every dashboard is loaded, a listed name that is no dataset."""
+    """Row filters that cannot hold: a listed name that is no dataset (see Access.unknown_row_datasets), a listed
+    dataset served to the browser whole, and one on a store that cannot filter rows."""
     try:
         store_types = store_classes()
     except StoreConfigError:
         store_types = {}
-    problems = []
+    problems = access.unknown_row_datasets(dashboards, every_dashboard)
     for row_filter in access.row_filters:
         where = f"row_filters.{row_filter.column}"
         for listed in row_filter.datasets:
             found = [
                 (d, name) for d in dashboards.values() for name in d.datasets if listed in (name, f"{d.slug}/{name}")
             ]
-            if not found and every_dashboard:
-                problems.append(f"{where} lists {listed}, which is no dataset")
             for d, name in found:
                 dataset = d.datasets[name]
                 if dataset.serve == "browser":
