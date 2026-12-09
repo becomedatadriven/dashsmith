@@ -140,7 +140,7 @@ def test_dialect_type_names_and_scalars():
     assert DuckDBDialect().scalar("x", "float") == "CAST($x AS DOUBLE)"
     assert DuckDBDialect().scalar("x", "date") == "CAST($x AS DATE)"
     assert ClickHouseDialect().scalar("year", "int") == "{year:Nullable(Int64)}"
-    assert ClickHouseDialect().scalar("x", "date") == "{x:Nullable(Date)}"
+    assert ClickHouseDialect().scalar("x", "date") == "{x:Nullable(Date32)}"
     assert PostgresDialect().scalar("year", "int") == "CAST(%(year)s AS bigint)"
     assert PostgresDialect().scalar("x", "float") == "CAST(%(x)s AS double precision)"
 

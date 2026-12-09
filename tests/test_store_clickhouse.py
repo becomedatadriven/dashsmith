@@ -331,6 +331,27 @@ def test_clickhouse_dates_outside_1970_to_2149_read_back_as_written(ch_store):
     assert ch_store.rows("demo", "t") == rows
 
 
+def test_clickhouse_view_filters_by_dates_outside_1970_to_2149(ch_store):
+    rows = [{"d": "1950-01-01", "n": 1}, {"d": "1970-01-01", "n": 2}, {"d": "2200-06-01", "n": 3}]
+    meta = replace(ch_store, [rows], slug="explorer", dataset="days")
+    dialect = ch_store.dialect
+    types = {"d": ("date", False), "ds": ("date", True)}
+    shadow = Shadow("days", dialect.quote(table_name("explorer", "days")), tuple(c.name for c in meta.columns), ())
+
+    def run(sql, values):
+        translated = translate(sql, types, dialect)
+        composed = compose(translated.sql, [shadow], dialect, types)
+        params = dialect.bind({name: values.get(name) for name in translated.names}, types)
+        return ch_store.run_view(composed, params, max_rows=10, timeout_s=10, label="explorer/view:v").rows
+
+    assert run("SELECT n FROM days WHERE d = :d", {"d": "1950-01-01"}) == [{"n": 1}]
+    assert run("SELECT n FROM days WHERE d = :d", {"d": "2200-06-01"}) == [{"n": 3}]
+    assert run("SELECT n FROM days WHERE d IN :ds ORDER BY n", {"ds": ["1950-01-01", "2200-06-01"]}) == [
+        {"n": 1},
+        {"n": 3},
+    ]
+
+
 def test_clickhouse_empty_result_drops_the_table(ch_store):
     replace(ch_store, [[{"x": 1}]])
     meta = replace(ch_store, [[]])

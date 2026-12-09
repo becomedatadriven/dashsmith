@@ -136,7 +136,8 @@ class ClickHouseDialect:
 
     name = "clickhouse"
     lexer: Literal["standard", "clickhouse"] = "clickhouse"
-    TYPES: ClassVar[dict[str, str]] = {"int": "Int64", "float": "Float64", "string": "String", "date": "Date"}
+    # Dates bind as Date32, which holds every Date value and also years outside Date's 1970-2149.
+    TYPES: ClassVar[dict[str, str]] = {"int": "Int64", "float": "Float64", "string": "String", "date": "Date32"}
 
     def quote(self, ident: str) -> str:
         return "`" + ident.replace("\\", "\\\\").replace("`", "\\`") + "`"
