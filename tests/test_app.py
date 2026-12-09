@@ -160,6 +160,12 @@ X = {"X-Email": "x@acme.com"}
 FIONA = {"X-Email": "fiona@acme.com"}
 
 
+def test_dashboard_page_loads_export_js(client):
+    page = client.get("/d/demo/").text
+    assert "/static/export.js" in page
+    assert page.index("/static/dash.js") < page.index("/static/export.js")
+
+
 def test_export_off_marks_the_page(tmp_path):
     access = "spaces:\n  fin: {allow: [fiona@acme.com], export: false}\n"
     with proxy_client(project_with_spaces(tmp_path, access)) as c:

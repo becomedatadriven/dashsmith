@@ -149,4 +149,138 @@
   }
 
   window.dashExport = {columns, csv, xlsx, fileName};
+
+  const dash = window.dash;
+  if (typeof document === 'undefined' || !dash) return;
+
+  function save(bytes, name, type) {
+    const url = URL.createObjectURL(new Blob([bytes], {type}));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // Downloads the rows of a dataset or calc: `rows: 'all'` takes `all` instead of `name`.
+  function download(name, {format = 'csv', rows = 'shown', all, label} = {}) {
+    const source = rows === 'all' && all ? all : name;
+    const result = dash.data(source);
+    if (result.status !== 'ok') throw new Error(result.error || `${source} is ${result.status}`);
+    const data = result.data || [];
+    const file = fileName(dash.manifest.slug, label || name, format);
+    if (format === 'xlsx') {
+      save(xlsx(data, label || name), file, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    } else {
+      save(csv(data), file, 'text/csv;charset=utf-8');
+    }
+  }
+  dash.download = download;
+
+  let dialog = null;
+
+  function openDialog(el) {
+    const name = el.dataset.export;
+    const all = el.dataset.exportAll;
+    const label = el.dataset.exportName || name;
+    if (!dialog) {
+      dialog = document.createElement('dialog');
+      dialog.className = 'export-dialog';
+      dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+      document.body.append(dialog);
+    }
+    dialog.innerHTML = `
+      <form method="dialog" class="export-box">
+        <h2 class="export-title"></h2>
+        <fieldset><legend>File format</legend>
+          <label><input type="radio" name="format" value="csv" checked> CSV</label>
+          <label><input type="radio" name="format" value="xlsx"> XLSX</label>
+        </fieldset>
+        <fieldset class="export-rows"><legend>Rows</legend>
+          <label><input type="radio" name="rows" value="shown" checked> Shown</label>
+          <label><input type="radio" name="rows" value="all"> All</label>
+        </fieldset>
+        <p class="export-count"></p>
+        <div class="export-actions">
+          <button type="button" class="pill-btn" value="cancel">Cancel</button>
+          <button type="button" class="pill-btn primary" value="download">Download</button>
+        </div>
+      </form>`;
+    dialog.querySelector('.export-title').textContent = label;
+    if (!all) dialog.querySelector('.export-rows').hidden = true;
+    const form = dialog.querySelector('form');
+    const count = dialog.querySelector('.export-count');
+    const go = dialog.querySelector('[value="download"]');
+    const choice = () => ({format: form.format.value, rows: form.rows.value});
+    const update = () => {
+      const result = dash.data(choice().rows === 'all' && all ? all : name);
+      if (result.status === 'ok') {
+        const n = (result.data || []).length;
+        count.textContent = n === 1 ? '1 row' : `${n.toLocaleString()} rows`;
+        go.disabled = n === 0;
+      } else {
+        count.textContent = result.status === 'loading' ? 'The data is still loading.' : `Not available: ${result.error}`;
+        go.disabled = true;
+      }
+    };
+    form.addEventListener('change', update);
+    dialog.querySelector('[value="cancel"]').addEventListener('click', () => dialog.close());
+    go.addEventListener('click', () => {
+      try {
+        download(name, {...choice(), all, label});
+        dialog.close();
+      } catch (err) {
+        count.textContent = String(err.message || err);
+      }
+    });
+    update();
+    dialog.showModal();
+  }
+
+  function closeMenus() {
+    document.querySelectorAll('.export-pop').forEach((m) => m.remove());
+  }
+  document.addEventListener('click', (e) => { if (!e.target.closest('[data-export-ui]')) closeMenus(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
+
+  // One ⋯ button per data-export element; a draw that clears the element loses it, so this runs after every draw.
+  function attach() {
+    if (document.documentElement.hasAttribute('data-export-off')) return;
+    document.querySelectorAll('[data-export]:not([data-export-menu="none"])').forEach((el) => {
+      if (el.querySelector(':scope > .export-menu')) return;
+      if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+      el.classList.add('export-target');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'export-menu';
+      button.dataset.exportUi = '';
+      button.title = 'More';
+      button.setAttribute('aria-label', 'More');
+      button.setAttribute('aria-haspopup', 'menu');
+      button.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15" cy="10" r="1.6"/></svg>';
+      button.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = el.querySelector(':scope > .export-pop');
+        closeMenus();
+        if (open) return;
+        const pop = document.createElement('div');
+        pop.className = 'export-pop';
+        pop.dataset.exportUi = '';
+        pop.setAttribute('role', 'menu');
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.textContent = 'Download data';
+        item.addEventListener('click', () => { closeMenus(); openDialog(el); });
+        pop.append(item);
+        el.append(pop);
+        item.focus();
+      });
+      el.append(button);
+    });
+  }
+  dash.onData(attach);
+  document.addEventListener('DOMContentLoaded', attach);
 })();
