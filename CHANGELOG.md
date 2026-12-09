@@ -1,5 +1,12 @@
 # Unreleased
 
+- The alerts page links each alert to the code of its `check` on GitHub: the file that defines it, at the line
+  its definition starts. The link needs `repo_url`; `repo_ref` (default `main`) picks the branch, tag or commit,
+  and `repo_dir` gives the project folder's path inside the repository. See docs/alerts.md.
+- The alerts page shows each alert's description under its title, as plain text in paragraphs: `description:`
+  on its entry in `dashboard.yml`, else the docstring of `alerts/<name>.py`. `GET /api/dashboards/<folder>/alerts`
+  returns it as `description`. The scaffold's agent guide and alerts skill ask for a plain-language docstring on
+  every alert.
 - The Docker image installs the versions pinned in `uv.lock`, each checked against its hash, then the dashsmith
   wheel without dependencies, so it holds the versions CI tested.
 - CI, the release workflow, the demo export and the image build download packages through Aikido Safe Chain,

@@ -340,6 +340,7 @@ kbd {
 .chip-bad { color: var(--color-bad); background: color-mix(in srgb, var(--color-bad) 12%, transparent); }
 .chip-warn { color: var(--color-warn); background: color-mix(in srgb, var(--color-warn) 12%, transparent); }
 .chip-ok { color: var(--color-ok); background: color-mix(in srgb, var(--color-ok) 12%, transparent); }
+.alert-description { margin: var(--cds-gap-sm) 0 0; max-width: 72ch; }
 .alert-meta {
   display: flex; flex-wrap: wrap; gap: var(--cds-gap-xs) var(--cds-gap-lg);
   margin: var(--cds-gap-md) 0 0; font-size: var(--cds-font-size-caption);

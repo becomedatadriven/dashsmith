@@ -318,6 +318,76 @@ def test_alert_is_loaded_with_its_routing(tmp_path):
     assert alert.check(rows=[]) == []
 
 
+def test_alert_records_where_its_check_is_defined(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    path = write_alert(folder, "over_budget", ALERT)
+    alert = load(folder).alerts["over_budget"]
+    assert alert.source_file == path.resolve()
+    assert alert.source_line == 4
+
+
+def test_alert_check_from_a_helper_points_at_the_helper(tmp_path):
+    folder = alert_dashboard(tmp_path, slug="alert-source-helper")
+    helper = write_alert(folder, "_rules", "\n\ndef check(rows):\n    return []\n")
+    write_alert(folder, "over_budget", 'INPUTS = ["rows"]\nfrom ._rules import check\n')
+    alert = load(folder).alerts["over_budget"]
+    assert alert.source_file == helper.resolve()
+    assert alert.source_line == 3
+
+
+def test_alert_check_without_source_lines_points_at_the_file(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    path = write_alert(
+        folder,
+        "over_budget",
+        """
+        import functools
+
+        INPUTS = ["rows"]
+
+        def _check(rows, limit):
+            return []
+
+        check = functools.partial(_check, limit=3)
+        """,
+    )
+    alert = load(folder).alerts["over_budget"]
+    assert alert.source_file == path.resolve()
+    assert alert.source_line is None
+
+
+DOCUMENTED = '''
+    """Posts when a provider is over budget.
+
+    One message per provider."""
+
+    INPUTS = ["rows"]
+
+    def check(rows):
+        """What is firing now: one item per instance."""
+        return []
+'''
+
+
+def test_alert_description_is_the_module_docstring(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    write_alert(folder, "over_budget", DOCUMENTED)
+    alert = load(folder).alerts["over_budget"]
+    assert alert.description == "Posts when a provider is over budget.\n\nOne message per provider."
+
+
+def test_alert_description_in_dashboard_yml_wins(tmp_path):
+    folder = alert_dashboard(tmp_path, {"over_budget": {"notify": ["local"], "description": "  From the YAML.  "}})
+    write_alert(folder, "over_budget", DOCUMENTED)
+    assert load(folder).alerts["over_budget"].description == "From the YAML."
+
+
+def test_alert_description_ignores_the_check_docstring(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    write_alert(folder, "over_budget", DOCUMENTED.replace('"""Posts', 'X = """Posts'))
+    assert load(folder).alerts["over_budget"].description == ""
+
+
 def test_alert_defaults_and_now(tmp_path):
     folder = alert_dashboard(
         tmp_path, {"late": {"notify": ["local"]}, "quiet": {"notify": ["local"], "remind_every": "never"}}
@@ -356,6 +426,9 @@ def test_entry_without_file_is_error(tmp_path):
         ({"notify": ["local"], "owners": "a@example.com"}, "owners"),
         ({"notify": ["local"], "channel": "x"}, "unknown keys"),
         ("local", "mapping"),
+        ({"notify": ["local"], "description": ""}, "description of alert over_budget must"),
+        ({"notify": ["local"], "description": "   "}, "description of alert over_budget must"),
+        ({"notify": ["local"], "description": ["a"]}, "description of alert over_budget must"),
     ],
 )
 def test_bad_alert_entry_is_error(tmp_path, entry, message):

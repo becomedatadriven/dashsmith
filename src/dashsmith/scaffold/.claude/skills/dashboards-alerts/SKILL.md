@@ -24,6 +24,9 @@ with it.
 
 ```python
 # alerts/over_budget.py
+"""Posts when a cloud provider's projected spend for the current month is more than 10% over its budget, one
+message per provider. For the people who own the cloud budget."""
+
 INPUTS = ["budget"]
 TITLE = "Spend over budget"  # optional
 
@@ -47,6 +50,10 @@ def check(budget, *, now):  # `now`: optional keyword, an aware UTC datetime
     return items  # [] = all clear
 ```
 
+- **Always start the file with a plain-language module docstring**: what the alert watches, the threshold, and
+  who it is for. The alerts page shows it under the title, as the alert's description, to people who don't
+  read Python, so write it for them: no function names, no code. `check`'s docstring is for developers and is
+  not shown. `description:` on the entry in `dashboard.yml` replaces the docstring when set.
 - Return what is firing **now**. A key seen before and missing now resolves. Never return a key for "ok".
 - **Keys** are short, stable and readable: they appear in headlines and in the acknowledge link
   (`#<alert>/<key>`). Use `AWS`, `GCP`, not `bigquery-gcp` or a row id. Changing a key's spelling ends the old
@@ -101,8 +108,9 @@ notifiers:
   `[RESOLVED]` are replies; the first message is rewritten to the latest status. In Slack the color bar is red
   while firing, grey once acknowledged, green when resolved, amber for `[ERROR]`.
 - `/d/<folder>/alerts/` (the bell in the dashboard's top bar) lists the dashboard's alerts, their instances,
-  pending deliveries and the last 50 messages. A firing instance is acknowledged there, with a reason; that
-  stops reminders until it resolves.
+  pending deliveries and the last 50 messages. With `repo_url` in `dashsmith.yml`, each alert links to the code
+  of its `check` on GitHub (`repo_ref` and `repo_dir` say which branch and where the project sits). A firing
+  instance is acknowledged there, with a reason; that stops reminders until it resolves.
 - A failed input (or a dataset it is built from), `check` raising, or a malformed result is an **error**: one
   `[ERROR]`, states frozen, one `[ERROR CLEARED]` when it evaluates again.
 

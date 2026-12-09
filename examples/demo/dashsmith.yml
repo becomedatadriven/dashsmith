@@ -3,6 +3,8 @@
 # so it runs under `dashsmith serve` only; `dashsmith export` leaves it out of the static copy.
 title: dashsmith demo
 repo_url: https://github.com/becomedatadriven/dashsmith
+# The demo is examples/demo/ in that repository: the alerts page links to its alert's code there.
+repo_dir: examples/demo
 theme: auto
 
 dashboards_dir: dashboards

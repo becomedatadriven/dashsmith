@@ -39,7 +39,7 @@ DEFAULT_MAX_PER_MINUTE = 10
 VIEW_REF = re.compile(r"""dash\.view\(\s*['"]([A-Za-z0-9_]+)['"]""")
 # Staging tables are named <stored table>__staging, so no dataset name may end in it.
 STAGING_SUFFIX = "__staging"
-ALERT_KEYS = {"notify", "owners", "remind_every"}
+ALERT_KEYS = {"notify", "owners", "remind_every", "description"}
 DEFAULT_REMIND_EVERY = "24h"
 SPACE_KEYS = {"title", "description", "order"}
 DEFAULT_STALE_AFTER_HOURS = 30
@@ -102,6 +102,13 @@ class Alert:
     owners: tuple[str, ...] = ()
     # The STILL FIRING cadence; None sends no reminders.
     remind_every: timedelta | None = timedelta(hours=24)
+    # The file that defines `check` and the line of its definition; None when `check` has no source lines
+    # (a functools.partial, a callable object), and the file is then alerts/<name>.py.
+    source_file: Path | None = None
+    source_line: int | None = None
+    # What the alert checks and when it fires, for people who don't read the code: `description` in
+    # dashboard.yml, else the docstring of alerts/<name>.py; "" with neither. Blank lines separate paragraphs.
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -242,6 +249,9 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
         remind_every = parse_interval(remind)
     except ValueError as exc:
         raise DashboardError(f"{slug}: remind_every of alert {name}: {exc}") from exc
+    description = entry.get("description")
+    if description is not None and (not isinstance(description, str) or not description.strip()):
+        raise DashboardError(f"{slug}: description of alert {name} must be a non-empty string")
 
     module = _import(slug, path, "dashsmith_alerts_" + slug.replace("-", "_"))
     inputs = _inputs(module)
@@ -265,6 +275,10 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
         now = inspect.signature(check).parameters.get("now")
     except (TypeError, ValueError):
         now = None
+    source_file, source_line = _source(check, path)
+    if description is None:
+        # The module's docstring, never check's: that one is for whoever maintains the code.
+        description = module.__doc__ if isinstance(module.__doc__, str) else ""
     return Alert(
         name=name,
         title=title.strip(),
@@ -274,7 +288,23 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
         notify=tuple(n.strip() for n in notify),
         owners=tuple(o.strip() for o in owners),
         remind_every=remind_every,
+        source_file=source_file,
+        source_line=source_line,
+        description=inspect.cleandoc(description).strip(),
     )
+
+
+def _source(func: Callable, fallback: Path) -> tuple[Path, int | None]:
+    """The file that defines func and the line its definition starts on, or (fallback, None) when inspect finds
+    no source for it."""
+    try:
+        file = inspect.getsourcefile(func)
+        _, line = inspect.getsourcelines(func)
+    except (OSError, TypeError):
+        return fallback.resolve(), None
+    if not file:
+        return fallback.resolve(), None
+    return Path(file).resolve(), line
 
 
 def load_alerts(slug: str, folder: Path, entries: object, datasets: dict[str, Dataset]) -> dict[str, Alert]:

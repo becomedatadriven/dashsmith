@@ -86,7 +86,8 @@ another, and nothing is shared between them except dashsmith and its `dash` runt
 
 Alerts: a dashboard can have `alerts/<name>.py` checks over its datasets that notify through the notifiers in
 `dashsmith.yml`. For adding, changing, testing or debugging an alert, use the `dashboards-alerts` skill
-(`.claude/skills/dashboards-alerts/SKILL.md`).
+(`.claude/skills/dashboards-alerts/SKILL.md`). Every alert file starts with a plain-language module docstring:
+what it watches, the threshold, and who it is for. The alerts page shows it to people who don't read Python.
 
 ## Filters and large data: in the browser or on the server
 

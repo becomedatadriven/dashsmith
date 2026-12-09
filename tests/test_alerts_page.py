@@ -318,3 +318,90 @@ def test_pending_fire_shows_its_new_episode(tmp_path):
     assert gcp["summary"] == "GCP at 300"
     assert datetime.fromisoformat(gcp["firing_since"]) > old
     assert "retried on the next scheduler tick or evaluation" in html
+
+
+def source_links(html):
+    return re.findall(r'<a class="alert-source" href="([^"]*)"', html)
+
+
+def test_alerts_page_links_each_alert_to_its_source(tmp_path):
+    fake = project(tmp_path, [])
+    with client_for(tmp_path, fake, repo_url="https://github.com/acme/dash") as c:
+        settle(c)
+        html = c.get("/d/cloud-costs/alerts/").text
+    assert source_links(html) == [
+        "https://github.com/acme/dash/blob/main/dashboards/cloud-costs/alerts/over_budget.py#L5"
+    ]
+    assert "over_budget.py:5" in html
+
+
+def test_alerts_page_has_no_source_link_without_repo_url(tmp_path):
+    fake = project(tmp_path, [])
+    with client_for(tmp_path, fake) as c:
+        settle(c)
+        html = c.get("/d/cloud-costs/alerts/").text
+    assert source_links(html) == []
+    assert "alert-source" not in html
+
+
+def test_source_link_uses_repo_ref_and_repo_dir(tmp_path):
+    fake = project(tmp_path, [], space="finance")
+    with client_for(
+        tmp_path, fake, repo_url="https://github.com/acme/mono/", repo_ref="release/2026", repo_dir="analytics"
+    ) as c:
+        settle(c)
+        html = c.get("/d/cloud-costs/alerts/").text
+    assert source_links(html) == [
+        "https://github.com/acme/mono/blob/release/2026/analytics/dashboards/finance/cloud-costs/alerts/over_budget.py#L5"
+    ]
+
+
+def test_source_link_is_escaped(tmp_path):
+    fake = project(tmp_path, [])
+    with client_for(tmp_path, fake, repo_url='https://github.com/acme/dash"><b>x', repo_ref="a&b#c") as c:
+        settle(c)
+        html = c.get("/d/cloud-costs/alerts/").text
+    assert source_links(html) == [
+        "https://github.com/acme/dash&#34;&gt;&lt;b&gt;x/blob/a%26b%23c/dashboards/cloud-costs/alerts/over_budget.py#L5"
+    ]
+    assert '"><b>x' not in html
+
+
+def descriptions(html):
+    return re.findall(r'<p class="alert-description">(.*?)</p>', html, re.S)
+
+
+def test_alerts_page_shows_the_description_in_paragraphs_escaped(tmp_path):
+    fake = project(tmp_path, [])
+    path = tmp_path / "dashboards" / "cloud-costs" / "alerts" / "over_budget.py"
+    path.write_text('"""Posts when spend > budget & <b>rises</b>.\n\nFor the finance team."""\n' + path.read_text())
+    with client_for(tmp_path, fake) as c:
+        settle(c)
+        html = c.get("/d/cloud-costs/alerts/").text
+        api = c.get("/api/dashboards/cloud-costs/alerts").json()
+    assert descriptions(html) == [
+        "Posts when spend &gt; budget &amp; &lt;b&gt;rises&lt;/b&gt;.",
+        "For the finance team.",
+    ]
+    assert api["alerts"][0]["description"] == "Posts when spend > budget & <b>rises</b>.\n\nFor the finance team."
+
+
+def test_alerts_page_shows_no_description_without_one(tmp_path):
+    fake = project(tmp_path, [])
+    with client_for(tmp_path, fake) as c:
+        settle(c)
+        html = c.get("/d/cloud-costs/alerts/").text
+        api = c.get("/api/dashboards/cloud-costs/alerts").json()
+    assert descriptions(html) == []
+    assert "alert-description" not in html
+    assert api["alerts"][0]["description"] == ""
+
+
+def test_alerts_page_prefers_the_dashboard_yml_description(tmp_path):
+    fake = project(tmp_path, [], description="Fires above 100 per provider.")
+    path = tmp_path / "dashboards" / "cloud-costs" / "alerts" / "over_budget.py"
+    path.write_text('"""From the module."""\n' + path.read_text())
+    with client_for(tmp_path, fake) as c:
+        settle(c)
+        html = c.get("/d/cloud-costs/alerts/").text
+    assert descriptions(html) == ["Fires above 100 per provider."]

@@ -9,8 +9,9 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import quote
 
 import yaml
 
@@ -18,6 +19,8 @@ ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 TOP_KEYS = {
     "title",
     "repo_url",
+    "repo_ref",
+    "repo_dir",
     "theme",
     "dashboards_dir",
     "cache_dir",
@@ -90,6 +93,10 @@ class Settings:
     root: Path
     title: str = "Dashboards"
     repo_url: str = ""
+    # The branch, tag or commit source links point at, and the project folder's path inside the repository
+    # ("" when dashsmith.yml is at the repository's root).
+    repo_ref: str = "main"
+    repo_dir: str = ""
     # The theme a person sees until they pick one: auto (the system's), light or dark.
     theme: str = "auto"
     dashboards_dir: Path = Path("dashboards")
@@ -113,6 +120,34 @@ class Settings:
     view_cache_rows: int = 500_000
     # Restricts the app to these dashboards (folder names); empty is all.
     only: frozenset[str] = frozenset()
+
+    def source_url(self, file: Path | None, line: int | None) -> str:
+        """The page showing `file` (at `line`, when given) in the project's repository, in GitHub's URL shape
+        `<repo_url>/blob/<repo_ref>/<repo_dir>/<path>#L<line>`. Empty without repo_url, or for a file outside the
+        project folder."""
+        if not self.repo_url or file is None:
+            return ""
+        try:
+            relative = file.resolve().relative_to(self.root.resolve())
+        except ValueError:
+            return ""
+        path = "/".join(p for p in (self.repo_dir, relative.as_posix()) if p)
+        url = f"{self.repo_url.rstrip('/')}/blob/{quote(self.repo_ref, safe='/')}/{quote(path, safe='/')}"
+        return f"{url}#L{line}" if line else url
+
+
+def repo_settings(raw: dict, path: Path) -> dict[str, str]:
+    """repo_ref and repo_dir of dashsmith.yml, checked; repo_dir without leading or trailing slashes."""
+    ref = raw.get("repo_ref", Settings.repo_ref)
+    if not isinstance(ref, str) or not ref.strip() or any(c.isspace() for c in ref.strip()):
+        raise ConfigError(f"{path}: repo_ref must be a branch, tag or commit name, e.g. main")
+    folder = raw.get("repo_dir") or ""
+    if not isinstance(folder, str):
+        raise ConfigError(f"{path}: repo_dir must be the project folder's path inside the repository, e.g. analytics")
+    parts = [p for p in PurePosixPath(folder.strip().strip("/")).parts if p != "."]
+    if ".." in parts:
+        raise ConfigError(f"{path}: repo_dir must be a path inside the repository, without '..'")
+    return {"repo_ref": ref.strip(), "repo_dir": "/".join(parts)}
 
 
 def resolve_store_paths(options: dict, root: Path) -> dict:
@@ -230,6 +265,7 @@ def load_settings(
         root=root,
         title=str(raw.get("title") or Settings.title),
         repo_url=str(raw.get("repo_url") or ""),
+        **repo_settings(raw, path),
         theme=theme,
         dashboards_dir=(root / str(raw.get("dashboards_dir", "dashboards"))).resolve(),
         # DASHSMITH_CACHE_DIR wins over the file: the container image points it at its /data volume.
