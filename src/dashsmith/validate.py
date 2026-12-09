@@ -211,20 +211,31 @@ def row_filtered(access: Access, dashboards: dict[str, Dashboard]) -> list[tuple
     return out
 
 
-def shadowing_problems(access: Access, dashboards: dict[str, Dashboard], stores: Stores) -> list[str]:
+def shadowing_problems(
+    access: Access, dashboards: dict[str, Dashboard], stores: Stores, settings: Settings, store_config: dict[str, dict]
+) -> list[str]:
     """Each store backing a row-filtered dataset on which a CTE does not hide the table it is named after (see
-    Store.check_shadowing): row filters are unsupported there. A store `validate --run` opened is probed itself,
-    every other one through the in-memory DuckDB that stands in for it."""
+    Store.check_shadowing): row filters are unsupported there. The configured store itself answers: a warehouse
+    store `validate --run` opened is asked directly, a DuckDB store through the in-memory stand-in (DuckDB probes in
+    memory either way, so its file stays closed), and any other store is opened for the check and closed after."""
     names = {d.datasets[name].store: None for d, name in row_filtered(access, dashboards)}
     problems = []
     for name in names:
         store = stores.stores.get(name)
         if store is None:
             continue
-        probed = store.store if isinstance(store, ValidationStore) else store
         try:
-            reason = probed.check_shadowing()
-        except StoreError as exc:
+            if isinstance(store, ValidationStore):
+                reason = store.store.check_shadowing()
+            elif store_config.get(name, {}).get("type") == "duckdb":
+                reason = store.check_shadowing()
+            else:
+                opened = build_stores({name: store_config[name]}, root=settings.root, cache_dir=settings.cache_dir)
+                try:
+                    reason = opened[name].check_shadowing()
+                finally:
+                    opened[name].close()
+        except (StoreError, StoreConfigError) as exc:
             reason = str(exc)
         if reason is not None:
             problems.append(f"row_filters are unsupported on store {name}: {reason}")
@@ -526,7 +537,7 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
                 max_rows=settings.view_max_rows,
                 timeout_s=settings.view_timeout_s,
             )
-            for problem in shadowing_problems(access, dashboards, stores):
+            for problem in shadowing_problems(access, dashboards, stores, settings, store_config):
                 print(problem, file=sys.stderr)
                 ok = False
         for d in dashboards.values():

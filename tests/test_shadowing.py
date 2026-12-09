@@ -130,6 +130,67 @@ def test_a_dataset_named_like_a_stored_table_is_read_by_its_name(tmp_path, capsy
     assert validate(project_settings(tmp_path), []) == 0, capsys.readouterr().err
 
 
+def test_view_naming_a_staging_table_is_refused(tmp_path, capsys):
+    fake = stored_table_project(tmp_path, "SELECT * FROM demo__deliveries__staging")
+    assert validate(project_settings(tmp_path), []) == 1
+    message = "view x names the stored table demo__deliveries__staging; use the dataset name deliveries"
+    assert f"demo: {message}" in capsys.readouterr().err
+    with make_client(tmp_path, fake) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/demo/views/x").json()
+    assert body["status"] == "error"
+    assert body["error"] == message
+
+
+def two_dashboards_sharing_a_name(tmp_path, sql: str) -> FakeSource:
+    """Dashboard demo with a dataset named other__secret and view x reading `sql`; dashboard other with a dataset
+    secret, whose stored table is other__secret."""
+    folder = write_dashboard(
+        tmp_path / "dashboards",
+        "demo",
+        queries={"other__secret": "SELECT mine"},
+        datasets={"other__secret": {"serve": "query"}},
+    )
+    (folder / "index.html").write_text("<div></div>")
+    (folder / "views").mkdir()
+    (folder / "views" / "x.sql").write_text(sql)
+    folder = write_dashboard(
+        tmp_path / "dashboards", "other", queries={"secret": "SELECT secret"}, datasets={"secret": {"serve": "query"}}
+    )
+    (folder / "index.html").write_text("<div></div>")
+    return FakeSource({"SELECT mine": [{"x": 1}], "SELECT secret": [{"x": 1}, {"x": 2}]})
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT count(*) AS n FROM main.other__secret",
+        'SELECT count(*) AS n FROM "main" . "other__secret"',
+        "SELECT count(*) AS n FROM query_table('other__secret')",
+    ],
+    ids=["qualified", "quoted-qualified", "in-a-string"],
+)
+def test_a_dataset_named_like_another_stored_table_is_refused_unless_unqualified(tmp_path, capsys, sql):
+    fake = two_dashboards_sharing_a_name(tmp_path, sql)
+    assert validate(project_settings(tmp_path), []) == 1
+    message = "view x names the stored table other__secret; use the dataset name secret"
+    assert f"demo: {message}" in capsys.readouterr().err
+    with make_client(tmp_path, fake) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/demo/views/x").json()
+    assert body["status"] == "error"
+    assert body["error"] == message
+
+
+def test_a_dataset_named_like_another_stored_table_reads_its_own_rows(tmp_path, capsys):
+    fake = two_dashboards_sharing_a_name(tmp_path, "SELECT count(*) AS n FROM other__secret -- main.x")
+    assert validate(project_settings(tmp_path), []) == 0, capsys.readouterr().err
+    with make_client(tmp_path, fake) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/demo/views/x").json()
+    assert body["status"] == "ok" and body["rows"] == [{"n": 1}]
+
+
 def test_direct_tables_matches_every_spelling_of_a_name():
     tables = {"demo__deliveries", "demo__d"}
     assert direct_tables("SELECT * FROM `demo__deliveries`", tables) == ["demo__deliveries"]
@@ -161,6 +222,38 @@ class NoShadowStore(DuckDBStore):
 def test_row_filters_on_a_store_without_shadowing_is_a_validate_error(tmp_path, monkeypatch, capsys):
     fake = row_project(tmp_path)
     fake_entry_point(monkeypatch, NoShadowStore)
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    settings = Settings(
+        root=tmp_path,
+        dashboards_dir=tmp_path / "dashboards",
+        cache_dir=tmp_path / "cache",
+        default_source="warehouse",
+        sources={"warehouse": {"type": "fake"}},
+        stores={"wh": {"type": "noshadow"}},
+        default_store="wh",
+        auth=PROXY,
+    )
+    assert validate(settings, [], run=True) == 1
+    assert "row_filters are unsupported on store wh: no CTEs" in capsys.readouterr().err
+
+
+class NoShadowNoDropStore(DuckDBStore):
+    """An in-memory DuckDB store, registered by a plugin, that cannot drop datasets and whose CTEs do not hide
+    tables."""
+
+    type = "noshadow"
+
+    @classmethod
+    def from_config(cls, name, options, *, root, cache_dir):
+        return cls.open(None, name=name)
+
+    def check_shadowing(self):
+        return "no CTEs"
+
+
+def test_row_filters_on_a_store_without_drop_or_shadowing_is_a_validate_error(tmp_path, monkeypatch, capsys):
+    fake = row_project(tmp_path)
+    fake_entry_point(monkeypatch, NoShadowNoDropStore)
     monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
     settings = Settings(
         root=tmp_path,
