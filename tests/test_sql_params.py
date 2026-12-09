@@ -264,3 +264,67 @@ def test_postgres_runs_translated_and_composed_sql():
 def test_stores_name_their_dialect():
     assert isinstance(DuckDBStore.dialect, DuckDBDialect)
     assert "dialect" in Store.__annotations__
+
+
+DIALECTS = [DuckDBDialect(), ClickHouseDialect(), PostgresDialect()]
+MULTI_FORM = "multi-select :state must be written <column> IN :state"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WHERE NOT col IN :state",
+        "WHERE NOT (col) NOT IN :state",
+        "WHERE a || b IN :state",
+        "WHERE x = 1 + col IN :state",
+        "WHERE 'a' col IN :state",
+    ],
+)
+def test_an_operator_before_the_in_expression_is_refused(sql):
+    with pytest.raises(ParamError, match=re.escape(MULTI_FORM)):
+        translate(sql, TYPES, DuckDBDialect())
+
+
+@pytest.mark.parametrize(
+    ("sql", "expr"),
+    [
+        ("SELECT col IN :state", "col"),
+        ("WHERE a = 1 AND col IN :state", "col"),
+        ("WHERE a = 1 OR (col) IN :state", "(col)"),
+        ("SELECT count(*) FILTER (WHERE col IN :state)", "col"),
+        ("SELECT f(1, col IN :state)", "col"),
+        ("SELECT CASE WHEN col IN :state THEN 1 END", "col"),
+        ("FROM a JOIN b ON b.col IN :state", "b.col"),
+        ("GROUP BY 1 HAVING max(col) IN :state", "max(col)"),
+    ],
+)
+def test_in_expression_boundaries_that_are_allowed(sql, expr):
+    assert [u.expr for u in scan(sql)] == [expr]
+
+
+def test_a_parameter_inside_the_in_expression_is_refused():
+    with pytest.raises(ParamError, match=re.escape(":year cannot be used inside the expression before IN :state")):
+        translate("WHERE coalesce(region, :year) IN :state", TYPES, DuckDBDialect())
+
+
+@pytest.mark.parametrize("dialect", DIALECTS, ids=lambda d: d.name)
+def test_block_comments_nest(dialect):
+    assert scan("SELECT /* a /* b */ :state */ 1 WHERE y = :year", dialect)[0].name == "year"
+    sql = "SELECT /* /* */ it's */ ':year' AS q WHERE y = :year"
+    t = translate(sql, TYPES, dialect)
+    assert t.names == ("year",)
+    assert "':year'" in t.sql
+
+
+@pytest.mark.parametrize("dialect", DIALECTS, ids=lambda d: d.name)
+def test_a_cast_before_in_is_part_of_the_expression(dialect):
+    t = translate("WHERE col::text IN :state AND (a)::varchar(10) NOT IN :state", TYPES, dialect)
+    assert dialect.in_list("col::text", "state", "string", False) in t.sql
+    assert dialect.in_list("(a)::varchar(10)", "state", "string", True) in t.sql
+
+
+def test_duckdb_runs_a_cast_before_in():
+    con = duckdb.connect()
+    t = translate("SELECT x FROM range(3) t(x) WHERE x::VARCHAR IN :state ORDER BY x", TYPES, DuckDBDialect())
+    assert con.execute(t.sql, DuckDBDialect().bind({"state": ["1"]}, TYPES)).fetchall() == [(1,)]
+    assert len(con.execute(t.sql, DuckDBDialect().bind({"state": []}, TYPES)).fetchall()) == 3

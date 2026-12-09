@@ -21,6 +21,8 @@ _KEYWORDS = frozenset(
     "THEN USING VALUES WHEN WHERE WITH".split()
 )
 
+_OPENS_CONDITION = frozenset({"AND", "OR", "WHERE", "WHEN", "ON", "HAVING", "SELECT"})
+
 
 class ParamError(ValueError):
     """View SQL whose `:name` parameters cannot be translated; the message names the parameter."""
@@ -78,6 +80,21 @@ def _quoted_end(sql: str, i: int, quote: str, backslash: bool) -> int:
     return n
 
 
+def _block_comment_end(sql: str, i: int) -> int:
+    """The end of the block comment opening at i; comments nest. Unterminated, it runs to the end."""
+    depth, j, n = 0, i, len(sql)
+    while j < n:
+        if sql.startswith("/*", j):
+            depth, j = depth + 1, j + 2
+        elif sql.startswith("*/", j):
+            depth, j = depth - 1, j + 2
+            if depth == 0:
+                return j
+        else:
+            j += 1
+    return n
+
+
 def _uses_clickhouse_lexing(dialect: Dialect | None) -> bool:
     return dialect is not None and dialect.lexer == "clickhouse"
 
@@ -86,7 +103,7 @@ def lex(sql: str, dialect: Dialect | None = None) -> list[Token]:
     """The tokens of `sql`, left to right, covering every character.
 
     Strings are `'…'` (with `''`), `E'…'` (with backslash escapes) and `$tag$…$tag$`; quoted names are `"…"`;
-    comments are `-- …` and `/* … */`. With ClickHouse lexing, strings and quoted names also take backslash
+    comments are `-- …` and `/* … */`, which nest. With ClickHouse lexing, strings and quoted names also take backslash
     escapes, backticks quote names, and `# ` and `#!` start comments. `::` is a cast; `:name` is a parameter
     unless an identifier character touches it on either side (`a[1:n]`, `{x:String}`).
     """
@@ -106,9 +123,7 @@ def lex(sql: str, dialect: Dialect | None = None) -> list[Token]:
             j = sql.find("\n", i)
             j = n if j < 0 else j
         elif sql.startswith("/*", i):
-            kind = "comment"
-            j = sql.find("*/", i + 2)
-            j = n if j < 0 else j + 2
+            kind, j = "comment", _block_comment_end(sql, i)
         elif ch == "'":
             prev = out[-1] if out else None
             escaped = prev is not None and prev.kind == "word" and prev.end == i and prev.text in ("e", "E")
@@ -167,7 +182,14 @@ def _chain_start(code: list[Token], k: int) -> int:
 
 def _expr_start(code: list[Token], k: int) -> int | None:
     """The first token of the expression ending at code[k]: a dotted name, or a balanced `( … )` with an
-    optional function name touching it. None when code[k] ends neither."""
+    optional function name touching it, each optionally cast with `::type`. None when code[k] ends neither."""
+    start = _operand_start(code, k)
+    while start is not None and start >= 2 and _is_punct(code[start - 1], "::"):
+        start = _operand_start(code, start - 2)
+    return start
+
+
+def _operand_start(code: list[Token], k: int) -> int | None:
     if _is_punct(code[k], ")"):
         depth = 0
         for p in range(k, -1, -1):
@@ -187,9 +209,23 @@ def _expr_start(code: list[Token], k: int) -> int | None:
     return None
 
 
+def _opens_condition(code: list[Token], k: int) -> bool:
+    """Whether a condition may start at code[k]: at the start of the SQL, or after `(`, `,` or a word that
+    introduces one. Anything else (`NOT`, an operator, a value) would bind to the rewritten predicate."""
+    if k == 0:
+        return True
+    before = code[k - 1]
+    if before.kind == "punct":
+        return before.text in ("(", ",")
+    return before.kind == "word" and before.text.upper() in _OPENS_CONDITION
+
+
 def scan(sql: str, dialect: Dialect | None = None) -> list[ParamUse]:
     """Every `:name` parameter of `sql` outside literals, quoted names and comments, in order. `dialect` picks
-    the lexing rules (see lex); None lexes standard SQL."""
+    the lexing rules (see lex); None lexes standard SQL.
+
+    An `IN` use whose `<expr>` is not a whole condition (it follows `NOT` or an operator) has an empty expr.
+    Raises ParamError for a parameter inside the `<expr>` of an `IN` use."""
     code = [t for t in lex(sql, dialect) if t.kind not in _SKIPPED]
     uses = []
     for k, token in enumerate(code):
@@ -202,9 +238,14 @@ def scan(sql: str, dialect: Dialect | None = None) -> list[ParamUse]:
             if negated:
                 at -= 1
             first = _expr_start(code, at - 1) if at else None
+            if first is not None and not _opens_condition(code, first):
+                first = None
             if first is None:
                 uses.append(ParamUse(name, code[at].start, token.end, True, negated, ""))
             else:
+                for inner in code[first:at]:
+                    if inner.kind == "param":
+                        raise ParamError(f"{inner.text} cannot be used inside the expression before IN :{name}")
                 start, end = code[first].start, code[at - 1].end
                 uses.append(ParamUse(name, start, token.end, True, negated, sql[start:end]))
             continue
@@ -224,8 +265,8 @@ def translate(sql: str, types: dict[str, tuple[ValueType, bool]], dialect: Diale
 
     A single value becomes a typed scalar. A multi-select is written `<expr> IN :name` or `<expr> NOT IN :name`
     and becomes a predicate that is TRUE when the bound list is empty. The text around the parameters passes
-    through the dialect's escape_text. Raises ParamError for an undeclared name, a multi-select outside `IN` or
-    in `IN (:name)`, and a single value after `IN`.
+    through the dialect's escape_text. Raises ParamError for an undeclared name, a multi-select outside `IN`, in
+    `IN (:name)` or after `NOT <expr>` or an operator, and a single value after `IN`.
     """
     parts: list[str] = []
     names: dict[str, None] = {}
