@@ -160,6 +160,21 @@ X = {"X-Email": "x@acme.com"}
 FIONA = {"X-Email": "fiona@acme.com"}
 
 
+def test_dashboard_page_loads_export_js(client):
+    page = client.get("/d/demo/").text
+    assert "/static/export.js" in page
+    assert page.index("/static/dash.js") < page.index("/static/export.js")
+
+
+def test_export_off_marks_the_page(tmp_path):
+    access = "spaces:\n  fin: {allow: [fiona@acme.com], export: false}\n"
+    with proxy_client(project_with_spaces(tmp_path, access)) as c:
+        budget = c.get("/d/budget/", headers=FIONA).text
+        infra = c.get("/d/infra/", headers=FIONA).text
+    assert "data-export-off" in budget
+    assert "data-export-off" not in infra
+
+
 def test_refused_page_matches_missing_page(tmp_path):
     with proxy_client(project_with_spaces(tmp_path)) as c:
         refused, missing = c.get("/d/budget/", headers=X), c.get("/d/nope/", headers=X)

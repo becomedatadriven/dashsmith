@@ -395,3 +395,39 @@ kbd {
   .alert-card, .alert-events { padding: var(--cds-pad-md); }
   .alert-events li { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+/* Download data: the ⋯ button on data-export elements, its menu and the dialog. */
+.export-menu {
+  position: absolute; top: 6px; right: 6px; z-index: 3; width: 28px; height: 28px; padding: 4px;
+  display: grid; place-items: center; opacity: 0; transition: opacity 0.12s;
+  background: var(--color-panel); color: var(--color-fg-muted);
+  border: 1px solid var(--color-border-line); border-radius: 8px; cursor: pointer;
+}
+.export-menu svg { width: 16px; height: 16px; fill: currentColor; }
+.export-target:hover > .export-menu, .export-target:focus-within > .export-menu, .export-menu:focus-visible { opacity: 1; }
+@media (hover: none) { .export-menu { opacity: 1; } }
+.export-pop {
+  position: fixed; z-index: 40; min-width: 160px; padding: 4px;
+  background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: 10px;
+  box-shadow: var(--cds-shadow-popover);
+}
+.export-pop button {
+  display: block; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: 6px;
+  font: inherit; color: var(--color-fg); background: transparent; cursor: pointer;
+}
+.export-pop button:hover, .export-pop button:focus-visible { background: color-mix(in srgb, var(--color-accent) 14%, transparent); outline: none; }
+.export-dialog {
+  padding: 0; border: 1px solid var(--color-border-line); border-radius: 12px; box-shadow: var(--cds-shadow-popover);
+  background: var(--color-panel); color: var(--color-fg); width: min(380px, calc(100vw - 32px));
+}
+.export-dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+.export-box { display: grid; gap: 14px; padding: 18px 20px; margin: 0; }
+.export-title { margin: 0; font-size: 17px; font-weight: var(--cds-font-weight-medium); }
+.export-box fieldset { display: flex; gap: 16px; margin: 0; padding: 0; border: 0; }
+.export-box fieldset[hidden] { display: none; }
+.export-box legend { padding: 0 0 6px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.export-box label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.export-count { margin: 0; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.export-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.export-actions .primary { background: var(--color-fg); color: var(--color-bg); border-color: var(--color-fg); }
+.export-actions button:disabled { opacity: 0.45; cursor: default; }

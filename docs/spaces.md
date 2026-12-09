@@ -100,6 +100,9 @@ A rule is a list (short for `allow`) or a mapping with `allow`, `deny` or both. 
 - `default` takes a rule like any other space. A project that serves outside people puts a `deny` on it, or its
   internal dashboards are open to them.
 - A key under `spaces` that matches no space folder is an error, so a typo cannot leave the real space open.
+- `export: false` in a rule hides the automatic ⋯ Download data button on the space's dashboards, for everyone but admins
+  (`finance: {allow: [data], export: false}`). It is a convenience, not a boundary: whoever opens a dashboard
+  can still read its datasets. A rule with only `export: false` restricts no one.
 
 ### Outside users
 

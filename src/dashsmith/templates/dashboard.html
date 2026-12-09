@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme-default="{{ theme_default }}" data-base="{{ base }}"{% if static_site %} data-static{% endif %}>
+<html lang="en" data-theme-default="{{ theme_default }}" data-base="{{ base }}"{% if static_site %} data-static{% endif %}{% if not export_allowed %} data-export-off{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,6 +11,7 @@
 <script id="dash-manifest" type="application/json">{{ manifest | safe }}</script>
 <script id="dash-index" type="application/json">{{ index | safe }}</script>
 <script src="{{ static('dash.js') }}"></script>
+<script src="{{ static('export.js') }}"></script>
 <script src="{{ static('chrome.js') }}" defer></script>
 <script src="{{ static('nav.js') }}" defer></script>
 </head>

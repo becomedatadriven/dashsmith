@@ -18,9 +18,38 @@ under the top bar, full width, with [d3 v7](https://d3js.org) and `dash` already
 | `dash.manifest` | `{slug, datasets}` |
 | `dash.api(path)` | the URL of an API path, e.g. `dash.api('dashboards/sales')`, on the server or in a static copy |
 | `dash.isStatic` | true on a static copy made by `dashsmith export`: nothing refreshes and there are no alerts |
+| `dash.download(name, {format, rows, all, label})` | saves a dataset or calc as a file: `format` `csv` (default) or `xlsx`; `rows: 'all'` takes the dataset named by `all`; `label` names the file and the sheet. Throws when the data is not `ok`, for a `format` other than `csv` or `xlsx` and for `rows` other than `shown` (default) or `all` |
 
 Each inline `<script>` runs in its own block scope, so two scripts may both declare `const x`. What scripts
 share goes on `window`.
+
+## Download data
+
+An element with `data-export` gets a ⋯ button in its top-right corner, shown on hover, with one item: Download
+data. It opens a dialog to pick CSV or XLSX and saves the rows of the named dataset or calc.
+
+```html
+<section data-export="top_towns_shown" data-export-all="top_towns" data-export-name="Top towns">
+```
+
+| Attribute | |
+|---|---|
+| `data-export="name"` | the dataset or calc saved as "Shown": the rows the tile draws |
+| `data-export-all="name"` | optional: adds a Shown / All choice; All saves this dataset |
+| `data-export-name="…"` | optional: the file and sheet name; the default is the dataset name |
+| `data-export-menu="none"` | no button: the page calls `dash.download` from its own control |
+
+The file is made in the browser from the rows the page already holds: CSV is UTF-8 with a BOM (Excel opens it
+with the right characters), XLSX is one sheet with the column names on the first row. The file name is
+`<dashboard>-<name>-<YYYY-MM-DD>.<ext>`: the name loses its accents (Țări și orașe gives `tari-si-orase`),
+is lowercased, and keeps a-z and 0-9 with `-` between words; a name with no such characters left gives `data`.
+The ⋯ menu works from the keyboard (arrow keys, Home, End, Escape) and the dialog returns focus to the button
+when it closes. The dialog shows the row count; Download is off while the data loads,
+on an error and with no rows.
+
+To make "Shown" match the screen when the page filters, filter in a `dash.calc` and point `data-export` at the
+calc, not at the dataset a draw function filters inside itself. A space with `export: false` in `access.yml` shows
+no ⋯ button; a page's own control that calls `dash.download` still works there (see [docs/spaces.md](spaces.md)).
 
 ## Styling
 

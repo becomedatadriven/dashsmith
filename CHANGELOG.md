@@ -1,3 +1,13 @@
+# dashsmith 0.9.0
+
+- Download data: an element with `data-export="<dataset or calc>"` gets a ⋯ menu that saves its rows as CSV or
+  XLSX, made in the browser. `data-export-all` adds a Shown / All choice, `data-export-name` names the file,
+  `data-export-menu="none"` leaves the button to the page. `dash.download(name, options)` in the runtime.
+  File names keep the name's letters without accents, or `data`. `dash.download` throws on an unknown `format` or
+  `rows`. The menu and dialog work from the keyboard and with screen readers.
+- `access.yml`: `export: false` in a space's rule hides the menu on that space's dashboards, for everyone but
+  admins.
+
 # dashsmith 0.8.0
 
 - `dashsmith export <dir> [--base /path/] [--only a,b]` writes a static copy of the dashboards open to everyone,
