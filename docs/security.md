@@ -41,8 +41,8 @@ Install Safe Chain on your machine too, so `uv lock`, `uv add` and `uv sync` res
 same checks as CI. Either with the installer, as in Safe Chain's README:
 
 ```bash
-curl -fsSL https://github.com/AikidoSec/safe-chain/releases/download/1.5.31/install-safe-chain.sh -o /tmp/install-safe-chain.sh \
-  && echo "ab26b19f236e475fcde7d0c5ece39d981061c46babd02a31eb20ad016c86fb0b  /tmp/install-safe-chain.sh" | sha256sum -c - \
+curl -fsSL https://github.com/AikidoSec/safe-chain/releases/download/1.5.30/install-safe-chain.sh -o /tmp/install-safe-chain.sh \
+  && echo "c2e65ef2ae0d51cd120866297089dde88a148a0e8a4816a111c43bd60ab8293d  /tmp/install-safe-chain.sh" | sha256sum -c - \
   && sh /tmp/install-safe-chain.sh \
   && rm /tmp/install-safe-chain.sh
 ```

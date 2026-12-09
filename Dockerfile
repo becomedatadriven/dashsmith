@@ -8,8 +8,8 @@
 # through Aikido Safe Chain, which blocks known malware and versions published less than 48 hours ago. The
 # runtime stage copies only the installed packages, so Safe Chain, uv and curl stay out of the published image.
 FROM python:3.12-slim AS build
-ARG SAFE_CHAIN_RELEASE=1.5.31
-ARG SAFE_CHAIN_INSTALL_SHA256=ab26b19f236e475fcde7d0c5ece39d981061c46babd02a31eb20ad016c86fb0b
+ARG SAFE_CHAIN_RELEASE=1.5.30
+ARG SAFE_CHAIN_INSTALL_SHA256=c2e65ef2ae0d51cd120866297089dde88a148a0e8a4816a111c43bd60ab8293d
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl \
  && rm -rf /var/lib/apt/lists/* \
