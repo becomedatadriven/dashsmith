@@ -88,6 +88,26 @@ Alerts: a dashboard can have `alerts/<name>.py` checks over its datasets that no
 `dashsmith.yml`. For adding, changing, testing or debugging an alert, use the `dashboards-alerts` skill
 (`.claude/skills/dashboards-alerts/SKILL.md`).
 
+## Large data: serve: query, views and filters
+
+A query's result goes to the browser whole. When it is too large for that (more than a few tens of thousands of
+rows), or a fact table needs many filters, or people may see only their own rows, mark the dataset
+`serve: query` in `dashboard.yml`. Its rows then stay on the server, and the page reads **views** instead:
+
+- `views/<name>.sql` is one `SELECT` over the dashboard's datasets, named as tables, in the SQL of the store
+  (DuckDB unless `dashsmith.yml` says otherwise). The page reads it with `dash.view('<name>')`, which returns
+  `{status, data, error, truncated}`, and `dash.draw` runs again whenever a filter changes its rows.
+- `filters:` in `dashboard.yml` declares the filter bar dashsmith draws above the page; the values live in the URL.
+  A view uses a filter only where its SQL writes it: `:name` for one value, `<column> IN :name` for a
+  `multiple` select (nothing selected = every row), `:period_from` / `:period_to` for a date range named `period`.
+  Values are always bound, never written into the SQL.
+- Build the dataset as a cube: aggregate the fact table to the filter keys (month, unit, product) with sums and
+  counts, never ratios, and put the attributes of each key (a unit's region, a product's group) in a small catalog
+  dataset of its own, joined in the view.
+
+For filters, views, stores or per-person row access (`row_filters` in `access.yml`), use the `dashboards-filters`
+skill (`.claude/skills/dashboards-filters/SKILL.md`).
+
 ## Add a space
 
 A space groups dashboards. Make a folder under `dashboards/` with no `dashboard.yml` and put dashboards in it:
@@ -137,7 +157,7 @@ dashsmith serve --only my-dash    # http://127.0.0.1:8000/d/my-dash/
 
 Install the extra of every source type in `dashsmith.yml`, e.g. `dashsmith[clickhouse,bigquery]`;
 `dashsmith sources` names the one a source is missing. The sources read their credentials from the environment
-(see `dashsmith.yml`). Results are cached in `.cache/`.
+(see `dashsmith.yml`). Results are stored in `.cache/dashsmith.duckdb`.
 
 ## Rules when working in this repo
 

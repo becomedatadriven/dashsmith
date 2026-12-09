@@ -22,7 +22,7 @@ dashboards/cloud-costs/
 
 ```python
 # alerts/over_budget.py
-INPUTS = ["budget"]  # the datasets it reads, as for a transform
+INPUTS = ["budget"]  # the datasets it reads, as for a transform: serve: browser ones
 TITLE = "Cloud spend over budget"  # optional; default: the file name, "Over budget"
 
 
@@ -57,6 +57,9 @@ alerts:
 
 - `check` gets each input's stored rows (a list of dicts), as a transform's `build` does. It may declare a
   keyword-only `now` (an aware UTC datetime); dashsmith passes the time of the evaluation.
+- Inputs are `serve: browser` datasets. A `serve: query` dataset (see [query-datasets.md](query-datasets.md))
+  is not one: watch a query or a transform that aggregates to the figure the alert checks, which the page can
+  show too.
 - Each item is one **instance** with its own episode: AWS and GCP fire and resolve on their own.
   - `key` (required): a string of up to 200 characters, unique within one result.
   - `summary` (required): one line shown in the messages and on the page.

@@ -14,6 +14,8 @@ dashsmith export site --only revenue,costs # some dashboards only
   a snapshot; run the export again, e.g. on a schedule in CI, to refresh it.
 - **Open spaces only.** A static host has no login, so dashboards in a space that `access.yml` restricts are left
   out, and the command says which. `auth` in `dashsmith.yml` does not apply to the copy.
+- **No views, no filters.** A static host cannot run SQL, so dashboards with views or filters are left out,
+  and the command says which. The copy holds `serve: browser` datasets only.
 - **No alerts, no refresh.** Alerts are not evaluated and nothing is sent; the pages have no "Refresh now"
   button and no alerts bell.
 - **Exit code.** 1 when a dataset carries an error (its page would show it), so a scheduled job can skip

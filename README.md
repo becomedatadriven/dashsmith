@@ -34,9 +34,9 @@ login, with no warehouse access needed.
 **Your agent already speaks them.** A BI tool has its own modelling language, chart configuration and API, and a
 coding agent has to learn them first, from docs and tool descriptions it carries in its context: tokens spent on the
 tool before the first chart, on every task. dashsmith asks for
-SQL, HTML and Python, which coding agents write every day. The whole guide an agent reads here is a 144-line
-[`CLAUDE.md`](https://github.com/becomedatadriven/dashsmith/blob/main/src/dashsmith/scaffold/CLAUDE.md.tmpl) and two
-[skills](https://github.com/becomedatadriven/dashsmith/tree/main/src/dashsmith/scaffold/.claude/skills), about 320 lines in all.
+SQL, HTML and Python, which coding agents write every day. The whole guide an agent reads here is a 167-line
+[`CLAUDE.md`](https://github.com/becomedatadriven/dashsmith/blob/main/src/dashsmith/scaffold/CLAUDE.md.tmpl) and three
+[skills](https://github.com/becomedatadriven/dashsmith/tree/main/src/dashsmith/scaffold/.claude/skills), about 480 lines in all.
 
 **Any chart, today.** A BI tool draws the chart types it has shipped, in its own grid; anything else waits on its
 roadmap. Here the page is HTML and d3: if an agent can draw it in a browser, it is on your dashboard, in the layout
@@ -113,6 +113,7 @@ dashboards/
     dashboard.yml        # title, owner, refresh cron
     queries/daily.sql    # one dataset per query
     transforms/model.py  # optional: Python on top of the query results
+    views/monthly.sql    # optional: SQL over datasets kept on the server, run per filter change
     alerts/over.py       # optional: a check that notifies people when it fires
     index.html           # the page: your markup, d3 and the `dash` runtime
   finance/               # a folder without dashboard.yml is a space
@@ -125,6 +126,15 @@ Also: spaces with access rules ([docs/spaces.md](https://github.com/becomedatadr
 ([docs/auth.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/auth.md)), ClickHouse, BigQuery and Postgres built in with other sources as plugins
 ([docs/sources.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/sources.md)), a static copy for any static host ([docs/export.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/export.md)),
 and Download data (CSV, XLSX) on any table or chart ([docs/runtime.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/runtime.md#download-data)).
+
+## Large datasets
+
+A dataset marked `serve: query` stays on the server. The page reads it through views, SQL files that run on the
+stored rows for the values of a filter bar dashsmith draws from `dashboard.yml`, and each view returns only the
+rows its tile draws. A fact table of millions of rows gets interactive filters, the warehouse still sees one
+query per cron however many people click, and `row_filters` in `access.yml` limits each person to their own rows.
+Results are stored in DuckDB by default, or in a ClickHouse or Postgres database of your own:
+[docs/query-datasets.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/query-datasets.md).
 
 ## Alerts
 

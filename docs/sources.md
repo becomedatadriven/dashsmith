@@ -33,6 +33,11 @@ A user whose profile is itself read-only may not change `log_comment` or `max_ex
 `readonly_user: true`, or after the server first refuses them, the source stops sending both; the comment in the
 query text stays. Put the limits in the user's profile instead.
 
+The same holds for a raw-row view on the source (see [query-datasets.md](query-datasets.md#raw-row-views)): on a
+readonly profile, dashsmith retries without its settings, so the view has no server-side `max_execution_time`,
+and a view that times out on the client keeps running on the server. Give that account a server-side
+`max_execution_time` in its profile.
+
 ## bigquery
 
 Needs the `bigquery` extra (the image has it).
@@ -180,3 +185,68 @@ Rules for `stream`:
 - Yield lists of at most `batch_rows` dicts of JSON values.
 - Raise `QueryError` at any point, even after some batches: the refresh fails, the rows written so far are
   dropped, and the dataset keeps its last good rows.
+
+### Raw-row views
+
+A source runs [raw-row views](query-datasets.md#raw-row-views) when it sets `dialect` and implements `run_view`.
+The built-in ClickHouse and Postgres sources do; BigQuery does not.
+
+```python
+import psycopg
+
+from dashsmith.sql.dialects import PostgresDialect
+from dashsmith.stores.base import ViewRows
+
+
+class Redshift(Source):
+    dialect = PostgresDialect()  # how :name parameters are written and bound
+
+    def run_view(self, sql, params, *, max_rows, timeout_s, label):
+        try:
+            with psycopg.connect(**self.params) as conn:  # a connection of its own
+                conn.read_only = True
+                with conn.cursor() as cur:
+                    cur.execute("SELECT set_config('statement_timeout', %s, true)", (str(int(timeout_s * 1000)),))
+                    cur.execute(f"/* dashsmith:{label} */\n{sql}", params)
+                    names = [d.name for d in cur.description]
+                    rows = [dict(zip(names, r)) for r in cur.fetchmany(max_rows + 1)]
+        except psycopg.Error as exc:
+            raise QueryError(str(exc)) from exc
+        return ViewRows(rows[:max_rows], len(rows) > max_rows)
+```
+
+Rules for `run_view`:
+
+- Run the one read-only `SELECT` with `params` bound by the driver, as `dialect.bind` built them.
+- Return at most `max_rows` rows, with `truncated` true when there were more, and stop the query after
+  `timeout_s` seconds.
+- Open a connection of its own: a view may run while a refresh streams from the same source.
+- Raise `QueryError` on failure; the browser gets an error id, the log the text.
+
+## A store of your own
+
+A store keeps every dataset's last result and runs views on it. dashsmith has `duckdb`, `clickhouse` and
+`postgres` built in (see [query-datasets.md](query-datasets.md#stores)); a plugin package adds another under the
+`dashsmith.stores` entry points, and a plugin with the type of a built-in replaces it.
+
+```toml
+[project.entry-points."dashsmith.stores"]
+duckdb_s3 = "dashsmith_duckdb_s3:S3Store"
+```
+
+A store subclasses `dashsmith.stores.Store`, sets `type` and `dialect`, and implements:
+
+| Method | Does |
+|---|---|
+| `from_config(name, options, *, root, cache_dir)` | builds the store from its mapping in `dashsmith.yml`; raises `StoreConfigError` |
+| `meta(slug, dataset)` | the dataset's `DatasetMeta`, or `None` when nothing was recorded |
+| `rows(slug, dataset)` | the stored rows, in the order written, as the JSON values written |
+| `replace(slug, dataset, batches, *, attempted_at, source_hash, started, required_columns)` | stores the batches as the dataset's rows and swaps them in at once, with a new version; on any error the previous rows stay |
+| `record_failure(slug, dataset, *, attempted_at, error)` | records a failed refresh; the rows stay |
+| `restore(slug, dataset, meta, rows)` | writes exactly this metadata and these rows (the import of cache files) |
+| `run_view(sql, params, *, max_rows, timeout_s, label)` | runs one read-only `SELECT`; raises `ViewTimeoutError` at the timeout and `StoreError` on any other failure |
+
+Optional: `stored_table` (the table a dataset's rows are in, which views refuse to name), `drop` (lets
+`validate --run` write its datasets into the store and check row filters on it), `close`. A store on which a CTE
+cannot hide a table of the same name sets `supports_row_filters = False`, and `validate` refuses row filters on
+it. `requires = ("module", "extra")` names the driver and the extra that installs it.
