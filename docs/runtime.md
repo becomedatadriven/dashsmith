@@ -31,7 +31,8 @@ share goes on `window`.
 values (see [query-datasets.md](query-datasets.md)). The page fetches the views it names with a literal
 `dash.view('name')` on load, and again whenever a filter value changes; a newer change cancels the request in
 flight. While the next rows load, `status` is `loading` and `data` keeps the previous rows, so a chart can stay on
-screen. `dash.draw` runs again when a view's rows arrive.
+screen. A view over a dataset whose first refresh has not finished stays `loading` until the refresh ends, then
+loads. `dash.draw` runs again when a view's rows arrive.
 
 ```js
 dash.draw('monthly', (el) => {

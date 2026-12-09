@@ -126,8 +126,11 @@
       const res = await fetch(api(`dashboards/${manifest.slug}/views/${name}`) + (qs ? `?${qs}` : ''),
         {credentials: 'same-origin', signal: control.signal});
       const body = await res.json();
-      if (!res.ok || body.status !== 'ok') throw new Error(body.error || body.detail || res.statusText);
-      next = {status: 'ok', data: body.rows, error: null, truncated: !!body.truncated};
+      // A view over a dataset whose first load has not finished stays loading; the top bar reloads it when the
+      // run ends.
+      if (res.ok && body.status === 'pending') next = {status: 'loading', data: null, error: null, truncated: false};
+      else if (!res.ok || body.status !== 'ok') throw new Error(body.error || body.detail || res.statusText);
+      else next = {status: 'ok', data: body.rows, error: null, truncated: !!body.truncated};
     } catch (err) {
       next = {status: 'error', data: null, error: String(err.message || err), truncated: false};
     }

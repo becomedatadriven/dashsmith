@@ -267,6 +267,26 @@ def test_view_over_a_dataset_not_loaded_is_an_error(tmp_path):
     assert body["status"] == "error" and body["error"] == "dataset big has not loaded yet"
 
 
+def test_view_before_the_first_load_is_pending_then_answers(tmp_path):
+    explorer(tmp_path)
+    release = threading.Event()
+
+    def first_load():
+        release.wait(5)
+        yield ROWS
+
+    with make_client(tmp_path, FakeSource(batches={"SELECT big": first_load})) as c:
+        body = c.get("/api/dashboards/explorer/views/by_row").json()
+        filters = c.get("/api/dashboards/explorer/filters").json()
+        release.set()
+        drain(c.app.state.refresher)
+        after = c.get("/api/dashboards/explorer/views/by_row").json()
+    assert body["status"] == "pending" and body["rows"] == []
+    assert body["error"] == "dataset big has not loaded yet"
+    assert filters[0]["options"] is None
+    assert after["status"] == "ok" and len(after["rows"]) == len(ROWS)
+
+
 @pytest.mark.parametrize("name", ["order", "user"])
 def test_a_dataset_named_with_a_reserved_word_runs_its_views(tmp_path, name):
     folder = write_dashboard(

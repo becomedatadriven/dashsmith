@@ -60,6 +60,8 @@ class ViewResult:
     max_rows: int
     # The full error text behind a hidden failure, for the log and `validate --run`; never sent to the browser.
     detail: str | None = field(default=None, repr=False)
+    # A dataset the view reads has not finished its first load: `error` says which, and the view answers once it has.
+    pending: bool = False
 
 
 @dataclass
@@ -107,6 +109,10 @@ class _Bucket:
 
 class ViewError(Exception):
     """A view that cannot run; the message is the error the response carries."""
+
+
+class ViewPending(ViewError):
+    """A view that reads a dataset whose first load has not finished, and has not failed."""
 
 
 def statement_count(sql: str, dialect=None) -> int:
@@ -387,6 +393,10 @@ class ViewRunner:
         max_rows = view.max_rows or self.max_rows
         try:
             job = self._prepare(dashboard, view, binds, types, values_key, identity, build_params)
+        except ViewPending as exc:
+            outcome = _failed(str(exc), max_rows)
+            outcome.result.pending = True
+            return _done(outcome)
         except ViewError as exc:
             return _done(_failed(str(exc), max_rows))
         except Exception:
@@ -496,7 +506,9 @@ class ViewRunner:
         for ref in sorted(refs):
             meta = store.meta(dashboard.slug, ref)
             if meta is None or not meta.loaded:
-                raise ViewError(f"dataset {ref} has not loaded yet")
+                # Pending until the first load ends; a first load that failed is an error.
+                failed = meta is not None and meta.error is not None
+                raise (ViewError if failed else ViewPending)(f"dataset {ref} has not loaded yet")
             metas[ref] = meta
         if any(not meta.columns for meta in metas.values()):
             return _Outcome(ViewResult([], False, None, max_rows))

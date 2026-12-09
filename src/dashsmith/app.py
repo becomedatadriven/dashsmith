@@ -518,7 +518,7 @@ def create_app(
         result = await runner.run(dashboard, view, values, identity)
         return {
             "name": view,
-            "status": "error" if result.error else "ok",
+            "status": "pending" if result.pending else "error" if result.error else "ok",
             "rows": result.rows,
             "truncated": result.truncated,
             "max_rows": result.max_rows,

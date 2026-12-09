@@ -289,3 +289,19 @@ def test_download_saves_the_rows_of_a_view():
     """
     )
     assert out == {"files": ["x-by-carrier"], "csv": "\ufeffcarrier,flights\r\nAA,3\r\nHA,1\r\n"}
+
+
+def test_a_pending_view_stays_loading_until_a_reload_answers():
+    out = run(
+        TREND
+        + """
+      load(); fireDOMContentLoaded();
+      resolve(0, {name: 'trend', status: 'pending', rows: [], error: 'dataset big has not loaded yet'});
+      await tick();
+      const pending = dash.view('trend');
+      dash.reload();
+      resolve(1, {status: 'ok', rows: [{n: 1}], truncated: false}); await tick();
+      return [pending, dash.view('trend').status];
+    """
+    )
+    assert out == [{"status": "loading", "data": None, "error": None, "truncated": False}, "ok"]

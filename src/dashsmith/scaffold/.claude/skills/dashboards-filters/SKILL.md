@@ -133,7 +133,8 @@ row_filters:
 
 - `view <name> failed (error 1a2b3c4d)` on the page: the log has the full error under that id, or run
   `dashsmith validate --run <folder>`.
-- `dataset <name> has not loaded yet`: its first refresh has not finished or failed; see the dataset's error.
+- `dataset <name> has not loaded yet`: its first refresh failed; see the dataset's error. While the first refresh
+  is still running, the view shows as loading and loads when the refresh ends.
 - Empty for one person only: a row filter covers them; check their entries under `row_filters`.
 - A filter seems ignored: the view's SQL does not write `:name`, or the URL value was invalid and its default
   applied (`/api/dashboards/<folder>/filters?<query>` shows the values the server accepted).
