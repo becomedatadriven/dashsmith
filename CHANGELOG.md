@@ -1,4 +1,4 @@
-# Unreleased
+# dashsmith 0.11.0
 
 - The alerts page links each alert to the code of its `check` on GitHub: the file that defines it, at the line
   its definition starts. The link needs `repo_url`; `repo_ref` (default `main`) picks the branch, tag or commit,
