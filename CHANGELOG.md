@@ -10,7 +10,10 @@
   filters), date range with presets, date, number and text. dashsmith draws a filter bar above the page, folded
   behind a Filters button on a phone, keeps the values in the URL and checks every value on the server.
 - `row_filters` in `access.yml` limits the rows of `serve: query` datasets per person: each view reads them
-  through a CTE that keeps that person's rows, options views included. Admins see every row.
+  through a CTE that keeps that person's rows, options views included. Admins see every row. A row filter on a
+  `serve: browser` dataset, on a dataset no dashboard has or on a store that cannot filter rows stops `serve` from
+  starting; under `auth.mode: proxy` without the Cloudflare JWT check, start-up warns that the email header can be
+  forged.
 - Raw-row views: `source: <source>` on a view runs it on a ClickHouse or Postgres source instead of the store,
   with a row cap, a 60 s cache and `max_per_minute`.
 - `stores:` in `dashsmith.yml`: ClickHouse and Postgres stores next to DuckDB, chosen per dataset with
@@ -18,7 +21,7 @@
 - `Source.stream` yields a query's rows in batches; a source plugin that implements only `query` still works.
 - `dashsmith stores` lists the installed store types, plugins included.
 - `dashsmith validate` checks views, filters and row filters; `validate --run` also runs every view with the
-  filters' defaults. `dashsmith export` leaves out dashboards with views or filters.
+  filters' defaults. `dashsmith export` leaves out dashboards with views, filters or row-filtered datasets.
 - `examples/demo`: a US flight explorer with a `serve: query` cube, three filters and two views.
 
 # dashsmith 0.9.0

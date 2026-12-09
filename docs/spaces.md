@@ -185,7 +185,9 @@ row_filters:
 - Values are strings, numbers or dates, compared as the column's type. A value that is not of that type matches no
   row, and the log says so once.
 - `datasets` is required. Every dataset listed must be `serve: query` and on a store that can filter rows; a
-  listed name that matches no dataset stops `serve` from starting. A refresh that returns a listed dataset without
+  listed name that matches no dataset, a `serve: browser` dataset or a dataset on a store that cannot filter rows
+  stops `serve` from starting. A browser dataset goes to the page whole, and the transforms and alerts that read
+  it see every row, so no row filter holds on one. A refresh that returns a listed dataset without
   the column, or with it as a boolean or JSON, fails, and the dataset keeps its last rows.
 - `row_filters` needs a sign-in: with `auth.mode: none` it is an error.
 
@@ -194,9 +196,9 @@ dataset's name that keeps only the person's rows, with the values bound as param
 the unfiltered table by that name. View results are cached per row scope, so nobody is served another person's
 result. A person a row filter covers:
 
-- gets 403 from the dataset endpoint for a `serve: browser` dataset that has row filters, since it would go out
-  whole; `serve: query` datasets are not in the page's manifest, and the dataset endpoint answers 404 for them, to
-  everyone;
+- reads no dataset whole: `serve: query` datasets are not in the page's manifest, and the dataset endpoint
+  answers 404 for them, to everyone;
+- gets an error from a view over a row-filtered dataset on a store that cannot filter rows, never every row;
 - is refused every raw-row view, which runs on the warehouse, where no CTE can shadow a table;
 - sees neither the row count nor the error text of a row-filtered dataset in the dashboard's state, only "the last
   refresh failed".
@@ -213,8 +215,9 @@ Spaces rest on the identity the auth mode provides.
 - **`auth.mode: proxy` without `auth.proxy.cloudflare`**: the email header can be forged by anyone who reaches
   the app without going through the proxy. Spaces add nothing over what the network gives. dashsmith logs at
   start-up: `access.yml restricts ..., but auth.mode proxy has no Cloudflare JWT check: the email header can be
-  forged`. Set `auth.proxy.cloudflare` (see [docs/auth.md](auth.md)) or keep the app reachable only through the
-  proxy.
+  forged`, and, when `access.yml` sets `row_filters`, `access.yml sets row_filters, but auth.mode proxy has no
+  Cloudflare JWT check: the email header can be forged`: a forged header reads another person's rows. Set
+  `auth.proxy.cloudflare` (see [docs/auth.md](auth.md)) or keep the app reachable only through the proxy.
 
 Spaces give no per-dashboard access: a dashboard that needs a narrower audience than its space moves to its own
 space.

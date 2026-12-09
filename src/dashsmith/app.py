@@ -30,7 +30,7 @@ from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, now_utc
 from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
-from dashsmith.stores import DatasetMeta, effective_stores, open_stores
+from dashsmith.stores import DatasetMeta, Stores, effective_stores, open_stores
 from dashsmith.views import ViewRunner
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -155,8 +155,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         spaces = load_spaces(settings.dashboards_dir)
-        # An AccessError propagates: a project whose access.yml is wrong does not start.
-        access = load_access(settings.root / "access.yml", set(spaces), settings.auth.mode)
+        # An AccessError propagates: a project whose access.yml is wrong does not start. A static copy has no
+        # sign-in and leaves row-filtered dashboards out (see dashsmith.export), so it skips the auth-mode check.
+        auth_mode = settings.auth.mode if static_base is None else None
+        access = load_access(settings.root / "access.yml", set(spaces), auth_mode)
         warn_open_spaces(access)
         app.state.spaces = spaces
         app.state.access = access
@@ -175,12 +177,15 @@ def create_app(
                 set(store_config),
                 default_store,
             )
-            # A row filter naming no dataset would leave the dataset it meant unfiltered: the app does not start.
-            unknown = access.unknown_row_datasets(dashboards, not settings.only)
-            if unknown:
-                raise AccessError("access.yml: " + "\n".join(unknown))
+            # A row filter that cannot hold would leave the dataset it meant unfiltered: the app does not start.
+            unheld = access.unknown_row_datasets(dashboards, not settings.only) + access.whole_row_datasets(dashboards)
+            if unheld:
+                raise AccessError("access.yml: " + "\n".join(unheld))
             store = open_stores(settings, dashboards)
             app.state.stores = store
+            unheld = unfiltered_stores(access, dashboards, store)
+            if unheld:
+                raise AccessError("access.yml: " + "\n".join(unheld))
             runner = ViewRunner(
                 store,
                 sources,
@@ -228,6 +233,20 @@ def create_app(
             if store is not None:
                 store.close()
 
+    def unfiltered_stores(access: Access, dashboards: dict[str, Dashboard], stores: Stores) -> list[str]:
+        """The row-filtered datasets on a store that cannot filter rows (Store.supports_row_filters)."""
+        problems = []
+        for row_filter in access.row_filters:
+            for dashboard in dashboards.values():
+                for name in dashboard.datasets:
+                    on = stores.of(dashboard.slug, name)
+                    if row_filter.applies(dashboard.slug, name) and not on.supports_row_filters:
+                        problems.append(
+                            f"{dashboard.slug}: row_filters.{row_filter.column} lists {name}, which is in store "
+                            f"{on.name}, which cannot filter rows"
+                        )
+        return problems
+
     def build_alert_notifiers():
         """The notifiers of dashsmith.yml; one that cannot be built is logged and left out, and alerts naming it skip
         it when they deliver."""
@@ -252,17 +271,22 @@ def create_app(
             )
 
     def warn_open_spaces(access: Access) -> None:
-        """Warn when access.yml restricts spaces the auth mode cannot protect."""
-        if not access.restricted:
-            return
-        names = ", ".join(access.restricted)
-        if settings.auth.mode == "none":
-            log.warning("access.yml restricts %s, but auth.mode is none: every space is open", names)
-        elif settings.auth.mode == "proxy" and not settings.auth.cloudflare_team_domain:
+        """Warn when access.yml restricts spaces or rows the auth mode cannot protect."""
+        forgeable = settings.auth.mode == "proxy" and not settings.auth.cloudflare_team_domain
+        if access.restricted:
+            names = ", ".join(access.restricted)
+            if settings.auth.mode == "none":
+                log.warning("access.yml restricts %s, but auth.mode is none: every space is open", names)
+            elif forgeable:
+                log.warning(
+                    "access.yml restricts %s, but auth.mode proxy has no Cloudflare JWT check: "
+                    "the email header can be forged",
+                    names,
+                )
+        if access.row_filters and forgeable and static_base is None:
             log.warning(
-                "access.yml restricts %s, but auth.mode proxy has no Cloudflare JWT check: "
-                "the email header can be forged",
-                names,
+                "access.yml sets row_filters, but auth.mode proxy has no Cloudflare JWT check: "
+                "the email header can be forged"
             )
 
     def message_page(

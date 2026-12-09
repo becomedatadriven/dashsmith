@@ -505,6 +505,10 @@ class ViewRunner:
         except ParamError as exc:
             raise ViewError(f"view {view.name}: {exc}") from exc
         scopes = {ref: self.access.row_scope(identity, dashboard.slug, ref) for ref in metas}
+        # A store whose CTEs may not hide its tables would give a covered person every row: such a view fails.
+        scoped = [ref for ref, scope in scopes.items() if scope is not None]
+        if scoped and not store.supports_row_filters:
+            raise ViewError(f"dataset {scoped[0]} is row-filtered, and store {store.name} cannot filter rows")
         row_types: Types = {}
         row_binds: dict[str, list] = {}
         shadows = []

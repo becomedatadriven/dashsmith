@@ -187,3 +187,13 @@ def test_serve_starts_the_app_when_the_store_opens(tmp_path, monkeypatch):
     started = serve_project(tmp_path, monkeypatch)
     assert main(["serve"]) == 0
     assert len(started) == 1
+
+
+def test_access_errors_are_one_line(tmp_path, capsys):
+    write_dashboard(tmp_path / "dashboards")
+    (tmp_path / "dashsmith.yml").write_text("sources: {}\n")
+    (tmp_path / "access.yml").write_text("colour: red\n")
+    code = main(["export", str(tmp_path / "site"), "--config", str(tmp_path / "dashsmith.yml")])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("dashsmith: ") and "unknown top-level key 'colour'" in err

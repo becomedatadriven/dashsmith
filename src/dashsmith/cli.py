@@ -154,11 +154,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except Exception as exc:  # a clean message, not a traceback, for configuration errors
+        from dashsmith.access import AccessError
         from dashsmith.config import ConfigError
         from dashsmith.sources import SourceConfigError
         from dashsmith.stores import StoreConfigError, StoreError
 
-        if isinstance(exc, ConfigError | SourceConfigError | StoreConfigError | StoreError):
+        if isinstance(exc, AccessError | ConfigError | SourceConfigError | StoreConfigError | StoreError):
             print(f"dashsmith: {exc}", file=sys.stderr)
             return 2
         raise

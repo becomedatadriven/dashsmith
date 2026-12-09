@@ -280,24 +280,19 @@ def row_filter_problems(
         store_types = store_classes()
     except StoreConfigError:
         store_types = {}
-    problems = access.unknown_row_datasets(dashboards, every_dashboard)
+    problems = access.unknown_row_datasets(dashboards, every_dashboard) + access.whole_row_datasets(dashboards)
     for row_filter in access.row_filters:
         where = f"row_filters.{row_filter.column}"
-        for listed in row_filter.datasets:
-            found = [
-                (d, name) for d in dashboards.values() for name in d.datasets if listed in (name, f"{d.slug}/{name}")
-            ]
-            for d, name in found:
-                dataset = d.datasets[name]
-                if dataset.serve == "browser":
-                    problems.append(f"{d.slug}: {where} lists {name}, which is serve: browser")
-                    continue
-                kind = store_config.get(dataset.store, {}).get("type")
-                cls = store_types.get(kind)
-                if cls is not None and not cls.supports_row_filters:
-                    problems.append(
-                        f"{d.slug}: {where} lists {name}, which is in store {dataset.store}, which cannot filter rows"
-                    )
+        for d, name in row_filtered(Access(row_filters=(row_filter,)), dashboards):
+            dataset = d.datasets[name]
+            if dataset.serve == "browser":
+                continue
+            kind = store_config.get(dataset.store, {}).get("type")
+            cls = store_types.get(kind)
+            if cls is not None and not cls.supports_row_filters:
+                problems.append(
+                    f"{d.slug}: {where} lists {name}, which is in store {dataset.store}, which cannot filter rows"
+                )
     return problems
 
 

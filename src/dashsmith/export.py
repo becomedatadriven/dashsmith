@@ -2,8 +2,9 @@
 
 The copy holds the home page, one page per dashboard, each dataset as a JSON file and the static assets. Datasets
 that are outdated run first, as at `dashsmith serve` start-up; the rest come from the cache. Dashboards in a space
-that access.yml restricts are left out: a static host has no login. Dashboards with views or filters are left
-out too: a static host cannot run them. Alerts are not evaluated and nothing is sent.
+that access.yml restricts are left out: a static host has no login. So are dashboards holding a dataset that
+access.yml's row_filters list, and dashboards with views or filters, which a static host cannot run. Alerts are
+not evaluated and nothing is sent.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from dashsmith.access import load_access
+from dashsmith.access import AccessError, load_access
 from dashsmith.app import PACKAGE_DIR, create_app
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.refresher import Refresher, now_utc
@@ -140,6 +141,16 @@ def export(settings: Settings, out: Path, base: str = "/", sources_factory: Sour
     public = {slug for slug, d in every.items() if d.space not in restricted}
     for slug in sorted(set(every) - public):
         print(f"  left out {slug}: its space {every[slug].space} is restricted in access.yml")
+    # As at `dashsmith serve` start-up, a row filter on a browser dataset stops the export: it cannot hold.
+    whole = access.whole_row_datasets(every)
+    if whole:
+        raise AccessError("access.yml: " + "\n".join(whole))
+    # A row filter needs a signed-in person; a static host has none.
+    for slug in sorted(public):
+        covered = access.row_filtered(every[slug])
+        if covered:
+            print(f"  left out {slug}: row_filters in access.yml cover its dataset {', '.join(covered)}")
+            public.discard(slug)
     # Views and filters run on the server; a static host cannot.
     dynamic = {slug for slug in public if every[slug].views or every[slug].filters}
     for slug in sorted(dynamic):

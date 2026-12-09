@@ -1,5 +1,8 @@
 import json
 
+import pytest
+
+from dashsmith.access import AccessError
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.export import export, normalise_base
 from dashsmith.sources import QueryError
@@ -164,3 +167,32 @@ def test_export_skips_query_datasets(tmp_path):
     assert code == 0
     assert (out / "api" / "dashboards" / "plain" / "datasets" / "small.json").is_file()
     assert not (out / "api" / "dashboards" / "plain" / "datasets" / "big.json").exists()
+
+
+ROW_FILTERED = "row_filters:\n  route:\n    datasets: [deliveries]\n    values:\n      ana@example.com: [NORTE]\n"
+
+
+def test_exports_a_project_with_row_filters_leaving_out_their_dashboards(tmp_path, capsys):
+    root = tmp_path / "dashboards"
+    write_dashboard(root, "open")
+    write_dashboard(
+        root, "explorer", queries={"deliveries": "SELECT deliveries"}, datasets={"deliveries": {"serve": "query"}}
+    )
+    (tmp_path / "access.yml").write_text(ROW_FILTERED)
+    fake = FakeSource()
+    code, out = run(tmp_path, fake, auth=AuthConfig(mode="proxy", email_header="X-Email"))
+    assert code == 0
+    assert (out / "d" / "open" / "index.html").is_file()
+    assert not (out / "d" / "explorer").exists()
+    assert "explorer" not in (out / "index.html").read_text()
+    assert "left out explorer: row_filters in access.yml cover its dataset deliveries" in capsys.readouterr().out
+    assert all(label.startswith("open/") for _, label in fake.calls)
+
+
+def test_export_refuses_a_row_filter_on_a_browser_dataset(tmp_path):
+    root = tmp_path / "dashboards"
+    write_dashboard(root, "open")
+    write_dashboard(root, "explorer", queries={"deliveries": "SELECT deliveries"})
+    (tmp_path / "access.yml").write_text(ROW_FILTERED)
+    with pytest.raises(AccessError, match="lists deliveries, which is serve: browser"):
+        run(tmp_path, FakeSource(), auth=AuthConfig(mode="proxy", email_header="X-Email"))

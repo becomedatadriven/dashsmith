@@ -213,6 +213,24 @@ class Access:
                     problems.append(f"row_filters.{row_filter.column} lists {listed}, which is no dataset")
         return problems
 
+    def row_filtered(self, dashboard: Dashboard) -> list[str]:
+        """The datasets of the dashboard some row filter lists, in the dashboard's order."""
+        return [name for name in dashboard.datasets if any(f.applies(dashboard.slug, name) for f in self.row_filters)]
+
+    def whole_row_datasets(self, dashboards: dict[str, Dashboard]) -> list[str]:
+        """The `<slug>: row_filters.<column> lists <dataset>, which is serve: browser` problems among `dashboards`.
+        A browser dataset goes to the page whole, and the transforms and alerts that read it see every row, so no
+        row filter holds on one."""
+        problems = []
+        for row_filter in self.row_filters:
+            for dashboard in dashboards.values():
+                for name, dataset in dashboard.datasets.items():
+                    if dataset.serve == "browser" and row_filter.applies(dashboard.slug, name):
+                        problems.append(
+                            f"{dashboard.slug}: row_filters.{row_filter.column} lists {name}, which is serve: browser"
+                        )
+        return problems
+
     def _show(self, entry: str, seen: tuple[str, ...] = ()) -> str:
         if entry not in self.groups or entry in seen:
             return entry
@@ -242,7 +260,8 @@ class Access:
 
 def load_access(path: Path, space_names: set[str], auth_mode: str | None = None) -> Access:
     """Read access.yml; a missing or empty file opens every space. `auth_mode` is dashsmith.yml's: row filters need
-    a signed-in person, so they are an error under `none`. Raises AccessError listing every problem."""
+    a signed-in person, so they are an error under `none`; None skips that check (`dashsmith export`, which leaves
+    row-filtered dashboards out). Raises AccessError listing every problem."""
     if not path.exists():
         return Access()
     try:

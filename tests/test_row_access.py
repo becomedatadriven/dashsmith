@@ -192,14 +192,40 @@ def test_row_filter_values_take_the_stored_column_type(tmp_path, caplog):
     assert "'x'" in caplog.text and "zone" in caplog.text
 
 
-def test_row_filtered_dataset_is_not_served_whole(tmp_path):
+def test_serve_refuses_a_row_filter_on_a_browser_dataset(tmp_path):
+    # A browser dataset goes out whole, and transforms and alerts read every row of it: no row filter holds there.
     fake = project(tmp_path, datasets={"deliveries": {"serve": "browser"}})
-    with make_client(tmp_path, fake, auth=PROXY) as c:
+    with pytest.raises(AccessError, match="explorer: row_filters.route lists deliveries, which is serve: browser"):
+        with make_client(tmp_path, fake, auth=PROXY):
+            pass
+
+
+def test_serve_refuses_a_row_filter_on_a_store_without_them(tmp_path, monkeypatch):
+    fake = project(tmp_path)
+    monkeypatch.setattr(DuckDBStore, "supports_row_filters", False)
+    with pytest.raises(AccessError, match="lists deliveries, which is in store local, which cannot filter rows"):
+        with make_client(tmp_path, fake, auth=PROXY):
+            pass
+
+
+def test_a_view_on_a_store_without_row_filters_fails_closed(tmp_path, monkeypatch):
+    with row_client(tmp_path) as c:
         drain(c.app.state.refresher)
-        refused = c.get("/api/dashboards/explorer/datasets/deliveries", headers={"X-Email": "ana@example.com"})
-        boss = c.get("/api/dashboards/explorer/datasets/deliveries", headers={"X-Email": "boss@example.com"})
-    assert refused.status_code == 403
-    assert len(boss.json()["rows"]) == 3
+        monkeypatch.setattr(DuckDBStore, "supports_row_filters", False)
+        covered = c.get("/api/dashboards/explorer/views/every_row", headers={"X-Email": "ana@example.com"}).json()
+        boss = c.get("/api/dashboards/explorer/views/every_row", headers={"X-Email": "boss@example.com"}).json()
+    assert covered["status"] == "error" and covered["rows"] == []
+    assert covered["error"] == "dataset deliveries is row-filtered, and store local cannot filter rows"
+    assert len(boss["rows"]) == 3
+
+
+def test_proxy_without_jwt_check_warns_about_row_filters(tmp_path, caplog):
+    with row_client(tmp_path) as c:
+        drain(c.app.state.refresher)
+    assert (
+        "access.yml sets row_filters, but auth.mode proxy has no Cloudflare JWT check: the email header can be forged"
+        in caplog.text
+    )
 
 
 def settings(tmp_path, auth=PROXY):
