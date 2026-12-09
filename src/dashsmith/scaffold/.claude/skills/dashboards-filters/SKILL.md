@@ -11,11 +11,17 @@ reference; this is how to work with it.
 
 ## Decide what is serve: query
 
-- **Keep `serve: browser`** (the default) when the query already returns what the page draws, a few thousand rows.
-  The page filters it with `dash.params` and `dash.calc`; transforms, alerts and `dashsmith export` read it.
-- **Use `serve: query`** for a result too large for the browser, a fact table with many filters, or rows that only
-  some people may see. Transforms and alerts cannot read it, and a dashboard with views or filters is left out of
-  `dashsmith export`.
+- **Filters alone never call for `serve: query`.** A `serve: browser` dataset (the default) carries any number of
+  filters: the page draws its own controls, keeps their values in the URL with `dash.params()` /
+  `dash.setParams()`, and filters in `dash.calc`. Transforms, alerts and `dashsmith export` read it. Most
+  dashboards work this way, and a dashboard that already does needs no change.
+- **Use `serve: query`** only when one of these holds:
+  - the result is too large to send whole. Up to about 30,000 rows stays in the browser. Past about 100,000 it goes
+    on the server. In between, keep it in the browser unless people open the page on phones;
+  - the distinct combinations of the filter keys, counted on the warehouse, pass those sizes;
+  - only some people may see some rows (`row_filters`).
+- **What `serve: query` costs.** Transforms and alerts cannot read it. A dashboard with views or `filters:` is left
+  out of `dashsmith export`. Each filter change is a request to the server.
 - **Build a cube.** Aggregate the fact table to the grain of the filter keys (month, unit, product, supplier) with
   sums and counts. Store `sum(amount)` and `sum(units)`, never a price or a share: views re-aggregate, and
   `sum(amount) / sum(units)` in the view is the right weighted price.

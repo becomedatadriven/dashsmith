@@ -118,7 +118,7 @@ def test_other_pages_cover_their_part():
 
 def test_agent_guide_covers_large_data():
     guide = (SCAFFOLD / "CLAUDE.md.tmpl").read_text()
-    assert "## Large data: serve: query, views and filters" in guide
+    assert "## Filters and large data: in the browser or on the server" in guide
     assert ".claude/skills/dashboards-filters/SKILL.md" in guide
     assert "dashboards-filters" in (SKILLS / "dashboards-access" / "SKILL.md").read_text()
 
@@ -127,4 +127,15 @@ def test_scaffold_init_writes_the_new_skill(tmp_path):
     assert cmd_init(argparse.Namespace(directory=str(tmp_path / "p"))) == 0
     written = tmp_path / "p" / ".claude" / "skills" / "dashboards-filters" / "SKILL.md"
     assert written.read_text() == (SKILLS / "dashboards-filters" / "SKILL.md").read_text()
-    assert "## Large data" in (tmp_path / "p" / "CLAUDE.md").read_text()
+    assert "## Filters and large data" in (tmp_path / "p" / "CLAUDE.md").read_text()
+
+
+def test_guide_says_filters_alone_stay_in_the_browser():
+    guide = (SCAFFOLD / "CLAUDE.md.tmpl").read_text()
+    skill = (SKILLS / "dashboards-filters" / "SKILL.md").read_text()
+    doc = (DOCS / "query-datasets.md").read_text()
+    assert "Filters do not need the server." in guide
+    assert "Filters alone never call for `serve: query`." in skill
+    assert "Filters on their own do not call for `serve: query`." in doc
+    for text in (guide, skill, doc):
+        assert "30,000 rows" in text and "100,000" in text

@@ -88,16 +88,30 @@ Alerts: a dashboard can have `alerts/<name>.py` checks over its datasets that no
 `dashsmith.yml`. For adding, changing, testing or debugging an alert, use the `dashboards-alerts` skill
 (`.claude/skills/dashboards-alerts/SKILL.md`).
 
-## Large data: serve: query, views and filters
+## Filters and large data: in the browser or on the server
 
-A query's result goes to the browser whole. When it is too large for that (more than a few tens of thousands of
-rows), or a fact table needs many filters, or people may see only their own rows, mark the dataset
-`serve: query` in `dashboard.yml`. Its rows then stay on the server, and the page reads **views** instead:
+**Filters do not need the server.** By default a dataset is `serve: browser`: the page gets its rows whole and
+filters them itself. It draws its own controls, keeps their values in the URL with `dash.params()` /
+`dash.setParams()`, and filters in `dash.calc`. That is the right way for most dashboards, with any number of
+filters, and transforms, alerts and `dashsmith export` all keep working. Having filters is never on its own a
+reason for `serve: query`.
+
+Choose `serve: query` only when one of these holds:
+
+- **The result is too large to send whole.** Up to about 30,000 rows stays in the browser. Past about 100,000 it
+  goes on the server. In between, keep it in the browser unless people open the page on phones.
+- **The filters multiply the rows.** Count the distinct combinations of the filter keys on the warehouse: that
+  count is the size of the result the browser would need. Several keys with many values each can pass the sizes
+  above even when each filter is small.
+- **People may see only their own rows.** `row_filters` in `access.yml` apply to `serve: query` datasets only.
+
+A `serve: query` dataset's rows stay on the server, and the page reads **views** instead:
 
 - `views/<name>.sql` is one `SELECT` over the dashboard's datasets, named as tables, in the SQL of the store
   (DuckDB unless `dashsmith.yml` says otherwise). The page reads it with `dash.view('<name>')`, which returns
   `{status, data, error, truncated}`, and `dash.draw` runs again whenever a filter changes its rows.
-- `filters:` in `dashboard.yml` declares the filter bar dashsmith draws above the page; the values live in the URL.
+- `filters:` in `dashboard.yml` declares the filter bar dashsmith draws above the page for its views; the values
+  live in the URL. A dashboard without views keeps its own controls in the page and declares no `filters:`.
   A view uses a filter only where its SQL writes it: `:name` for one value, `<column> IN :name` for a
   `multiple` select (nothing selected = every row), `:period_from` / `:period_to` for a date range named `period`.
   Values are always bound, never written into the SQL.

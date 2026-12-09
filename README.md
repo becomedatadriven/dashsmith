@@ -34,9 +34,9 @@ login, with no warehouse access needed.
 **Your agent already speaks them.** A BI tool has its own modelling language, chart configuration and API, and a
 coding agent has to learn them first, from docs and tool descriptions it carries in its context: tokens spent on the
 tool before the first chart, on every task. dashsmith asks for
-SQL, HTML and Python, which coding agents write every day. The whole guide an agent reads here is a 167-line
+SQL, HTML and Python, which coding agents write every day. The whole guide an agent reads here is a 181-line
 [`CLAUDE.md`](https://github.com/becomedatadriven/dashsmith/blob/main/src/dashsmith/scaffold/CLAUDE.md.tmpl) and three
-[skills](https://github.com/becomedatadriven/dashsmith/tree/main/src/dashsmith/scaffold/.claude/skills), about 480 lines in all.
+[skills](https://github.com/becomedatadriven/dashsmith/tree/main/src/dashsmith/scaffold/.claude/skills), about 500 lines in all.
 
 **Any chart, today.** A BI tool draws the chart types it has shipped, in its own grid; anything else waits on its
 roadmap. Here the page is HTML and d3: if an agent can draw it in a browser, it is on your dashboard, in the layout

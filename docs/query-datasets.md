@@ -61,16 +61,23 @@ ORDER BY d.month
 
 ## When to use serve: query
 
-- **The result is too large for the browser.** Every viewer downloads a `serve: browser` dataset on every page
-  load, so past a few tens of thousands of rows the page gets slow.
-- **Many filters over one fact table.** Each filter is one more dimension the browser would need in its rows;
-  a stored dataset holds them all and a view aggregates for the values picked.
+Filters on their own do not call for `serve: query`. A `serve: browser` dataset carries any number of filters:
+the page draws its own controls, keeps their values in the URL with `dash.params()` / `dash.setParams()`, and
+filters the rows in `dash.calc`. Filtering is then instant, transforms and alerts read the dataset, and
+`dashsmith export` copies the dashboard. That is the default, and the right choice for most dashboards.
+
+Use `serve: query` when one of these holds:
+
+- **The result is too large to send whole.** Every viewer downloads a `serve: browser` dataset on every page
+  load. Up to about 30,000 rows the page stays quick. Past about 100,000 it gets slow, on phones first. In
+  between, keep it in the browser unless people open the page on phones.
+- **The filter keys multiply the rows.** The browser needs one row per distinct combination of the filter keys.
+  Count those combinations on the warehouse: several keys with many values each can pass the sizes above even
+  when each filter is small. A stored dataset holds them all, and a view aggregates for the values picked.
 - **Rows per person.** Row filters in `access.yml` apply to `serve: query` datasets only (see
   [Row access](#row-access)).
 
-Keep `serve: browser` when the SQL already returns what the page draws: it needs no request per filter change,
-transforms and alerts read it, and `dashsmith export` copies it. A transform is always `serve: browser`, and it
-cannot read a `serve: query` dataset.
+A transform is always `serve: browser`, and it cannot read a `serve: query` dataset.
 
 ## The cube pattern
 
