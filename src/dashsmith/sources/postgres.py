@@ -9,6 +9,8 @@ from collections.abc import Iterator
 from typing import Any
 
 from dashsmith.sources.base import QueryError, Source, SourceConfigError, option
+from dashsmith.sql.dialects import PostgresDialect
+from dashsmith.stores.base import ViewRows
 from dashsmith.stores.values import to_json
 
 
@@ -19,9 +21,11 @@ class Postgres(Source):
     A dataset is one statement. Each query runs in its own read-only transaction with statement_timeout and
     application_name dashsmith:<dashboard>/<dataset>, and starts with a /* dashsmith:<dashboard>/<dataset> */
     comment, so it can be found in pg_stat_activity and the server's log. The connection is opened at the first
-    query, kept open between queries and opened again once when the server has closed it."""
+    query, kept open between queries and opened again once when the server has closed it. A raw-row view opens a
+    connection of its own for each run, so it never waits on a refresh holding that one."""
 
     type = "postgres"
+    dialect = PostgresDialect()
     requires = ("psycopg", "postgres")
 
     def __init__(self, name: str, conninfo: str, params: dict[str, Any], statement_timeout: int, search_path: str):
@@ -57,20 +61,55 @@ class Postgres(Source):
             search_path=option(options, "search_path", name, default=""),
         )
 
+    def _open(self):
+        """A new read-only connection: every transaction on it is READ ONLY."""
+        from psycopg.rows import dict_row
+
+        conn = self._psycopg.connect(
+            self.conninfo,
+            **self.params,
+            connect_timeout=10,
+            row_factory=dict_row,
+            # No server-side prepared statements, so a transaction-mode pooler (PgBouncer) works too.
+            prepare_threshold=None,
+        )
+        conn.read_only = True
+        return conn
+
     def _connect(self):
         if self._conn is None or self._conn.closed:
-            from psycopg.rows import dict_row
-
-            self._conn = self._psycopg.connect(
-                self.conninfo,
-                **self.params,
-                connect_timeout=10,
-                row_factory=dict_row,
-                # No server-side prepared statements, so a transaction-mode pooler (PgBouncer) works too.
-                prepare_threshold=None,
-            )
-            self._conn.read_only = True
+            self._conn = self._open()
         return self._conn
+
+    def _settings(self, cur, label: str, timeout_ms: int) -> None:
+        """application_name, statement_timeout and search_path for the current transaction only."""
+        settings = {"application_name": f"dashsmith:{label}"[:63], "statement_timeout": str(timeout_ms)}
+        if self.search_path:
+            settings["search_path"] = self.search_path
+        for key, value in settings.items():
+            cur.execute("SELECT set_config(%s, %s, true)", (key, value))
+
+    def run_view(self, sql: str, params: Any, *, max_rows: int, timeout_s: float, label: str) -> ViewRows:
+        """The view on a connection opened for it and closed after, in a read-only transaction with
+        statement_timeout = `timeout_s`, reading at most `max_rows + 1` rows. `params` is always passed, so a `%%`
+        in the text reads as `%`."""
+        try:
+            conn = self._open()
+        except self._psycopg.Error as exc:
+            raise QueryError(str(exc).strip()) from exc
+        try:
+            with conn.cursor() as cur:
+                self._settings(cur, label, max(1, int(timeout_s * 1000)))
+                rows: list[dict[str, Any]] = []
+                for row in cur.stream(f"/* dashsmith:{label} */\n{sql}", params or {}, binary=True):
+                    rows.append(row)
+                    if len(rows) > max_rows:
+                        break
+        except self._psycopg.Error as exc:
+            raise QueryError(str(exc).strip()) from exc
+        finally:
+            conn.close()
+        return ViewRows(rows[:max_rows], len(rows) > max_rows)
 
     def query(self, sql: str, label: str) -> list[dict[str, Any]]:
         return [row for batch in self.stream(sql, label) for row in batch]
@@ -97,14 +136,7 @@ class Postgres(Source):
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                settings = {
-                    "application_name": f"dashsmith:{label}"[:63],
-                    "statement_timeout": str(self.statement_timeout * 1000),
-                }
-                if self.search_path:
-                    settings["search_path"] = self.search_path
-                for key, value in settings.items():
-                    cur.execute("SELECT set_config(%s, %s, true)", (key, value))
+                self._settings(cur, label, self.statement_timeout * 1000)
                 # The extended protocol (binary=True) takes a single statement, so no COMMIT inside the text can
                 # end the read-only transaction. Without parameters a % in the text is a literal %.
                 batch: list[dict[str, Any]] = []

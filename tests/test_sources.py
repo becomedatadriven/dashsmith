@@ -204,3 +204,47 @@ def test_postgres_reconnects_once_when_the_server_closed_the_connection(postgres
     other.query(f"SELECT pg_terminate_backend({pid}) AS done", "demo/kill")
     other.close()
     assert postgres.query("SELECT 1 AS x", "demo/again") == [{"x": 1}]
+
+
+def test_a_source_runs_no_views_unless_it_says_so():
+    from tests.conftest import FakeSource
+
+    assert FakeSource.dialect is None and BigQuery.dialect is None
+    assert ClickHouse.dialect.name == "clickhouse" and Postgres.dialect.name == "postgres"
+    with pytest.raises(QueryError, match="source type 'fake' does not run views"):
+        FakeSource().run_view("SELECT 1", {}, max_rows=1, timeout_s=1, label="demo/view:v")
+
+
+def test_clickhouse_view_cuts_rows_at_the_cap():
+    def handler(request):
+        return httpx.Response(200, text="".join(f'{{"n":{n}}}\n' for n in range(5)))
+
+    rows = clickhouse(handler).run_view("SELECT n", {}, max_rows=2, timeout_s=5, label="demo/view:v")
+    assert rows.rows == [{"n": 0}, {"n": 1}] and rows.truncated is True
+    whole = clickhouse(handler).run_view("SELECT n", {}, max_rows=5, timeout_s=5, label="demo/view:v")
+    assert len(whole.rows) == 5 and whole.truncated is False
+
+
+def test_clickhouse_view_as_a_readonly_user_sends_no_settings():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, text='{"n":1}\n')
+
+    ch = clickhouse(handler)
+    ch.readonly_user = True
+    ch.run_view("SELECT {u:String}", {"param_u": "x"}, max_rows=2, timeout_s=5, label="demo/view:v")
+    params = seen[0].url.params
+    assert params["readonly"] == "1" and params["param_u"] == "x"
+    for name in ("max_execution_time", "log_comment", "max_result_rows", "result_overflow_mode"):
+        assert name not in params
+    assert seen[0].content.decode().startswith("/* dashsmith:demo/view:v */")
+
+
+def test_clickhouse_view_error_is_a_query_error():
+    def handler(request):
+        return httpx.Response(500, text="Code: 60. Table x does not exist")
+
+    with pytest.raises(QueryError, match="Code: 60"):
+        clickhouse(handler).run_view("SELECT 1", {}, max_rows=2, timeout_s=5, label="demo/view:v")

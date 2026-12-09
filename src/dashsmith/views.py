@@ -4,6 +4,11 @@ Each view runs on the store of the datasets it reads, in the runner's own thread
 covers for the person is read through a CTE of its own name that keeps only their rows, so no view, options views
 included, sees more. Results are cached by (dashboard, view, filter values, row scope, data versions), and identical
 requests in flight share one execution.
+
+A raw-row view (`views.<name>.source`) runs on a ClickHouse or Postgres source instead, with the same bound
+parameters, cap and timeout. It is refused to anyone a row filter covers, its results are cached for
+RAW_CACHE_TTL_S seconds, and it runs at most `max_per_minute` times a minute, counted across everyone; a cached or
+shared result does not count.
 """
 
 from __future__ import annotations
@@ -40,6 +45,10 @@ log = logging.getLogger("dashsmith.views")
 
 Types = dict[str, tuple[ValueType, bool]]
 
+#: How long a raw-row view's result is served from the cache: the warehouse data behind it carries no version.
+RAW_CACHE_TTL_S = 60.0
+ROW_RESTRICTED = "this view is not available to accounts with row access rules"
+
 
 @dataclass
 class ViewResult:
@@ -61,17 +70,38 @@ class _Outcome:
 
 @dataclass
 class _Job:
-    """A view ready to run: its composed SQL and driver params on one store, and its cache key."""
+    """A view ready to run: its composed SQL and driver params on one store, or on a source for a raw-row view,
+    and its cache key."""
 
     key: tuple
     view: View
-    store: Store
+    store: Store | Source
     sql: str
     params: Any
     max_rows: int
     timeout_s: float
     label: str
     build_params: dict = field(default_factory=dict)
+    # Set for a raw-row view: its runs a minute, and how long its result stays cached.
+    per_minute: int | None = None
+    ttl_s: float | None = None
+
+
+@dataclass
+class _Bucket:
+    """A token bucket holding up to `capacity` runs, refilled at `capacity` a minute."""
+
+    capacity: int
+    tokens: float
+    at: float
+
+    def take(self, now: float) -> bool:
+        self.tokens = min(self.capacity, self.tokens + (now - self.at) * self.capacity / 60)
+        self.at = now
+        if self.tokens < 1:
+            return False
+        self.tokens -= 1
+        return True
 
 
 class ViewError(Exception):
@@ -212,7 +242,10 @@ class ViewRunner:
         self.clock = clock
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dashsmith-view")
         self._lock = threading.Lock()
-        self._cache: OrderedDict[tuple, _Outcome] = OrderedDict()
+        # Each result with the clock time it expires at, None for never.
+        self._cache: OrderedDict[tuple, tuple[_Outcome, float | None]] = OrderedDict()
+        # The run budget of each raw-row view, by (dashboard, view, max_per_minute).
+        self._buckets: dict[tuple[str, str, int], _Bucket] = {}
         self._inflight: dict[tuple, Future] = {}
         # The keys whose view is running now.
         self._running: set[tuple] = set()
@@ -336,11 +369,17 @@ class ViewRunner:
         with self._lock:
             cached = self._cache.get(job.key)
             if cached is not None:
-                self._cache.move_to_end(job.key)
-                return _done(cached)
+                outcome, expires = cached
+                if expires is None or self.clock() < expires:
+                    self._cache.move_to_end(job.key)
+                    return _done(outcome)
+                del self._cache[job.key]
             future = self._inflight.get(job.key)
             if future is not None:
                 return future
+            if job.per_minute is not None and not self._take(dashboard.slug, view.name, job.per_minute):
+                error = f"view {view.name} runs at most {job.per_minute} times a minute; try again shortly"
+                return _done(_failed(error, job.max_rows))
             future = Future()
             # Running from the start, so no waiter can cancel what other requests share.
             future.set_running_or_notify_cancel()
@@ -354,6 +393,52 @@ class ViewRunner:
                 self._finish(job, future, _failed("the app is stopping", job.max_rows))
         return future
 
+    def _take(self, slug: str, view_name: str, per_minute: int) -> bool:
+        """Whether the raw-row view may run now, using one of its runs; called under the lock."""
+        now = self.clock()
+        bucket = self._buckets.setdefault((slug, view_name, per_minute), _Bucket(per_minute, per_minute, now))
+        return bucket.take(now)
+
+    def _prepare_raw(
+        self,
+        dashboard: Dashboard,
+        view: View,
+        binds: dict[str, Any],
+        types: Types,
+        values_key: str | None,
+        identity: str | None,
+        build_params: dict,
+    ) -> _Job:
+        """The job that runs a raw-row view on its source. Raises ViewError when the person is covered by a row
+        filter or the source runs no views."""
+        if self.access.row_restricted(identity):
+            raise ViewError(ROW_RESTRICTED)
+        source = self.sources.get(view.source)
+        dialect = source.dialect if source is not None else None
+        if source is None or dialect is None:
+            raise ViewError(f"view {view.name}: source {view.source} does not run views")
+        if statement_count(view.sql, dialect) > 1:
+            raise ViewError(f"view {view.name} holds more than one statement")
+        try:
+            translated = translate(view.sql, types, dialect)
+        except ParamError as exc:
+            raise ViewError(f"view {view.name}: {exc}") from exc
+        used = {name: binds.get(name) for name in translated.names}
+        return _Job(
+            # Served only to people no row filter covers, who all see the same rows.
+            key=(dashboard.slug, view.name, values_key or _canonical(used), "null", ()),
+            view=view,
+            store=source,
+            sql=translated.sql,
+            params=dialect.bind(used, types),
+            max_rows=view.max_rows or self.max_rows,
+            timeout_s=view.timeout_s or self.timeout_s,
+            label=f"{dashboard.slug}/view:{view.name}",
+            build_params=build_params,
+            per_minute=view.max_per_minute,
+            ttl_s=RAW_CACHE_TTL_S,
+        )
+
     def _prepare(
         self,
         dashboard: Dashboard,
@@ -366,6 +451,8 @@ class ViewRunner:
     ) -> _Job | _Outcome:
         """The job that runs the view, or its outcome when it needs no run (it reads a dataset stored with no
         columns). Raises ViewError when the view cannot run."""
+        if view.source:
+            return self._prepare_raw(dashboard, view, binds, types, values_key, identity, build_params)
         max_rows = view.max_rows or self.max_rows
         store, refs = view_store(self.stores, dashboard, view)
         dialect = store.dialect
@@ -471,7 +558,8 @@ class ViewRunner:
         """Hand the outcome to every waiter; a result without an error is cached."""
         with self._lock:
             if outcome.result.error is None:
-                self._cache[job.key] = outcome
+                expires = None if job.ttl_s is None else self.clock() + job.ttl_s
+                self._cache[job.key] = (outcome, expires)
                 self._cache.move_to_end(job.key)
                 while len(self._cache) > self.cache_entries:
                     self._cache.popitem(last=False)

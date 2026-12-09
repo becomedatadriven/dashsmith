@@ -16,8 +16,9 @@ from dashsmith.alerting.lifecycle import FIRING
 from dashsmith.config import Settings
 from dashsmith.filters import resolve, value_type
 from dashsmith.notifiers import Message, Notifier, NotifierConfigError, available
-from dashsmith.registry import VIEW_REF, Dashboard, DashboardError, dashboard_spaces, load_all, load_spaces
-from dashsmith.sources import QueryError, build_sources
+from dashsmith.registry import VIEW_REF, Dashboard, DashboardError, View, dashboard_spaces, load_all, load_spaces
+from dashsmith.sources import QueryError, Source, SourceConfigError, build_sources
+from dashsmith.sources import available as source_classes
 from dashsmith.sql.compose import dataset_refs
 from dashsmith.sql.dialects import Dialect, DuckDBDialect
 from dashsmith.sql.params import ParamError, ValueType, scan, translate
@@ -91,14 +92,51 @@ def _filter_types(dashboard: Dashboard) -> dict[str, tuple[ValueType, bool]]:
     return types
 
 
-def view_problems(dashboard: Dashboard, store_config: dict[str, dict], default_store: str) -> list[str]:
+def raw_view_dialect(
+    dashboard: Dashboard, view: View, source_config: dict[str, dict], source_types: dict[str, type[Source]]
+) -> tuple[Dialect | None, list[str]]:
+    """The dialect a raw-row view is written in, from its source's type, or the problems that stop it: a source
+    dashsmith.yml does not define, one that runs no views, and a dataset name in its SQL. The dialect is None,
+    with no problem, when the source's type is not installed (building the sources reports that)."""
+    slug = dashboard.slug
+    if view.source not in source_config:
+        return None, [
+            f"{slug}: view {view.name} runs on source '{view.source}', which dashsmith.yml does not define "
+            f"(sources: {sorted(source_config)})"
+        ]
+    kind = source_config[view.source].get("type")
+    cls = source_types.get(kind)
+    if cls is None:
+        return None, []
+    if cls.dialect is None:
+        return None, [f"{slug}: view {view.name}: source {view.source} ({kind}) does not run views"]
+    refs = dataset_refs(view.sql, set(dashboard.datasets), cls.dialect)
+    if refs:
+        return None, [
+            f"{slug}: view {view.name} runs on source {view.source} and reads dataset {join_names(sorted(refs))}; "
+            "a view with a source reads the source's tables, not the dashboard's datasets"
+        ]
+    return cls.dialect, []
+
+
+def view_problems(
+    dashboard: Dashboard,
+    store_config: dict[str, dict],
+    default_store: str,
+    source_config: dict[str, dict] | None = None,
+) -> list[str]:
     """Views whose SQL cannot run: more than one statement, datasets in different stores, a parameter that is no
     declared filter or is written in a form its filter does not allow (a multi-select outside `IN`, a single value
-    after `IN`, a date range used whole), and a single select or date range used with no default."""
+    after `IN`, a date range used whole), and a single select or date range used with no default. A raw-row view
+    must also run on a source that runs views and read none of the dashboard's datasets."""
     try:
         store_types = store_classes()
     except StoreConfigError:
         store_types = {}
+    try:
+        source_types = source_classes()
+    except SourceConfigError:
+        source_types = {}
     slug = dashboard.slug
     types = _filter_types(dashboard)
     bind_owner = {name: name for name in dashboard.filters}
@@ -107,15 +145,21 @@ def view_problems(dashboard: Dashboard, store_config: dict[str, dict], default_s
             bind_owner[f"{name}_from"] = bind_owner[f"{name}_to"] = name
     problems = []
     for view in dashboard.views.values():
+        dialect: Dialect
         if view.source:
-            continue
-        refs = dataset_refs(view.sql, set(dashboard.datasets))
-        placed = stores_read(dashboard, refs, lambda n: dashboard.datasets[n].store)
-        if len(placed) > 1:
-            problems.append(f"{slug}: view {view.name} reads datasets in stores {join_names(placed)}")
-            continue
-        kind = store_config.get(placed[0] if placed else default_store, {}).get("type")
-        dialect: Dialect = getattr(store_types.get(kind), "dialect", None) or DuckDBDialect()
+            raw_dialect, raw_problems = raw_view_dialect(dashboard, view, source_config or {}, source_types)
+            problems += raw_problems
+            if raw_dialect is None:
+                continue
+            dialect = raw_dialect
+        else:
+            refs = dataset_refs(view.sql, set(dashboard.datasets))
+            placed = stores_read(dashboard, refs, lambda n: dashboard.datasets[n].store)
+            if len(placed) > 1:
+                problems.append(f"{slug}: view {view.name} reads datasets in stores {join_names(placed)}")
+                continue
+            kind = store_config.get(placed[0] if placed else default_store, {}).get("type")
+            dialect = getattr(store_types.get(kind), "dialect", None) or DuckDBDialect()
         if statement_count(view.sql, dialect) > 1:
             problems.append(f"{slug}: view {view.name} holds more than one statement")
             continue
@@ -331,7 +375,9 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
         return 1
 
     problems = [p for d in dashboards.values() for p in page_problems(d)]
-    problems += [p for d in dashboards.values() for p in view_problems(d, store_config, default_store)]
+    problems += [
+        p for d in dashboards.values() for p in view_problems(d, store_config, default_store, settings.sources)
+    ]
     problems += row_filter_problems(access, dashboards, store_config, not slugs)
     problems += alert_problems(settings, dashboards)
     for p in problems:

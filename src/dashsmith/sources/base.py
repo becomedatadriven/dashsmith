@@ -5,9 +5,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from importlib.util import find_spec
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from dashsmith.stores.values import normalise_rows
+
+if TYPE_CHECKING:
+    from dashsmith.sql.dialects import Dialect
+    from dashsmith.stores.base import ViewRows
 
 
 class QueryError(RuntimeError):
@@ -28,6 +32,8 @@ class Source(ABC):
 
     #: The value of `type:` in dashsmith.yml that selects this class.
     type: ClassVar[str]
+    #: The SQL dialect raw-row views are written in on this source; None when the source runs no views.
+    dialect: ClassVar[Dialect | None] = None
     #: The driver module the source imports and the dashsmith extra that installs it, e.g. ("psycopg", "postgres").
     requires: ClassVar[tuple[str, str] | None] = None
 
@@ -74,6 +80,15 @@ class Source(ABC):
         rows = normalise_rows(self.query(sql, label))
         for start in range(0, len(rows), batch_rows):
             yield rows[start : start + batch_rows]
+
+    def run_view(self, sql: str, params: Any, *, max_rows: int, timeout_s: float, label: str) -> ViewRows:
+        """Run a raw-row view: one read-only SELECT with `params` bound in the source's `dialect`, returning at most
+        `max_rows` rows (`truncated` when there were more) and cancelled after `timeout_s` seconds.
+
+        `label` is "<dashboard>/view:<view>". A view may run while a refresh streams from the same source, from
+        another thread: it must not wait on the refresh's connection. Raise QueryError on failure.
+        """
+        raise QueryError(f"source type '{self.type}' does not run views")
 
     def close(self) -> None:  # noqa: B027 - optional hook
         """Release connections; called once when the app stops."""
