@@ -120,7 +120,8 @@ def table_name(slug: str, dataset: str) -> str:
 def probe_shadowing(store: Store, slug: str) -> str | None:
     """Write two tables under `slug`, each with x = 1 and x = 2, and run each of store.shadowing_probes as a view
     would run: composed with a CTE named after the first table that reads the second where x is 1. None when every
-    probe counts 1 row; else the reason, naming the first probe that read the table instead of the CTE or failed."""
+    probe counts 1 row; else the reason, naming the first probe that read the table instead of the CTE or failed
+    with any error."""
     for dataset in ("shadowed", "rows"):
         store.replace(
             slug,
@@ -136,11 +137,13 @@ def probe_shadowing(store: Store, slug: str) -> str | None:
     shadow = Shadow(name, dialect.quote(store.stored_table(slug, "rows")), ("x",), (("x", "__row_x"),))
     params = dialect.bind({"__row_x": [1]}, types)
     for view in store.shadowing_probes(name):
-        sql = compose(view, [shadow], dialect, types)
         try:
+            sql = compose(view, [shadow], dialect, types)
             result = store.run_view(sql, params, max_rows=1, timeout_s=30, label="shadowing probe")
         except StoreError as exc:
             return f"the shadowing probe {view!r} failed: {exc}"
+        except Exception as exc:
+            return f"the shadowing probe {view!r} failed: {type(exc).__name__}: {exc}"
         counted = list(result.rows[0].values())[0] if result.rows else None
         if counted != 1:
             return f"a CTE does not hide the table it is named after: {view!r} counted {counted} rows, not 1"
@@ -246,14 +249,16 @@ class Store(ABC):
     def check_shadowing(self) -> str | None:
         """None when a CTE named like a table hides that table in this store's views, as row filters need; else
         the reason it does not. See probe_shadowing: the probe tables are written under the slug
-        SHADOWING_PROBE_SLUG and dropped before it returns; a failed drop raises StoreError. A store that does not
-        implement drop is not probed and returns None."""
+        SHADOWING_PROBE_SLUG and dropped before it returns; a failed drop raises StoreError. Any other error of the
+        probe is the reason. A store that does not implement drop is not probed and returns None."""
         if type(self).drop is Store.drop:
             return None
         try:
             return probe_shadowing(self, SHADOWING_PROBE_SLUG)
         except StoreError as exc:
             return f"the shadowing probe could not be written: {exc}"
+        except Exception as exc:
+            return f"the shadowing probe failed: {type(exc).__name__}: {exc}"
         finally:
             for dataset in ("shadowed", "rows"):
                 self.drop(SHADOWING_PROBE_SLUG, dataset)

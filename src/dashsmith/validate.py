@@ -266,6 +266,8 @@ def shadowing_problems(
                     opened[name].close()
         except (StoreError, StoreConfigError) as exc:
             reason = str(exc)
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
         if reason is not None:
             problems.append(f"row_filters are unsupported on store {name}: {reason}")
     return problems

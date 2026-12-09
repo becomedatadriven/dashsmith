@@ -316,3 +316,38 @@ def project_settings(tmp_path) -> Settings:
         default_source="warehouse",
         sources={"warehouse": {"type": "fake"}},
     )
+
+
+@pytest.mark.parametrize("error", [ValueError("bad value"), validate_module.ParamError("bad param")])
+def test_a_probe_failing_with_any_error_is_the_reason(monkeypatch, error):
+    def failing(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(store_base, "compose", failing)
+    reason = DuckDBStore.open(None).check_shadowing()
+    assert reason is not None and str(error) in reason
+
+
+class FailingProbeStore(NoShadowNoDropStore):
+    """A plugin store whose shadowing check raises an error that is not a StoreError."""
+
+    def check_shadowing(self):
+        raise ValueError("probe exploded")
+
+
+def test_validate_reports_a_shadowing_check_that_raises(tmp_path, monkeypatch, capsys):
+    fake = row_project(tmp_path)
+    fake_entry_point(monkeypatch, FailingProbeStore)
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    settings = Settings(
+        root=tmp_path,
+        dashboards_dir=tmp_path / "dashboards",
+        cache_dir=tmp_path / "cache",
+        default_source="warehouse",
+        sources={"warehouse": {"type": "fake"}},
+        stores={"wh": {"type": "noshadow"}},
+        default_store="wh",
+        auth=PROXY,
+    )
+    assert validate(settings, [], run=True) == 1
+    assert "row_filters are unsupported on store wh: ValueError: probe exploded" in capsys.readouterr().err
