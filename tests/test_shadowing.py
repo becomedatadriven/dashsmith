@@ -7,7 +7,7 @@ import pytest
 
 from dashsmith import validate as validate_module
 from dashsmith.config import Settings
-from dashsmith.sql.compose import compose, direct_tables
+from dashsmith.sql.compose import compose, direct_tables, qualified_tables
 from dashsmith.stores import base as store_base
 from dashsmith.stores.base import META_TABLE
 from dashsmith.stores.duckdb import DuckDBStore, quote
@@ -167,8 +167,9 @@ def two_dashboards_sharing_a_name(tmp_path, sql: str) -> FakeSource:
         "SELECT count(*) AS n FROM main.other__secret",
         'SELECT count(*) AS n FROM "main" . "other__secret"',
         "SELECT count(*) AS n FROM query_table('other__secret')",
+        "SELECT count(*) AS n, '\\' -- ' FROM main.other__secret",
     ],
-    ids=["qualified", "quoted-qualified", "in-a-string"],
+    ids=["qualified", "quoted-qualified", "in-a-string", "after-a-clickhouse-escape"],
 )
 def test_a_dataset_named_like_another_stored_table_is_refused_unless_unqualified(tmp_path, capsys, sql):
     fake = two_dashboards_sharing_a_name(tmp_path, sql)
@@ -189,6 +190,16 @@ def test_a_dataset_named_like_another_stored_table_reads_its_own_rows(tmp_path, 
         drain(c.app.state.refresher)
         body = c.get("/api/dashboards/demo/views/x").json()
     assert body["status"] == "ok" and body["rows"] == [{"n": 1}]
+
+
+def test_qualified_tables_reads_clickhouse_escapes_and_standard_comments():
+    names = {"other__secret"}
+    # ClickHouse reads \\' as an escaped quote, so the string runs to the second quote and the FROM is code.
+    assert qualified_tables("SELECT '\\' -- ' FROM main.other__secret", names) == ["other__secret"]
+    assert qualified_tables('SELECT "\\" -- " FROM main.other__secret', names) == ["other__secret"]
+    # Standard SQL reads '\\' as a whole string, so the FROM is code there.
+    assert qualified_tables("SELECT '\\', 'x' FROM main.other__secret", names) == ["other__secret"]
+    assert qualified_tables("SELECT * FROM other__secret -- main.other__secret", names) == []
 
 
 def test_direct_tables_matches_every_spelling_of_a_name():

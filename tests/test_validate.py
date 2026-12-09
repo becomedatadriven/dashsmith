@@ -179,6 +179,19 @@ def test_view_reading_two_stores_fails(tmp_path, capsys):
     assert "explorer: view trend reads datasets in stores local and ch_cache" in capsys.readouterr().err
 
 
+def test_view_reading_two_stores_fails_when_only_clickhouse_lexing_sees_them(tmp_path, capsys):
+    # Standard SQL reads '\\' as a whole string and the rest as a comment; ClickHouse reads an escaped quote.
+    settings = views_project(
+        tmp_path,
+        {"trend": "SELECT '\\' -- ', * FROM big JOIN small USING (x)"},
+        datasets={"big": {"serve": "query"}, "small": {"store": "local"}},
+        stores={"local": {"type": "duckdb", "path": str(tmp_path / "a.duckdb")}, "ch": {"type": "clickhouse"}},
+        default_store="ch",
+    )
+    assert validate(settings, []) == 1
+    assert "explorer: view trend reads datasets in stores ch and local" in capsys.readouterr().err
+
+
 def test_select_without_default_used_in_view_fails(tmp_path, capsys):
     from tests.test_views import FILTERS
 

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-from dashsmith.sql.dialects import Dialect, Types
+from dashsmith.sql.dialects import ClickHouseDialect, Dialect, Types
 from dashsmith.sql.params import ParamError, lex
 
 
@@ -63,35 +63,42 @@ def direct_tables(sql: str, tables: set[str] | frozenset[str]) -> list[str]:
     return list(found)
 
 
+#: The lexing rules view SQL may be read with: standard SQL (DuckDB, Postgres) and ClickHouse's.
+LEXERS: tuple[Dialect | None, ...] = (None, ClickHouseDialect())
+
+
 def qualified_tables(sql: str, names: set[str] | frozenset[str]) -> list[str]:
     """The names in `names` that `sql` writes in a form a CTE of that name does not hide, in order of first
     appearance: after a schema (`main.x`, `"main"."x"`, `` db.`x` ``) or inside a string literal, which a table
-    function can read. Names compare case-insensitively; comments are skipped."""
+    function can read. Names compare case-insensitively; comments are skipped. The SQL is read with every lexer in
+    LEXERS and a name found by any counts, so the answer holds whichever store runs the view."""
     if not names:
         return []
     wanted = {name.lower(): name for name in sorted(names)}
     pattern = _names_pattern(frozenset(names))
-    found: dict[str, None] = {}
-    code = [t for t in lex(sql) if t.kind not in ("ws", "comment")]
-    for k, token in enumerate(code):
-        if token.kind == "string":
-            for match in pattern.finditer(token.text):
-                found[wanted[match.group().lower()]] = None
-            continue
-        if token.kind == "word":
-            key = token.text.lower()
-        elif token.kind == "ident":
-            key = _unquote(token.text).lower()
-        else:
-            continue
-        if key not in wanted:
-            continue
-        before = k - 1
-        while before >= 0 and code[before].kind == "punct" and code[before].text == "`":
-            before -= 1
-        if before >= 0 and code[before].kind == "punct" and code[before].text == ".":
-            found[wanted[key]] = None
-    return list(found)
+    found: dict[str, int] = {}
+    for dialect in LEXERS:
+        code = [t for t in lex(sql, dialect) if t.kind not in ("ws", "comment")]
+        for k, token in enumerate(code):
+            if token.kind == "string":
+                for match in pattern.finditer(token.text):
+                    name = wanted[match.group().lower()]
+                    found[name] = min(found.get(name, token.start), token.start)
+                continue
+            if token.kind == "word":
+                key = token.text.lower()
+            elif token.kind == "ident":
+                key = _unquote(token.text).lower()
+            else:
+                continue
+            if key not in wanted:
+                continue
+            before = k - 1
+            while before >= 0 and code[before].kind == "punct" and code[before].text == "`":
+                before -= 1
+            if before >= 0 and code[before].kind == "punct" and code[before].text == ".":
+                found[wanted[key]] = min(found.get(wanted[key], token.start), token.start)
+    return sorted(found, key=found.__getitem__)
 
 
 def _shadow(shadow: Shadow, dialect: Dialect, types: Types) -> str:

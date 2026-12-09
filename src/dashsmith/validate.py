@@ -125,6 +125,37 @@ def raw_view_dialect(
     return cls.dialect, []
 
 
+def view_store_dialect(
+    dashboard: Dashboard,
+    view: View,
+    store_config: dict[str, dict],
+    default_store: str,
+    store_types: dict[str, type[Store]],
+) -> Dialect | str:
+    """The dialect of the store a view runs on, as ViewRunner picks it (see view_store): the datasets it reads are
+    found with standard lexing, then again with the lexing of their store's dialect. A problem text instead when
+    they sit in different stores, or when the two readings place the view on different stores."""
+
+    def dialect_of(store: str) -> Dialect:
+        kind = store_config.get(store, {}).get("type")
+        return getattr(store_types.get(kind), "dialect", None) or DuckDBDialect()
+
+    names = set(dashboard.datasets)
+    refs = dataset_refs(view.sql, names)
+    for _ in range(2):
+        placed = stores_read(dashboard, refs, lambda n: dashboard.datasets[n].store)
+        if len(placed) > 1:
+            return f"view {view.name} reads datasets in stores {join_names(placed)}"
+        dialect = dialect_of(placed[0] if placed else default_store)
+        if dialect.lexer == "standard":
+            return dialect
+        dialect_refs = dataset_refs(view.sql, names, dialect)
+        if dialect_refs == refs:
+            return dialect
+        refs = dialect_refs
+    return f"view {view.name} reads datasets in stores that lex its SQL differently"
+
+
 def view_problems(
     dashboard: Dashboard,
     store_config: dict[str, dict],
@@ -167,13 +198,11 @@ def view_problems(
                 continue
             dialect = raw_dialect
         else:
-            refs = dataset_refs(view.sql, set(dashboard.datasets))
-            placed = stores_read(dashboard, refs, lambda n: dashboard.datasets[n].store)
-            if len(placed) > 1:
-                problems.append(f"{slug}: view {view.name} reads datasets in stores {join_names(placed)}")
+            store_dialect = view_store_dialect(dashboard, view, store_config, default_store, store_types)
+            if isinstance(store_dialect, str):
+                problems.append(f"{slug}: {store_dialect}")
                 continue
-            kind = store_config.get(placed[0] if placed else default_store, {}).get("type")
-            dialect = getattr(store_types.get(kind), "dialect", None) or DuckDBDialect()
+            dialect = store_dialect
         if statement_count(view.sql, dialect) > 1:
             problems.append(f"{slug}: view {view.name} holds more than one statement")
             continue

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import inspect
@@ -20,6 +21,7 @@ from croniter import croniter
 
 from dashsmith.alerting.lifecycle import parse_interval
 from dashsmith.filters import check_declaration
+from dashsmith.sql.compose import LEXERS
 from dashsmith.sql.params import ParamError, scan
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -437,7 +439,8 @@ def load_filters(slug: str, entries: object, views: dict[str, View]) -> dict[str
 
 
 def _check_options_views(slug: str, filters: dict[str, FilterDecl], views: dict[str, View]) -> None:
-    """Each options view belongs to one filter and may use only the filters declared before it."""
+    """Each options view belongs to one filter and may use only the filters declared before it. Its parameters are
+    those any lexer in LEXERS finds, since the store that runs it is not known here."""
     owner: dict[str, str] = {}
     position = {name: i for i, name in enumerate(filters)}
     bind_owner = {name: name for name in filters}
@@ -452,10 +455,10 @@ def _check_options_views(slug: str, filters: dict[str, FilterDecl], views: dict[
                 f"{slug}: filters {owner[decl.options_view]} and {name} both use options view {decl.options_view}"
             )
         owner[decl.options_view] = name
-        try:
-            uses = scan(views[decl.options_view].sql)
-        except ParamError:
-            continue
+        uses = []
+        for dialect in LEXERS:
+            with contextlib.suppress(ParamError):
+                uses += scan(views[decl.options_view].sql, dialect)
         for use in uses:
             used = bind_owner.get(use.name)
             if used is None or position[used] < position[name]:

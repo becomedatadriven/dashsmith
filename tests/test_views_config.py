@@ -202,6 +202,20 @@ def test_options_view_may_use_only_earlier_filters(tmp_path):
         load(folder)
 
 
+def test_options_view_may_use_only_earlier_filters_under_clickhouse_lexing(tmp_path):
+    # ClickHouse reads \\' as an escaped quote, so :supplier is code there, not a comment.
+    folder = make(
+        tmp_path,
+        sql={"institutions": "SELECT i, '\\' -- ' FROM t WHERE s IN :supplier", "suppliers": "SELECT 1"},
+        filters={
+            "institution": {"type": "select", "options": {"view": "institutions"}},
+            "supplier": {"type": "select", "options": {"view": "suppliers"}},
+        },
+    )
+    with pytest.raises(DashboardError, match="options view of institution uses :supplier, declared after it"):
+        load(folder)
+
+
 def test_options_view_may_use_an_earlier_date_range_bind(tmp_path):
     folder = make(
         tmp_path,
