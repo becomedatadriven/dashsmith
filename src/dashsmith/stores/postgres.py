@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import math
 import threading
 import time
 from collections.abc import Iterable, Iterator
@@ -75,6 +76,11 @@ _dialect = PostgresDialect()
 quote = _dialect.quote
 
 
+def _plain_quote(name: str) -> str:
+    """A quoted identifier as a setting's value holds it, `%` left single."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def create_table_sql(table: str, columns: dict[str, ColumnType | None]) -> str:
     """The CREATE TABLE of a staging table: the row ordinal, then each column in order."""
     definitions = "".join(f", {quote(name)} {SQL_TYPES[type]}" for name, type in columns.items())
@@ -100,13 +106,24 @@ def alter_type_sql(table: str, name: str, old: ColumnType | None, new: ColumnTyp
     return f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {target} USING {using}"
 
 
+def _finite(value: Any) -> Any:
+    """The value with every non-finite float in it, at any depth, as null: JSON has no form for them."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(item) for item in value]
+    return value
+
+
 def _cell(value: Any, type: ColumnType | None) -> Any:
     if value is None:
         return None
     if type == "float":
         return float(value)
     if type == "json":
-        return json.dumps(value, default=str, ensure_ascii=False)
+        return json.dumps(_finite(value), default=str, ensure_ascii=False, allow_nan=False)
     return value
 
 
@@ -229,32 +246,42 @@ class PostgresStore(Store):
 
     # Connections
 
-    def _settings(self, cur: Any, label: str, timeout_ms: int, search_path: str | None = None) -> None:
-        """application_name, statement_timeout and, when given, search_path for the current transaction only."""
-        settings = {"application_name": f"dashsmith:{label}"[:63], "statement_timeout": str(timeout_ms)}
-        if search_path is not None:
-            settings["search_path"] = search_path
+    def _settings(self, cur: Any, label: str, timeout_ms: int, **extra: str) -> None:
+        """application_name, statement_timeout and the `extra` settings for the current transaction only."""
+        settings = {"application_name": f"dashsmith:{label}"[:63], "statement_timeout": str(timeout_ms), **extra}
         for key, value in settings.items():
             cur.execute("SELECT set_config(%s, %s, true)", (key, value))
 
-    def _transaction(self, work) -> Any:
+    def _transaction(self, work, may_retry=lambda: True) -> Any:
         """`work(cursor)` in one transaction on the writer connection, committed when it returns and rolled back
-        when it raises. Called with the writer lock held."""
-        if self._writer is None or self._writer.closed:
-            self._writer = connect(self.conninfo, self.params)
-        conn = self._writer
-        try:
-            with conn.cursor() as cur:
-                self._settings(cur, f"store/{self.name}", self.statement_timeout * 1000)
-                result = work(cur)
-            conn.commit()
-            return result
-        except BaseException:
-            with contextlib.suppress(Exception):
-                conn.rollback()
-            if conn.broken:
-                self._close_writer()
-            raise
+        when it raises. A connection the server has closed (a restart, a failover, a pooler's idle timeout) is
+        opened again and `work` run once more, when `may_retry()` says it can be. The transaction never times out
+        while idle, so a source pausing between batches does not end it. Called with the writer lock held."""
+        for attempt in range(2):
+            if self._writer is None or self._writer.closed:
+                self._writer = connect(self.conninfo, self.params)
+            conn = self._writer
+            try:
+                with conn.cursor() as cur:
+                    self._settings(
+                        cur,
+                        f"store/{self.name}",
+                        self.statement_timeout * 1000,
+                        idle_in_transaction_session_timeout="0",
+                    )
+                    result = work(cur)
+                conn.commit()
+                return result
+            except BaseException as exc:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+                broken = conn.broken
+                if broken:
+                    self._close_writer()
+                if attempt == 0 and broken and isinstance(exc, self._psycopg.OperationalError) and may_retry():
+                    continue
+                raise
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def _close_writer(self) -> None:
         if self._writer is not None:
@@ -319,34 +346,49 @@ class PostgresStore(Store):
         ]
 
     def _snapshot(self, slug: str, dataset: str, *, with_rows: bool) -> tuple[DatasetMeta | None, list[dict] | None]:
-        """The metadata and, with `with_rows`, the rows of one data version. Each statement reads the latest
-        commit, so the rows count when the metadata read after them still has the version read before them."""
-        try:
-            with self._reader() as conn:
-                for _ in range(3):
-                    with conn.cursor() as cur:
-                        self._settings(cur, f"store/{self.name}", self.statement_timeout * 1000)
-                        meta = self._meta(cur, slug, dataset)
-                        if not with_rows or meta is None or meta.row_count is None:
-                            return meta, None
-                        if not meta.columns:
-                            return meta, [{} for _ in range(meta.row_count)]
-                        try:
-                            rows = self._rows(cur, slug, dataset, meta.columns)
-                        except self._psycopg.Error:
-                            conn.rollback()
-                            self._settings(cur, f"store/{self.name}", self.statement_timeout * 1000)
-                            after = self._meta(cur, slug, dataset)
-                            if after is not None and after.version == meta.version:
-                                raise
-                            conn.rollback()
-                            continue
-                        after = self._meta(cur, slug, dataset)
+        """The metadata and, with `with_rows`, the rows of one data version."""
+        for attempt in range(2):
+            conn = None
+            try:
+                with self._reader() as conn:
+                    return self._snapshot_on(conn, slug, dataset, with_rows=with_rows)
+            except self._psycopg.OperationalError as exc:
+                # A pooled connection the server has closed fails its first statement: read again, once, on a
+                # new one.
+                if attempt == 0 and conn is not None and conn.broken:
+                    continue
+                raise StoreError(f"dataset '{slug}/{dataset}' could not be read: {str(exc).strip()}") from exc
+            except self._psycopg.Error as exc:
+                raise StoreError(f"dataset '{slug}/{dataset}' could not be read: {str(exc).strip()}") from exc
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _snapshot_on(
+        self, conn: Any, slug: str, dataset: str, *, with_rows: bool
+    ) -> tuple[DatasetMeta | None, list[dict] | None]:
+        """The snapshot read on one connection. Each statement reads the latest commit, so the rows count when the
+        metadata read after them still has the version read before them."""
+        for _ in range(3):
+            with conn.cursor() as cur:
+                self._settings(cur, f"store/{self.name}", self.statement_timeout * 1000)
+                meta = self._meta(cur, slug, dataset)
+                if not with_rows or meta is None or meta.row_count is None:
+                    return meta, None
+                if not meta.columns:
+                    return meta, [{} for _ in range(meta.row_count)]
+                try:
+                    rows = self._rows(cur, slug, dataset, meta.columns)
+                except self._psycopg.Error:
                     conn.rollback()
+                    self._settings(cur, f"store/{self.name}", self.statement_timeout * 1000)
+                    after = self._meta(cur, slug, dataset)
                     if after is not None and after.version == meta.version:
-                        return meta, rows
-        except self._psycopg.Error as exc:
-            raise StoreError(f"dataset '{slug}/{dataset}' could not be read: {str(exc).strip()}") from exc
+                        raise
+                    conn.rollback()
+                    continue
+                after = self._meta(cur, slug, dataset)
+            conn.rollback()
+            if after is not None and after.version == meta.version:
+                return meta, rows
         raise StoreError(f"dataset '{slug}/{dataset}' changed during each of three reads")
 
     def meta(self, slug: str, dataset: str) -> DatasetMeta | None:
@@ -377,7 +419,7 @@ class PostgresStore(Store):
         conn.read_only = True
         try:
             with conn.cursor() as cur:
-                self._settings(cur, label, max(1, int(timeout_s * 1000)), search_path=quote(self.schema))
+                self._settings(cur, label, max(1, int(timeout_s * 1000)), search_path=_plain_quote(self.schema))
                 records: list[tuple] = []
                 for record in cur.stream(
                     f"/* dashsmith:{_dialect.escape_text(label)} */\n{sql}", params or {}, binary=True
@@ -426,10 +468,19 @@ class PostgresStore(Store):
     def _write(self, slug: str, dataset: str, rows: Iterable[list[dict]] | None, finish) -> DatasetMeta:
         """In one transaction: load `rows` (when given) into the staging table, swap it in and store the metadata
         that `finish(previous, loader)` returns. Any exception rolls it all back and propagates; a Postgres error,
-        or a value that cannot be encoded, propagates as a StoreError."""
+        or a value that cannot be encoded, propagates as a StoreError. A closed connection is retried only while
+        nothing has been read from `rows`, which a source streams once."""
         table = table_name(slug, dataset)
         live = self._qualified(table)
         staging = self._qualified(table + STAGING_SUFFIX)
+        started = False
+
+        def tracked() -> Iterator[list[dict]]:
+            nonlocal started
+            started = True
+            yield from rows or ()
+
+        batches = tracked()
 
         def work(cur: Any) -> DatasetMeta:
             self._lock_dataset(cur, table)
@@ -437,7 +488,7 @@ class PostgresStore(Store):
             if rows is not None:
                 cur.execute(f"DROP TABLE IF EXISTS {staging}", {})
                 loader = _Loader(cur, staging)
-                for batch in rows:
+                for batch in batches:
                     loader.add(batch)
             meta = finish(self._meta(cur, slug, dataset), loader)
             if loader is not None:
@@ -449,7 +500,7 @@ class PostgresStore(Store):
 
         with self._lock:
             try:
-                return self._transaction(work)
+                return self._transaction(work, may_retry=lambda: not started)
             except (self._psycopg.Error, UnicodeError) as exc:
                 raise StoreError(f"dataset '{slug}/{dataset}' could not be stored: {str(exc).strip()}") from exc
 

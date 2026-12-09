@@ -375,3 +375,79 @@ def test_validate_run_writes_under_a_validate_slug_and_drops_it(pg_store, tmp_pa
     assert tables(pg_store) == ["_dashsmith_datasets", "explorer__big"]
     assert pg_store.run_admin("SELECT DISTINCT slug FROM _dashsmith_datasets") == [("explorer",)]
     assert pg_store.rows("explorer", "big") == [{"state": "live", "year": 1, "amount": 1}]
+
+
+def test_postgres_non_finite_floats_in_json_are_null_whichever_batch_widens(pg_store):
+    nan, inf = float("nan"), float("inf")
+    replace(pg_store, [[{"name": "a"}, {"name": nan}]], dataset="one")
+    replace(pg_store, [[{"name": "a"}], [{"name": nan}]], dataset="two")
+    replace(pg_store, [[{"name": nan}], [{"name": "a"}]], dataset="three")
+    for dataset in ("one", "two"):
+        assert pg_store.rows("demo", dataset) == [{"name": "a"}, {"name": None}]
+    assert pg_store.rows("demo", "three") == [{"name": None}, {"name": "a"}]
+    replace(pg_store, [[{"j": [1, inf, {"k": -inf, "m": nan}]}]], dataset="nested")
+    assert pg_store.rows("demo", "nested") == [{"j": [1, None, {"k": None, "m": None}]}]
+
+
+def terminate_store_connections(store) -> None:
+    """Close every other client connection to the test database from the server side, as a restart or a pooler
+    timeout does."""
+    others = (
+        "FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend' "
+        "AND pid <> pg_backend_pid()"
+    )
+    assert store.run_admin(f"SELECT pg_terminate_backend(pid) {others}")
+    for _ in range(100):
+        if not store.run_admin(f"SELECT 1 {others}"):
+            return
+        time.sleep(0.02)
+    raise AssertionError("the store's connections are still open")
+
+
+def test_postgres_reads_and_writes_reconnect_after_the_server_closed_the_connection(pg_store):
+    replace(pg_store, [[{"x": 1}]])
+    assert pg_store.rows("demo", "t") == [{"x": 1}]
+    terminate_store_connections(pg_store)
+    assert pg_store.rows("demo", "t") == [{"x": 1}]
+    assert pg_store.meta("demo", "t").version == 1
+    terminate_store_connections(pg_store)
+    assert replace(pg_store, [[{"x": 2}]]).version == 2
+    terminate_store_connections(pg_store)
+    pg_store.record_failure("demo", "t", attempted_at="t2", error="boom")
+    terminate_store_connections(pg_store)
+    pg_store.drop("demo", "t")
+    assert pg_store.meta("demo", "t") is None
+
+
+def test_postgres_write_does_not_retry_once_the_source_has_been_read(pg_store):
+    replace(pg_store, [[{"x": 1}]])
+    calls = []
+
+    def batches():
+        calls.append(1)
+        yield [{"x": 2}]
+        terminate_store_connections(pg_store)
+        yield [{"x": 3}]
+
+    with pytest.raises(StoreError, match="could not be stored"):
+        replace(pg_store, batches())
+    assert calls == [1]
+    assert pg_store.rows("demo", "t") == [{"x": 1}] and pg_store.meta("demo", "t").version == 1
+
+
+def test_postgres_write_outlasts_idle_in_transaction_session_timeout(pg_store, tmp_path):
+    from psycopg.conninfo import make_conninfo
+
+    dsn = make_conninfo(pg_store.test_options["dsn"], options="-c idle_in_transaction_session_timeout=300")
+    store = PostgresStore.from_config("slow", {**pg_store.test_options, "dsn": dsn}, root=tmp_path, cache_dir=tmp_path)
+
+    def batches():
+        yield [{"x": 1}]
+        time.sleep(1)
+        yield [{"x": 2}]
+
+    try:
+        assert replace(store, batches()).row_count == 2
+        assert store.rows("demo", "t") == [{"x": 1}, {"x": 2}]
+    finally:
+        store.close()
