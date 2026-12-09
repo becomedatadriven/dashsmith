@@ -112,3 +112,15 @@ def test_app_serves_imported_rows_before_any_refresh(tmp_path):
     with make_client(tmp_path, fake) as c:
         body = c.get("/api/dashboards/demo/datasets/rows").json()
     assert body["rows"] == ENTRY["rows"] and fake.calls == []
+
+
+def test_a_file_nested_too_deep_to_parse_stays_and_the_rest_import(tmp_path, caplog):
+    write_dashboard(tmp_path / "dashboards", queries={"rows": "SELECT 1", "deep": "SELECT 2"})
+    legacy(tmp_path / "cache", "demo", "rows", ENTRY)
+    (tmp_path / "cache" / "demo" / "deep.json").write_text("[" * 200_000 + "]" * 200_000)
+    stores = make_stores(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="dashsmith.stores"):
+        imported = import_json_cache(tmp_path / "cache", stores, load_root(tmp_path / "dashboards"))
+    assert imported == ["demo/rows"]
+    assert (tmp_path / "cache" / "demo" / "deep.json").exists()
+    assert "could not import" in caplog.text and "deep.json" in caplog.text

@@ -49,7 +49,7 @@ def import_json_cache(cache_dir: Path, stores: Stores, dashboards: dict[str, Das
                 target = cache_dir / IMPORTED_DIR / slug / path.name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(path, target)
-            except (OSError, ValueError, TypeError, StoreError) as exc:
+            except (OSError, ValueError, TypeError, RecursionError, StoreError) as exc:
                 log.warning("could not import %s: %s", path, exc)
                 continue
             log.info("imported %s/%s from %s", slug, name, path)
