@@ -1,8 +1,9 @@
 """Views: named SQL over a dashboard's stored datasets, run per request with the filter values bound.
 
-Each view runs on the store of the datasets it reads, in the runner's own thread pool. Results are cached by
-(dashboard, view, filter values, row-access key, data versions), and identical requests in flight share one
-execution.
+Each view runs on the store of the datasets it reads, in the runner's own thread pool. A dataset a row filter
+covers for the person is read through a CTE of its own name that keeps only their rows, so no view, options views
+included, sees more. Results are cached by (dashboard, view, filter values, row scope, data versions), and identical
+requests in flight share one execution.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
+import re
 import secrets
 import threading
 import time
@@ -134,6 +137,39 @@ def _guess_type(value: Any) -> ValueType:
     return "int" if isinstance(value, int) else "float"
 
 
+_INT_TEXT = re.compile(r"^-?[0-9]+$")
+
+
+def row_value(value: Any, column_type: str) -> Any:
+    """A row-filter value as the stored column's type; raises ValueError when it is not one."""
+    if isinstance(value, bool):
+        raise ValueError(value)
+    if column_type == "string":
+        if isinstance(value, date):
+            return value.isoformat()
+        return value if isinstance(value, str) else str(value)
+    if column_type == "int":
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, str) and _INT_TEXT.match(value.strip()):
+            return int(value.strip())
+    elif column_type == "float":
+        if isinstance(value, int | float) or (isinstance(value, str) and value.strip()):
+            number = float(value)
+            if math.isfinite(number):
+                return number
+    elif column_type == "date":
+        if isinstance(value, datetime):
+            raise ValueError(value)
+        if isinstance(value, date):
+            return value
+        if isinstance(value, str):
+            return date.fromisoformat(value)
+    raise ValueError(value)
+
+
 def _done(outcome: _Outcome) -> Future:
     future: Future = Future()
     future.set_result(outcome)
@@ -180,6 +216,8 @@ class ViewRunner:
         self._inflight: dict[tuple, Future] = {}
         # The keys whose view is running now.
         self._running: set[tuple] = set()
+        # Row-filter values already reported as not fitting their column, so each is logged once.
+        self._unfit: set[tuple] = set()
 
     # Filter values
 
@@ -345,21 +383,35 @@ class ViewRunner:
             translated = translate(view.sql, types, dialect)
         except ParamError as exc:
             raise ViewError(f"view {view.name}: {exc}") from exc
-        shadows = [
-            Shadow(
-                name=ref,
-                table=dialect.quote(table_name(dashboard.slug, ref)),
-                columns=tuple(c.name for c in meta.columns),
-                predicates=(),
+        scopes = {ref: self.access.row_scope(identity, dashboard.slug, ref) for ref in metas}
+        row_types: Types = {}
+        row_binds: dict[str, list] = {}
+        shadows = []
+        for ref, meta in metas.items():
+            predicates = []
+            for column, allowed in sorted((scopes[ref] or {}).items()):
+                param = f"__row_{column}"
+                column_type = self._row_column_type(ref, meta, column)
+                if param in row_types and row_types[param][0] != column_type:
+                    raise ViewError(f"view {view.name}: row filter {column} has different types in its datasets")
+                row_types[param] = (column_type, True)
+                row_binds[param] = self._row_values(dashboard, ref, column, column_type, allowed)
+                predicates.append((column, param))
+            shadows.append(
+                Shadow(
+                    name=ref,
+                    table=dialect.quote(table_name(dashboard.slug, ref)),
+                    columns=tuple(c.name for c in meta.columns),
+                    predicates=tuple(predicates),
+                )
             )
-            for ref, meta in metas.items()
-        ]
-        sql = compose(translated.sql, shadows, dialect, types)
+        all_types = {**types, **row_types}
+        sql = compose(translated.sql, shadows, dialect, all_types)
         used = {name: binds.get(name) for name in translated.names}
-        params = dialect.bind(used, types)
+        params = dialect.bind({**used, **row_binds}, all_types)
         if values_key is None:
             values_key = _canonical(used)
-        row_scope_key = ""
+        row_scope_key = json.dumps(scopes, sort_keys=True, default=str)
         versions = tuple((ref, meta.version) for ref, meta in metas.items())
         return _Job(
             key=(dashboard.slug, view.name, values_key, row_scope_key, versions),
@@ -372,6 +424,38 @@ class ViewRunner:
             label=f"{dashboard.slug}/view:{view.name}",
             build_params=build_params,
         )
+
+    @staticmethod
+    def _row_column_type(ref: str, meta, column: str) -> ValueType:
+        """The stored type of a row-filtered column. A dataset stored without it, or with a type no filter binds as,
+        cannot run views for a person the filter covers."""
+        stored = {c.name: c.type for c in meta.columns}
+        column_type = stored.get(column)
+        if column_type not in ("int", "float", "string", "date"):
+            raise ViewError(f"dataset {ref} has no column {column} to filter rows by")
+        return column_type
+
+    def _row_values(
+        self, dashboard: Dashboard, ref: str, column: str, column_type: ValueType, allowed: tuple
+    ) -> list[Any]:
+        """The allowed values as the column's type; a value that is not one is left out, with a warning."""
+        out = []
+        for value in allowed:
+            try:
+                out.append(row_value(value, column_type))
+            except (ValueError, TypeError):
+                key = (dashboard.slug, ref, column, column_type, repr(value))
+                if key not in self._unfit:
+                    self._unfit.add(key)
+                    log.warning(
+                        "%s: row filter %s on dataset %s: %r is not a %s value; it matches no row",
+                        dashboard.slug,
+                        column,
+                        ref,
+                        value,
+                        column_type,
+                    )
+        return out
 
     def _execute(self, job: _Job, future: Future) -> None:
         with self._lock:

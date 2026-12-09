@@ -1,18 +1,24 @@
-"""access.yml: admins, groups and the rule of each restricted space, and the one function that decides who sees what."""
+"""access.yml: admins, groups, the rule of each restricted space and the row filters, and the functions that decide
+who sees what."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from .registry import Dashboard, Space
 
-TOP_KEYS = {"admins", "groups", "spaces"}
+TOP_KEYS = {"admins", "groups", "spaces", "row_filters"}
 RULE_KEYS = {"allow", "deny", "export"}
+ROW_FILTER_KEYS = {"datasets", "values", "unmatched"}
+COLUMN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DATASET_REF_RE = re.compile(r"^(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_]+$")
 GROUP_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 EMAIL_RE = re.compile(r"^[^@\s*]+@[^@\s*]+\.[^@\s*]+$")
 DOMAIN_RE = re.compile(r"^@[^@\s*]+\.[^@\s*]+$")
@@ -51,6 +57,21 @@ class Rule:
     deny: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class RowFilter:
+    """The rows of `datasets` a person may read: those whose `column` is one of the values listed for the entries
+    matching them. `datasets` holds dataset names (in every dashboard) and `<slug>/<dataset>`. Someone no entry
+    matches reads no rows (`unmatched: deny`) or every row (`unmatched: all`)."""
+
+    column: str
+    datasets: tuple[str, ...]
+    values: tuple[tuple[str, tuple[Any, ...]], ...]
+    unmatched: str = "deny"
+
+    def applies(self, slug: str, dataset: str) -> bool:
+        return dataset in self.datasets or f"{slug}/{dataset}" in self.datasets
+
+
 def _normalise(entry: str) -> str:
     """Lowercase an entry; `*@domain` is written `@domain`."""
     entry = entry.strip().lower()
@@ -73,6 +94,7 @@ class Access:
     spaces: dict[str, Rule] = field(default_factory=dict)
     # Spaces whose dashboards show no "Download data" menu (`export: false` in their rule).
     no_export: frozenset[str] = frozenset()
+    row_filters: tuple[RowFilter, ...] = ()
     _members: dict[str, frozenset[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -129,6 +151,49 @@ class Access:
             return True
         return identity is not None and self.is_admin(identity)
 
+    def _allowed(self, row_filter: RowFilter, identity: str) -> tuple[Any, ...] | None:
+        """The values of the filter's matching entries, in order and each once; None when no entry matches."""
+        out: dict[Any, None] = {}
+        hit = False
+        for entry, values in row_filter.values:
+            if self._hit((entry,), identity):
+                hit = True
+                out.update(dict.fromkeys(values))
+        return tuple(out) if hit else None
+
+    def row_scope(self, identity: str | None, slug: str, dataset: str) -> dict[str, tuple[Any, ...]] | None:
+        """The rows of a dataset a person may read, as column → allowed values; an empty tuple allows no row. None
+        when nothing restricts them: an admin, no identity (auth mode none), or no row filter on the dataset that
+        covers them."""
+        if identity is None or self.is_admin(identity):
+            return None
+        scope: dict[str, tuple[Any, ...]] = {}
+        for row_filter in self.row_filters:
+            if not row_filter.applies(slug, dataset):
+                continue
+            allowed = self._allowed(row_filter, identity)
+            if allowed is not None:
+                scope[row_filter.column] = allowed
+            elif row_filter.unmatched == "deny":
+                scope[row_filter.column] = ()
+        return scope or None
+
+    def row_restricted(self, identity: str | None) -> bool:
+        """Whether some row filter covers the person: an entry matches them, or they are unmatched and it denies."""
+        if identity is None or self.is_admin(identity):
+            return False
+        return any(f.unmatched == "deny" or self._allowed(f, identity) is not None for f in self.row_filters)
+
+    def required_columns(self, dashboards: dict[str, Dashboard]) -> dict[tuple[str, str], frozenset[str]]:
+        """The columns each row-filtered dataset must have, by (dashboard slug, dataset)."""
+        out: dict[tuple[str, str], frozenset[str]] = {}
+        for slug, dashboard in dashboards.items():
+            for name in dashboard.datasets:
+                columns = frozenset(f.column for f in self.row_filters if f.applies(slug, name))
+                if columns:
+                    out[(slug, name)] = columns
+        return out
+
     def _show(self, entry: str, seen: tuple[str, ...] = ()) -> str:
         if entry not in self.groups or entry in seen:
             return entry
@@ -156,8 +221,9 @@ class Access:
         return lines
 
 
-def load_access(path: Path, space_names: set[str]) -> Access:
-    """Read access.yml; a missing or empty file opens every space. Raises AccessError listing every problem."""
+def load_access(path: Path, space_names: set[str], auth_mode: str | None = None) -> Access:
+    """Read access.yml; a missing or empty file opens every space. `auth_mode` is dashsmith.yml's: row filters need
+    a signed-in person, so they are an error under `none`. Raises AccessError listing every problem."""
     if not path.exists():
         return Access()
     try:
@@ -239,6 +305,10 @@ def load_access(path: Path, space_names: set[str]) -> Access:
         if name in space_names and (allow or deny):
             spaces[name] = Rule(allow=allow, deny=deny)
 
+    row_filters = _row_filters(raw.get("row_filters"), entries, errors)
+    if row_filters and auth_mode == "none":
+        errors.append("row_filters needs auth: auth.mode is none")
+
     # Cycles: depth-first over group-to-group edges.
     state: dict[str, int] = {}
 
@@ -259,4 +329,67 @@ def load_access(path: Path, space_names: set[str]) -> Access:
 
     if errors:
         raise AccessError("\n".join(errors))
-    return Access(admins=admins, groups=groups, spaces=spaces, no_export=frozenset(no_export))
+    return Access(admins=admins, groups=groups, spaces=spaces, no_export=frozenset(no_export), row_filters=row_filters)
+
+
+def _row_value(value: Any) -> bool:
+    return isinstance(value, str | int | float | date) and not isinstance(value, bool)
+
+
+def _row_filters(raw: object, entries, errors: list[str]) -> tuple[RowFilter, ...]:
+    """The `row_filters:` section; problems go to `errors`. `entries` checks the entries of a list as space rules
+    do."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        errors.append("row_filters: must be a mapping of column name to filter")
+        return ()
+    out = []
+    for column, body in raw.items():
+        where = f"row_filters.{column}"
+        if not isinstance(column, str) or not COLUMN_RE.match(column):
+            errors.append(f"row_filters: '{column}' is not a column name (letters, digits and '_')")
+            continue
+        if not isinstance(body, dict):
+            errors.append(f"{where}: must be a mapping with datasets, values and unmatched")
+            continue
+        for key in body:
+            if key not in ROW_FILTER_KEYS:
+                errors.append(f"{where}: unknown key '{key}' (allowed: datasets, values, unmatched)")
+        datasets = body.get("datasets")
+        if not datasets:
+            errors.append(f"{where}.datasets is required")
+            datasets = []
+        elif not isinstance(datasets, list):
+            errors.append(f"{where}.datasets: must be a list of dataset names")
+            datasets = []
+        for name in datasets:
+            if not isinstance(name, str) or not DATASET_REF_RE.match(name):
+                errors.append(f"{where}.datasets: '{name}' is neither a dataset name nor '<dashboard>/<dataset>'")
+        unmatched = body.get("unmatched", "deny")
+        if unmatched not in ("deny", "all"):
+            errors.append(f"{where}.unmatched: must be deny or all")
+        raw_values = {} if body.get("values") is None else body["values"]
+        if not isinstance(raw_values, dict):
+            errors.append(f"{where}.values: must be a mapping of entry to a list of values")
+            raw_values = {}
+        values = []
+        for entry, listed in raw_values.items():
+            checked = entries(f"{where}.values", [entry])
+            if not isinstance(listed, list):
+                errors.append(f"{where}.values.{entry}: must be a list of values")
+                continue
+            bad = [v for v in listed if not _row_value(v)]
+            for v in bad:
+                errors.append(f"{where}.values.{entry}: '{v}' is not a string, number or date")
+            if checked and not bad:
+                values.append((checked[0], tuple(listed)))
+        out.append(
+            RowFilter(
+                column=column,
+                datasets=tuple(n for n in datasets if isinstance(n, str)),
+                values=tuple(values),
+                unmatched=unmatched,
+            )
+        )
+    return tuple(out)

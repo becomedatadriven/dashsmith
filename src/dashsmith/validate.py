@@ -9,7 +9,7 @@ import sys
 import time
 from datetime import UTC, datetime
 
-from dashsmith.access import AccessError, load_access
+from dashsmith.access import Access, AccessError, load_access
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import MemoryStateStore
 from dashsmith.alerting.lifecycle import FIRING
@@ -131,12 +131,46 @@ def view_problems(dashboard: Dashboard, store_config: dict[str, dict], default_s
             continue
         reported = set()
         for bound in translated.names:
-            owner = bind_owner[bound]
+            owner = bind_owner.get(bound)
+            if owner is None:
+                continue
             decl = dashboard.filters[owner]
             single = decl.type == "date-range" or (decl.type == "select" and not decl.multiple)
             if single and decl.default is None and owner not in reported:
                 reported.add(owner)
                 problems.append(f"{slug}: view {view.name} uses :{bound}, but filter {owner} has no default")
+    return problems
+
+
+def row_filter_problems(
+    access: Access, dashboards: dict[str, Dashboard], store_config: dict[str, dict], every_dashboard: bool
+) -> list[str]:
+    """Row filters that cannot hold: a listed dataset served to the browser whole, one on a store that cannot filter
+    rows, and, when every dashboard is loaded, a listed name that is no dataset."""
+    try:
+        store_types = store_classes()
+    except StoreConfigError:
+        store_types = {}
+    problems = []
+    for row_filter in access.row_filters:
+        where = f"row_filters.{row_filter.column}"
+        for listed in row_filter.datasets:
+            found = [
+                (d, name) for d in dashboards.values() for name in d.datasets if listed in (name, f"{d.slug}/{name}")
+            ]
+            if not found and every_dashboard:
+                problems.append(f"{where} lists {listed}, which is no dataset")
+            for d, name in found:
+                dataset = d.datasets[name]
+                if dataset.serve == "browser":
+                    problems.append(f"{d.slug}: {where} lists {name}, which is serve: browser")
+                    continue
+                kind = store_config.get(dataset.store, {}).get("type")
+                cls = store_types.get(kind)
+                if cls is not None and not cls.supports_row_filters:
+                    problems.append(
+                        f"{d.slug}: {where} lists {name}, which is in store {dataset.store}, which cannot filter rows"
+                    )
     return problems
 
 
@@ -182,9 +216,17 @@ def run_alerts(dashboard: Dashboard, stores: Stores, public_url: str) -> bool:
     return ok
 
 
-def run_dashboard(dashboard: Dashboard, sources, stores: Stores, results: dict[str, list[dict]] | None = None) -> bool:
+def run_dashboard(
+    dashboard: Dashboard,
+    sources,
+    stores: Stores,
+    results: dict[str, list[dict]] | None = None,
+    required_columns: dict[tuple[str, str], frozenset[str]] | None = None,
+) -> bool:
     """Every query on its source and every transform on those results, in run order, each stored in `stores`;
-    prints one line each. The rows of each dataset that computed are put in `results`."""
+    prints one line each. The rows of each dataset that computed are put in `results`. A dataset whose rows lack
+    one of its `required_columns` (the columns row filters read) fails."""
+    required_columns = required_columns or {}
     results = {} if results is None else results
     ok = True
     for name, dataset in dashboard.datasets.items():
@@ -210,6 +252,7 @@ def run_dashboard(dashboard: Dashboard, sources, stores: Stores, results: dict[s
                 attempted_at=attempted_at,
                 source_hash=dataset.source_hash,
                 started=started,
+                required_columns=required_columns.get((dashboard.slug, name), frozenset()),
             )
         except Exception as exc:
             print(f"  FAIL {name}: {type(exc).__name__}: {exc}")
@@ -284,13 +327,14 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
     try:
         spaces = load_spaces(settings.dashboards_dir)
         space_of = dashboard_spaces(settings.dashboards_dir)
-        access = load_access(access_path, set(spaces))
+        access = load_access(access_path, set(spaces), settings.auth.mode)
     except (DashboardError, AccessError) as exc:
         print(exc, file=sys.stderr)
         return 1
 
     problems = [p for d in dashboards.values() for p in page_problems(d)]
     problems += [p for d in dashboards.values() for p in view_problems(d, store_config, default_store)]
+    problems += row_filter_problems(access, dashboards, store_config, not slugs)
     problems += alert_problems(settings, dashboards)
     for p in problems:
         print(p, file=sys.stderr)
@@ -316,7 +360,7 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
             print(f"{d.slug}: {len(d.datasets)} datasets{alerts}, refresh '{d.refresh}' {d.timezone}")
             if stores is not None and runner is not None:
                 results: dict[str, list[dict]] = {}
-                ok = run_dashboard(d, sources, stores, results) and ok
+                ok = run_dashboard(d, sources, stores, results, access.required_columns(dashboards)) and ok
                 ok = run_views(d, runner) and ok
                 ok = run_alerts(d, stores, settings.public_url) and ok
     except StoreError as exc:

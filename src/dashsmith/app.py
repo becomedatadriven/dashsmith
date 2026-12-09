@@ -156,7 +156,7 @@ def create_app(
     async def lifespan(app: FastAPI):
         spaces = load_spaces(settings.dashboards_dir)
         # An AccessError propagates: a project whose access.yml is wrong does not start.
-        access = load_access(settings.root / "access.yml", set(spaces))
+        access = load_access(settings.root / "access.yml", set(spaces), settings.auth.mode)
         warn_open_spaces(access)
         app.state.spaces = spaces
         app.state.access = access
@@ -195,7 +195,9 @@ def create_app(
                 warn_orphaned_alerts(engine)
                 if not settings.public_url and any(d.alerts for d in dashboards.values()):
                     log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
-            refresher = Refresher(dashboards, store, sources, engine=engine)
+            refresher = Refresher(
+                dashboards, store, sources, engine=engine, required_columns=access.required_columns(dashboards)
+            )
             app.state.dashboards = dashboards
             app.state.refresher = refresher
             app.state.engine = engine
@@ -439,6 +441,9 @@ def create_app(
         dashboard = get_dashboard(request, slug)
         if name not in dashboard.datasets or dashboard.datasets[name].serve == "query":
             raise HTTPException(404, f"{slug} has no dataset named {name}")
+        # A browser dataset goes out whole, so a person a row filter covers on it gets none of it.
+        if request.app.state.access.row_scope(viewer(request), slug, name) is not None:
+            raise HTTPException(403, f"{name} is row-filtered; read it through a view")
         # One snapshot: the metadata and the rows describe the same load.
         entry = request.app.state.refresher.store.read(slug, name)
         meta = DatasetMeta.from_entry(entry) if entry is not None else None

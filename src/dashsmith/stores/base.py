@@ -170,8 +170,8 @@ class Store(ABC):
     ) -> DatasetMeta:
         """Store the rows of `batches` as the dataset's rows, swapped in at once with metadata of a successful
         refresh at `attempted_at` and a new version. `started` is the time.monotonic() reading duration_ms counts
-        from. A result with rows that lacks one of `required_columns` raises StoreError. On any exception the
-        previous rows, metadata and version stay and the exception propagates."""
+        from. A result with rows that lacks one of `required_columns`, or stores one as bool or json, raises
+        StoreError. On any exception the previous rows, metadata and version stay and the exception propagates."""
 
     @abstractmethod
     def record_failure(self, slug: str, dataset: str, *, attempted_at: str, error: str) -> None:

@@ -49,6 +49,10 @@ SQL_TYPES: dict[ColumnType | None, str] = {
 }
 
 
+# Column types a row filter cannot bind its values as.
+ROW_FILTER_UNFIT = frozenset({"bool", "json"})
+
+
 def _value_type(type_code: Any) -> str | None:
     """The filter value type of a DuckDB result column type, or None."""
     text = str(type_code).upper()
@@ -365,6 +369,12 @@ class DuckDBStore(Store):
                 missing = sorted(required_columns - loader.columns.keys())
                 if missing:
                     raise StoreError(f"dataset '{slug}/{dataset}' has no column {missing[0]!r}")
+                for name in sorted(required_columns):
+                    if loader.columns[name] in ROW_FILTER_UNFIT:
+                        raise StoreError(
+                            f"dataset '{slug}/{dataset}' stores column {name!r} as {loader.columns[name]}; "
+                            "a row-filtered column holds ints, floats, strings or dates"
+                        )
             return DatasetMeta(
                 attempted_at=attempted_at,
                 source_hash=source_hash,

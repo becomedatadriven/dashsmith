@@ -266,3 +266,117 @@ def test_rule_with_only_export_is_a_mapping_rule(tmp_path):
     assert a.restricted == []
     assert a.visible_spaces("a@y.com", ALL) == ALL
     assert not a.can_export("a@y.com", _in("fin"))
+
+
+ROW_FILTERS = """\
+admins: [boss@x.com]
+groups: {north: [ana@x.com, "@north.x.com"]}
+row_filters:
+  route:
+    datasets: [deliveries, other/stops]
+    values:
+      north: [NORTE]
+      ana@x.com: [NORTE, CENTRO]
+      nobody@x.com: []
+  zone:
+    datasets: [deliveries]
+    values: {ana@x.com: [1]}
+    unmatched: all
+"""
+
+
+def load_rows(tmp_path: Path, text: str = ROW_FILTERS, auth_mode: str | None = "proxy") -> Access:
+    path = tmp_path / "access.yml"
+    path.write_text(text)
+    return load_access(path, ALL, auth_mode)
+
+
+def test_row_scope_is_the_union_of_matching_entries(tmp_path):
+    a = load_rows(tmp_path)
+    assert a.row_scope("ana@x.com", "demo", "deliveries") == {"route": ("NORTE", "CENTRO"), "zone": (1,)}
+    assert a.row_scope("x@north.x.com", "demo", "deliveries") == {"route": ("NORTE",)}
+    assert a.row_scope("stranger@x.com", "demo", "deliveries") == {"route": ()}
+    assert a.row_scope("nobody@x.com", "demo", "deliveries") == {"route": ()}
+    assert a.row_scope("ana@x.com", "other", "stops") == {"route": ("NORTE", "CENTRO")}
+    assert a.row_scope("ana@x.com", "demo", "stops") is None
+
+
+def test_row_scope_is_none_for_admins_and_auth_none(tmp_path):
+    a = load_rows(tmp_path)
+    assert a.row_scope("boss@x.com", "demo", "deliveries") is None
+    assert a.row_scope(None, "demo", "deliveries") is None
+    assert not a.row_restricted("boss@x.com")
+    assert not a.row_restricted(None)
+    assert a.row_restricted("stranger@x.com")
+    assert Access().row_scope("ana@x.com", "demo", "deliveries") is None
+
+
+def test_row_restricted_follows_unmatched(tmp_path):
+    every_filter_all = ROW_FILTERS.replace("nobody@x.com: []\n", "nobody@x.com: []\n    unmatched: all\n")
+    a = load_rows(tmp_path, every_filter_all)
+    assert a.row_restricted("ana@x.com")
+    assert not a.row_restricted("stranger@x.com")
+    assert load_rows(tmp_path).row_restricted("stranger@x.com")
+
+
+def test_required_columns_per_dashboard_dataset(tmp_path):
+    a = load_rows(tmp_path)
+    demo = Dashboard(
+        slug="demo",
+        title="",
+        description="",
+        owner="",
+        refresh="",
+        page="",
+        datasets={"deliveries": None, "stops": None},
+    )
+    other = Dashboard(slug="other", title="", description="", owner="", refresh="", page="", datasets={"stops": None})
+    assert a.required_columns({"demo": demo, "other": other}) == {
+        ("demo", "deliveries"): frozenset({"route", "zone"}),
+        ("other", "stops"): frozenset({"route"}),
+    }
+
+
+def test_row_filters_need_auth(tmp_path):
+    with pytest.raises(AccessError, match="row_filters needs auth: auth.mode is none"):
+        load_rows(tmp_path, auth_mode="none")
+
+
+@pytest.mark.parametrize("datasets", ["", "    datasets: []\n"])
+def test_row_filter_datasets_are_required(tmp_path, datasets):
+    text = f"row_filters:\n  route:\n{datasets}    values: {{ana@x.com: [N]}}\n"
+    with pytest.raises(AccessError, match=r"row_filters.route.datasets is required"):
+        load_rows(tmp_path, text)
+
+
+def test_row_filter_entry_follows_space_entry_rules(tmp_path):
+    text = "row_filters:\n  route:\n    datasets: [d]\n    values: {not-a-group: [N]}\n"
+    with pytest.raises(AccessError, match="row_filters.route.values: 'not-a-group' is neither a defined group"):
+        load_rows(tmp_path, text)
+
+
+def test_row_filter_unmatched_is_deny_or_all(tmp_path):
+    text = "row_filters:\n  route:\n    datasets: [d]\n    values: {ana@x.com: [N]}\n    unmatched: some\n"
+    with pytest.raises(AccessError, match="row_filters.route.unmatched: must be deny or all"):
+        load_rows(tmp_path, text)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("    datasets: [d]\n    values: {ana@x.com: N}\n", "row_filters.route.values.ana@x.com: must be a list"),
+        ("    datasets: [d]\n    values: {ana@x.com: [[N]]}\n", "row_filters.route.values.ana@x.com: '\\['N'\\]'"),
+        ("    datasets: [d]\n    values: [ana@x.com]\n", "row_filters.route.values: must be a mapping"),
+        ("    datasets: [d]\n    values: {}\n    other: 1\n", "row_filters.route: unknown key 'other'"),
+        ("    datasets: [a/b/c]\n    values: {}\n", "row_filters.route.datasets: 'a/b/c'"),
+    ],
+)
+def test_row_filter_shape_errors(tmp_path, body, message):
+    with pytest.raises(AccessError, match=message):
+        load_rows(tmp_path, "row_filters:\n  route:\n" + body)
+
+
+def test_row_filter_column_must_be_a_plain_name(tmp_path):
+    text = 'row_filters:\n  "my route":\n    datasets: [d]\n    values: {}\n'
+    with pytest.raises(AccessError, match="row_filters: 'my route' is not a column name"):
+        load_rows(tmp_path, text)

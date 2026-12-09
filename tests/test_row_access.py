@@ -1,0 +1,236 @@
+from contextlib import contextmanager
+
+import pytest
+
+from dashsmith.config import AuthConfig, Settings
+from dashsmith.stores.duckdb import DuckDBStore
+from dashsmith.validate import validate
+from tests.conftest import FakeSource, write_dashboard
+from tests.test_app import drain, make_client
+
+ACCESS = """\
+admins: [boss@example.com]
+groups: {north-team: [ana@example.com, "@north.example.com"]}
+row_filters:
+  route:
+    datasets: [deliveries]
+    values:
+      north-team: [NORTE]
+      ana@example.com: [NORTE, CENTRO]
+      nobody@example.com: []
+    unmatched: deny
+"""
+ROWS = [
+    {"route": "NORTE", "kind": "a", "amount": 1},
+    {"route": "CENTRO", "kind": "a", "amount": 2},
+    {"route": "SUR", "kind": "a", "amount": 3},
+]
+FILTERS = {"route": {"type": "select", "multiple": True, "options": {"view": "route_options"}}}
+VIEWS = {
+    "routes": "SELECT route FROM deliveries WHERE route IN :route ORDER BY route",
+    "route_options": "SELECT DISTINCT route FROM deliveries ORDER BY route",
+    "every_row": "SELECT * FROM deliveries",
+    "self_join": "SELECT a.route FROM deliveries a JOIN deliveries b ON a.route = b.route",
+    "own_cte": "WITH d AS (SELECT * FROM deliveries) SELECT route FROM d",
+    "counted": "SELECT route, count(*) AS n FROM deliveries GROUP BY route",
+}
+PROXY = AuthConfig(mode="proxy", email_header="X-Email")
+
+
+def project(tmp_path, access=ACCESS, rows=ROWS, datasets=None):
+    folder = write_dashboard(
+        tmp_path / "dashboards",
+        "explorer",
+        queries={"deliveries": "SELECT deliveries"},
+        datasets=datasets or {"deliveries": {"serve": "query"}},
+        filters=FILTERS,
+    )
+    (folder / "index.html").write_text("<div></div>")
+    (folder / "views").mkdir()
+    for name, text in VIEWS.items():
+        (folder / "views" / f"{name}.sql").write_text(text)
+    (tmp_path / "access.yml").write_text(access)
+    return FakeSource({"SELECT deliveries": rows})
+
+
+@contextmanager
+def row_client(tmp_path, access=ACCESS, rows=ROWS):
+    fake = project(tmp_path, access, rows)
+    with make_client(tmp_path, fake, auth=PROXY) as c:
+        yield c
+
+
+def routes_of(client, email, view="routes", query=""):
+    body = client.get(f"/api/dashboards/explorer/views/{view}{query}", headers={"X-Email": email}).json()
+    assert body["status"] == "ok", body
+    return sorted(r["route"] for r in body["rows"])
+
+
+@pytest.mark.parametrize(
+    ("email", "routes"),
+    [
+        ("ana@example.com", ["CENTRO", "NORTE"]),  # group ∪ own email
+        ("x@north.example.com", ["NORTE"]),
+        ("boss@example.com", ["CENTRO", "NORTE", "SUR"]),
+        ("stranger@example.com", []),  # unmatched: deny
+        ("nobody@example.com", []),  # listed with no values: no rows, never all
+    ],
+)
+def test_view_rows_follow_row_access(tmp_path, email, routes):
+    with row_client(tmp_path) as c:
+        drain(c.app.state.refresher)
+        rows = c.get("/api/dashboards/explorer/views/routes", headers={"X-Email": email}).json()["rows"]
+    assert sorted(r["route"] for r in rows) == routes
+
+
+def test_url_and_view_choice_cannot_widen_rows(tmp_path):
+    queries = ["", "?route=SUR", "?route=SUR&route=NORTE", "?__row_route=SUR", "?__row_route=SUR&route=SUR"]
+    with row_client(tmp_path) as c:
+        drain(c.app.state.refresher)
+        for view in VIEWS:
+            for query in queries:
+                assert routes_of(c, "stranger@example.com", view, query) == [], (view, query)
+                assert routes_of(c, "nobody@example.com", view, query) == [], (view, query)
+                assert set(routes_of(c, "x@north.example.com", view, query)) == {"NORTE"}, (view, query)
+                assert "SUR" not in routes_of(c, "ana@example.com", view, query), (view, query)
+
+
+def test_options_are_row_filtered(tmp_path):
+    with row_client(tmp_path) as c:
+        drain(c.app.state.refresher)
+        ana = {"X-Email": "ana@example.com"}
+        filters = c.get("/api/dashboards/explorer/filters?route=SUR&route=NORTE", headers=ana).json()
+        nobody = c.get("/api/dashboards/explorer/filters", headers={"X-Email": "nobody@example.com"}).json()
+        boss = c.get("/api/dashboards/explorer/filters", headers={"X-Email": "boss@example.com"}).json()
+    assert [o["value"] for o in filters[0]["options"]] == ["CENTRO", "NORTE"]
+    # A value outside the person's options is dropped.
+    assert filters[0]["value"] == ["NORTE"]
+    assert nobody[0]["options"] == []
+    assert [o["value"] for o in boss[0]["options"]] == ["CENTRO", "NORTE", "SUR"]
+
+
+def test_cache_is_per_row_scope(tmp_path):
+    with row_client(tmp_path) as c:
+        drain(c.app.state.refresher)
+        assert routes_of(c, "ana@example.com") == ["CENTRO", "NORTE"]
+        assert routes_of(c, "x@north.example.com") == ["NORTE"]
+        assert routes_of(c, "stranger@example.com") == []
+        assert routes_of(c, "ana@example.com") == ["CENTRO", "NORTE"]
+
+
+def test_refresh_without_the_column_fails_closed(tmp_path):
+    with row_client(tmp_path) as c:
+        drain(c.app.state.refresher)
+        c.app.state.refresher.sources["warehouse"].results["SELECT deliveries"] = [{"kind": "a", "amount": 9}]
+        c.post("/api/dashboards/explorer/refresh", headers={"X-Email": "boss@example.com"})
+        drain(c.app.state.refresher)
+        meta = c.app.state.stores.meta("explorer", "deliveries")
+        ana = routes_of(c, "ana@example.com")
+    assert "has no column 'route'" in meta.error
+    assert meta.row_count == 3
+    assert ana == ["CENTRO", "NORTE"]
+
+
+@pytest.mark.parametrize("value", [True, {"nested": 1}])
+def test_row_filter_column_of_another_type_fails_the_refresh(tmp_path, value):
+    rows = [{"route": value, "amount": 1}]
+    with row_client(tmp_path, rows=rows) as c:
+        drain(c.app.state.refresher)
+        meta = c.app.state.stores.meta("explorer", "deliveries")
+    assert meta.row_count is None
+    assert "column 'route'" in meta.error
+
+
+def test_empty_refresh_of_a_row_filtered_dataset_returns_no_rows(tmp_path):
+    with row_client(tmp_path, rows=[]) as c:
+        drain(c.app.state.refresher)
+        meta = c.app.state.stores.meta("explorer", "deliveries")
+        ana = routes_of(c, "ana@example.com", "every_row")
+    assert meta.error is None and meta.row_count == 0
+    assert ana == []
+
+
+def test_two_row_filters_combine_with_and(tmp_path):
+    access = ACCESS + "  kind:\n    datasets: [explorer/deliveries]\n    values:\n      ana@example.com: [b]\n"
+    rows = [*ROWS, {"route": "NORTE", "kind": "b", "amount": 4}, {"route": "SUR", "kind": "b", "amount": 5}]
+    with row_client(tmp_path, access, rows) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/explorer/views/every_row", headers={"X-Email": "ana@example.com"}).json()
+        north = routes_of(c, "x@north.example.com", "every_row")
+    assert [(r["route"], r["kind"]) for r in body["rows"]] == [("NORTE", "b")]
+    # x@north is listed for route only; kind's unmatched: deny leaves them no rows.
+    assert north == []
+
+
+def test_unmatched_all_sees_every_row(tmp_path):
+    access = ACCESS.replace("unmatched: deny", "unmatched: all")
+    with row_client(tmp_path, access) as c:
+        drain(c.app.state.refresher)
+        stranger = routes_of(c, "stranger@example.com")
+        ana = routes_of(c, "ana@example.com")
+        nobody = routes_of(c, "nobody@example.com")
+    assert stranger == ["CENTRO", "NORTE", "SUR"]
+    assert ana == ["CENTRO", "NORTE"]
+    assert nobody == []
+
+
+def test_row_filter_values_take_the_stored_column_type(tmp_path, caplog):
+    access = "row_filters:\n  zone:\n    datasets: [deliveries]\n    values:\n      ana@example.com: [2, '3', x]\n"
+    rows = [{"route": r, "zone": z} for r, z in (("NORTE", 1), ("CENTRO", 2), ("SUR", 3))]
+    with row_client(tmp_path, access, rows) as c:
+        drain(c.app.state.refresher)
+        ana = routes_of(c, "ana@example.com")
+    assert ana == ["CENTRO", "SUR"]
+    assert "'x'" in caplog.text and "zone" in caplog.text
+
+
+def test_row_filtered_dataset_is_not_served_whole(tmp_path):
+    fake = project(tmp_path, datasets={"deliveries": {"serve": "browser"}})
+    with make_client(tmp_path, fake, auth=PROXY) as c:
+        drain(c.app.state.refresher)
+        refused = c.get("/api/dashboards/explorer/datasets/deliveries", headers={"X-Email": "ana@example.com"})
+        boss = c.get("/api/dashboards/explorer/datasets/deliveries", headers={"X-Email": "boss@example.com"})
+    assert refused.status_code == 403
+    assert len(boss.json()["rows"]) == 3
+
+
+def settings(tmp_path, auth=PROXY):
+    return Settings(
+        root=tmp_path,
+        dashboards_dir=tmp_path / "dashboards",
+        cache_dir=tmp_path / "cache",
+        default_source="warehouse",
+        sources={"warehouse": {"type": "fake"}},
+        auth=auth,
+    )
+
+
+def test_validate_refuses_row_filters_on_a_browser_dataset(tmp_path, capsys):
+    project(tmp_path, datasets={"deliveries": {"serve": "browser"}})
+    assert validate(settings(tmp_path), []) == 1
+    assert "row_filters.route lists deliveries, which is serve: browser" in capsys.readouterr().err
+
+
+def test_validate_refuses_row_filters_on_a_store_without_them(tmp_path, capsys, monkeypatch):
+    project(tmp_path)
+    monkeypatch.setattr(DuckDBStore, "supports_row_filters", False)
+    assert validate(settings(tmp_path), []) == 1
+    err = capsys.readouterr().err
+    assert "row_filters.route lists deliveries" in err and "cannot filter rows" in err
+
+
+def test_validate_refuses_row_filters_naming_no_dataset(tmp_path, capsys):
+    project(tmp_path, access=ACCESS.replace("[deliveries]", "[deliveries, delivries]"))
+    assert validate(settings(tmp_path), []) == 1
+    assert "row_filters.route lists delivries, which is no dataset" in capsys.readouterr().err
+
+
+def test_validate_accepts_row_filters(tmp_path, capsys):
+    project(tmp_path)
+    assert validate(settings(tmp_path), []) == 0, capsys.readouterr().err
+
+
+def test_validate_refuses_row_filters_without_auth(tmp_path, capsys):
+    project(tmp_path)
+    assert validate(settings(tmp_path, auth=AuthConfig()), []) == 1
+    assert "row_filters needs auth: auth.mode is none" in capsys.readouterr().err
