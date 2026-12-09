@@ -12,6 +12,7 @@ from dashsmith.access import AccessError
 from dashsmith.app import create_app, isolate_scripts, static_version
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.sources import QueryError
+from dashsmith.stores import StoreError
 from tests.conftest import FakeSource, write_dashboard, write_space
 
 
@@ -551,3 +552,25 @@ def test_query_dataset_endpoint_is_404(tmp_path):
     with make_client(tmp_path, FakeSource()) as c:
         assert c.get("/api/dashboards/demo/datasets/big").status_code == 404
         assert c.get("/api/dashboards/demo/datasets/small").status_code == 200
+
+
+def test_a_store_outage_leaves_the_pages_up(client, caplog):
+    drain(client.app.state.refresher)
+
+    def down(slug, dataset):
+        raise StoreError("store 'local' unreachable")
+
+    client.app.state.stores.stores["local"].meta = down
+    client.app.state.stores.stores["local"].read = down
+    home = client.get("/")
+    listed = client.get("/api/dashboards")
+    state = client.get("/api/dashboards/demo")
+    assert home.status_code == listed.status_code == state.status_code == 200
+    dataset = state.json()["datasets"][0]
+    assert dataset["name"] == "rows" and dataset["rows"] is None and dataset["refreshed_at"] is None
+    assert dataset["error"] == "the store could not be read"
+    assert listed.json()[0]["datasets"][0] == dataset
+    rows = client.get("/api/dashboards/demo/datasets/rows")
+    assert rows.status_code == 200 and rows.json()["status"] == "error"
+    assert rows.json()["error"] == "the store could not be read"
+    assert "store 'local' unreachable" in caplog.text

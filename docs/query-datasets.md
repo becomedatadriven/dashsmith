@@ -138,6 +138,8 @@ datasets:
   to float, dates and strings to string, anything else to JSON. Timestamps are strings; cast them in a view.
 - Each stored table is named `<dashboard>__<dataset>` (with a hash when that passes 54 bytes). Views never use
   that name: they name the dataset.
+- While a store cannot be read, the home page and the dashboard pages stay up: each of its datasets shows "the
+  store could not be read", and the views over it answer an error until the store is back.
 
 ### duckdb
 

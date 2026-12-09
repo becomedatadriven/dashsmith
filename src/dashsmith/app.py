@@ -30,7 +30,7 @@ from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, now_utc
 from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
-from dashsmith.stores import DatasetMeta, Stores, effective_stores, open_stores
+from dashsmith.stores import DatasetMeta, StoreError, Stores, effective_stores, open_stores
 from dashsmith.views import ViewRunner
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -367,8 +367,14 @@ def create_app(
         """The dataset's refresh state, as the viewer may see it; `meta` is its metadata when the caller has read it
         already."""
         refresher: Refresher = request.app.state.refresher
+        unreadable = False
         if meta is None:
-            meta = refresher.store.meta(dashboard.slug, name) or DatasetMeta(attempted_at="")
+            try:
+                meta = refresher.store.meta(dashboard.slug, name) or DatasetMeta(attempted_at="")
+            except StoreError as exc:
+                # The page stays up while a store is down; the dataset shows as unreadable.
+                log.warning("%s/%s: the store could not be read: %s", dashboard.slug, name, exc)
+                meta, unreadable = DatasetMeta(attempted_at=""), True
         refreshed_at = meta.refreshed_at
         stale_after = timedelta(hours=dashboard.datasets[name].stale_after_hours)
         stale = refreshed_at is None or now_utc() - datetime.fromisoformat(refreshed_at) > stale_after
@@ -384,7 +390,11 @@ def create_app(
             "refreshed_at": refreshed_at,
             "duration_ms": meta.duration_ms,
             "rows": None if row_filtered else meta.row_count,
-            "error": "the last refresh failed" if row_filtered and meta.error else meta.error,
+            "error": "the store could not be read"
+            if unreadable
+            else "the last refresh failed"
+            if row_filtered and meta.error
+            else meta.error,
             "stale": stale,
         }
 
@@ -477,7 +487,11 @@ def create_app(
         if request.app.state.access.row_scope(viewer(request), slug, name) is not None:
             raise HTTPException(403, f"{name} is row-filtered; read it through a view")
         # One snapshot: the metadata and the rows describe the same load.
-        entry = request.app.state.refresher.store.read(slug, name)
+        try:
+            entry = request.app.state.refresher.store.read(slug, name)
+        except StoreError as exc:
+            log.warning("%s/%s: the store could not be read: %s", slug, name, exc)
+            return {"name": name, "status": "error", "error": "the store could not be read", "rows": []}
         meta = DatasetMeta.from_entry(entry) if entry is not None else None
         rows = entry.get("rows") if entry is not None else None
         if rows is None:
