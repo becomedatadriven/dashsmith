@@ -229,7 +229,8 @@ only its rows, through the person's row filters. Data that some viewers of a das
 
 **Row filters protect viewers, not authors.** View SQL is written in the dashboard repository by trusted authors
 and arrives through a reviewed pull request. dashsmith refuses a view that names a stored table
-(`<dashboard>__<dataset>`), a staging table (`…__staging`) or the metadata table (`_dashsmith_datasets`) directly.
+(`<dashboard>__<dataset>`), a staging table (`…__staging`, `_dashsmith_staging_…`) or the metadata table
+(`_dashsmith_datasets`) directly.
 It cannot stop an author who builds a table name at run time: ClickHouse `merge()`, a Postgres `U&"…"` name,
 DuckDB `query_table`. Review view SQL like any other code with data access.
 

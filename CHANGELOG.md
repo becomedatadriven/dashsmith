@@ -18,7 +18,9 @@
 - Raw-row views: `source: <source>` on a view runs it on a ClickHouse or Postgres source instead of the store,
   with a row cap, a 60 s cache and `max_per_minute`.
 - `stores:` in `dashsmith.yml`: ClickHouse and Postgres stores next to DuckDB, chosen per dataset with
-  `store:`, and store plugins under the `dashsmith.stores` entry points.
+  `store:`, and store plugins under the `dashsmith.stores` entry points. The ClickHouse store loads each write into
+  a staging table of its own and gives it a version no other write has; one writing process per ClickHouse store
+  is the recommended setup.
 - `Source.stream` yields a query's rows in batches; a source plugin that implements only `query` still works.
 - `dashsmith stores` lists the installed store types, plugins included.
 - `dashsmith validate` checks views, filters and row filters; `validate --run` also runs every view with the

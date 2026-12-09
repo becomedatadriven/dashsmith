@@ -23,6 +23,8 @@ ColumnType = Literal["bool", "int", "float", "string", "date", "json"]
 MAX_IDENTIFIER_BYTES = 63
 STAGING_SUFFIX = "__staging"
 MAX_TABLE_NAME_BYTES = MAX_IDENTIFIER_BYTES - len(STAGING_SUFFIX)
+#: The prefix of the staging tables a store names per write (see ClickHouseStore): no view may name one.
+STAGING_PREFIX = "_dashsmith_staging_"
 META_TABLE = "_dashsmith_datasets"
 #: The slug prefix of the tables `validate --run` writes into a warehouse store.
 VALIDATE_PREFIX = "dashsmith_validate__"

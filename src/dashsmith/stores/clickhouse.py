@@ -10,9 +10,11 @@ import dataclasses
 import itertools
 import json
 import logging
+import secrets
 import threading
 import time
 from collections.abc import Iterable, Iterator
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,7 +23,7 @@ from dashsmith.sql.dialects import ClickHouseDialect
 from dashsmith.stores.base import (
     META_TABLE,
     ROW_ORDINAL,
-    STAGING_SUFFIX,
+    STAGING_PREFIX,
     Column,
     ColumnType,
     DatasetMeta,
@@ -196,9 +198,13 @@ class ClickHouseStore(Store):
 
     The account needs to create, alter, exchange, rename, drop, insert into and select from tables in `database`,
     which must exist. Each dataset is a MergeTree table there; the metadata of every dataset is one
-    ReplacingMergeTree table, `_dashsmith_datasets`, read with FINAL. A refresh loads a staging table, then
-    EXCHANGE TABLES (or RENAME TABLE for a new dataset) swaps it in at once, and the new metadata follows. Views run
-    with readonly=2, so they read and may change their own settings but never write."""
+    ReplacingMergeTree table, `_dashsmith_datasets`, read with FINAL. A refresh loads a staging table of its own
+    (see _staging_table), then EXCHANGE TABLES (or RENAME TABLE for a new dataset) swaps it in at once, and the new
+    metadata follows. Views run with readonly=2, so they read and may change their own settings but never write.
+
+    Writes within one process take turns. Two processes writing one store each load their own staging table, and
+    each write's version is unique (see _next_version), so a version never names two row sets; one writing process
+    per store is still the setup to aim for, since the metadata of the last swap can lose to the other process's."""
 
     type = "clickhouse"
     requires = ("httpx", "clickhouse")
@@ -230,6 +236,7 @@ class ClickHouseStore(Store):
             auth=(user, password), timeout=httpx.Timeout(max_execution_time + 60, connect=10), transport=transport
         )
         self._lock = threading.Lock()
+        self._last_version = 0
         self._meta_table = self._qualified(META_TABLE)
         try:
             self._execute(
@@ -474,22 +481,43 @@ class ClickHouseStore(Store):
             (json.dumps(row, ensure_ascii=False) + "\n").encode(),
         )
 
-    def _write(self, slug: str, dataset: str, rows: Iterable[list[dict]] | None, finish) -> DatasetMeta:
-        """Load `rows` (when given) into the staging table, swap it in, then store the metadata that
-        `finish(previous, loader)` returns. Any exception undoes the swap, drops the staging table and propagates;
-        a ClickHouse error, or a value that cannot be encoded, propagates as a StoreError."""
+    @staticmethod
+    def _staging_prefix(slug: str, dataset: str) -> str:
+        """The start of every staging table name of the dataset: STAGING_PREFIX and a hash of its slug and name."""
+        return f"{STAGING_PREFIX}{sha256(f'{slug}/{dataset}'.encode()).hexdigest()[:10]}_"
+
+    def _staging_table(self, slug: str, dataset: str) -> str:
+        """A staging table name of one write: the dataset's prefix and a random part, 38 bytes in all, so two
+        processes writing the same dataset never load into one table."""
+        return self._staging_prefix(slug, dataset) + secrets.token_hex(4)
+
+    def _next_version(self, previous: DatasetMeta | None) -> int:
+        """A version for a write, after `previous`'s and after every version this store gave before: the clock in
+        microseconds, shifted left 10 bits with 10 random bits below, so two processes do not draw the same one."""
+        stamp = (time.time_ns() // 1000) << 10 | secrets.randbelow(1024)
+        version = max(stamp, (previous.version if previous else 0) + 1, self._last_version + 1)
+        self._last_version = version
+        return version
+
+    def _write(
+        self, slug: str, dataset: str, rows: Iterable[list[dict]] | None, finish, *, bump: bool = True
+    ) -> DatasetMeta:
+        """Load `rows` (when given) into a staging table of this write, swap it in, then store the metadata that
+        `finish(previous, loader)` returns, with a new version when `bump`, drawn after the swap. Any exception
+        undoes the swap, drops the staging table and propagates; a ClickHouse error, or a value that cannot be
+        encoded, propagates as a StoreError."""
         live = self._qualified(table_name(slug, dataset))
-        staging = self._qualified(table_name(slug, dataset) + STAGING_SUFFIX)
+        staging = self._qualified(self._staging_table(slug, dataset))
         with self._lock:
             undo: str | None = None
             try:
                 loader = None
                 if rows is not None:
-                    self._execute(f"DROP TABLE IF EXISTS {staging}")
                     loader = _Loader(self, staging)
                     for batch in rows:
                         loader.add(batch)
-                meta = finish(self._meta(slug, dataset), loader)
+                previous = self._meta(slug, dataset)
+                meta = finish(previous, loader)
                 if loader is not None:
                     exists = self._exists(table_name(slug, dataset))
                     if loader.created and exists:
@@ -503,6 +531,8 @@ class ClickHouseStore(Store):
                         # the metadata is stored.
                         self._execute(f"RENAME TABLE {live} TO {staging}")
                         undo = f"RENAME TABLE {staging} TO {live}"
+                if bump:
+                    meta = dataclasses.replace(meta, version=self._next_version(previous))
                 self._put_meta(slug, dataset, meta)
             except BaseException as exc:
                 if undo is not None:
@@ -551,7 +581,6 @@ class ClickHouseStore(Store):
                 error=None,
                 row_count=loader.row_count,
                 columns=loader.stored_columns(),
-                version=(previous.version if previous else 0) + 1,
             )
 
         return self._write(slug, dataset, batches, finish)
@@ -562,21 +591,27 @@ class ClickHouseStore(Store):
                 return DatasetMeta(attempted_at=attempted_at, error=error)
             return dataclasses.replace(previous, attempted_at=attempted_at, error=error)
 
-        self._write(slug, dataset, None, finish)
+        self._write(slug, dataset, None, finish, bump=False)
 
     def restore(self, slug: str, dataset: str, meta: DatasetMeta, rows: list[dict] | None) -> None:
         def finish(previous: DatasetMeta | None, loader: _Loader | None) -> DatasetMeta:
-            restored = dataclasses.replace(meta, version=(previous.version if previous else 0) + 1)
             if loader is None:
-                return restored
-            return dataclasses.replace(restored, row_count=loader.row_count, columns=loader.stored_columns())
+                return meta
+            return dataclasses.replace(meta, row_count=loader.row_count, columns=loader.stored_columns())
 
         self._write(slug, dataset, None if rows is None else [rows], finish)
 
     def drop(self, slug: str, dataset: str) -> None:
+        """Remove the dataset's table, its metadata and any staging table of it a stopped write left behind."""
         table = table_name(slug, dataset)
         with self._lock:
-            self._execute(f"DROP TABLE IF EXISTS {self._qualified(table + STAGING_SUFFIX)}")
+            left = self._query(
+                "SELECT name FROM system.tables "
+                "WHERE database = {database:String} AND startsWith(name, {prefix:String})",
+                {"database": self.database, "prefix": self._staging_prefix(slug, dataset)},
+            )
+            for found in left:
+                self._execute(f"DROP TABLE IF EXISTS {self._qualified(found['name'])}")
             self._execute(f"DROP TABLE IF EXISTS {self._qualified(table)}")
             self._execute(
                 f"ALTER TABLE {self._meta_table} DELETE WHERE slug = {{slug:String}} AND dataset = {{dataset:String}}",

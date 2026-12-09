@@ -169,8 +169,14 @@ The account needs to create, alter, exchange, rename, drop, insert into and sele
 and nothing outside it. Views run on the same account with `readonly=2`, `max_execution_time` set to the view's
 timeout and `log_comment` set to `dashsmith:<dashboard>/view:<view>`.
 
-- A refresh swaps the staging table in with `EXCHANGE TABLES`, which needs an Atomic database, the default
-  engine.
+- A refresh loads a staging table of its own, `_dashsmith_staging_<hash>_<random>`, and swaps it in with
+  `EXCHANGE TABLES`, which needs an Atomic database, the default engine. Every write gets a version no other
+  write has, so a cached view result never pairs one write's version with another's rows.
+- Run one process that writes each ClickHouse store: one `dashsmith serve`, and no `dashsmith export` refreshing
+  the same store at the same time. Each write of a second writer still lands whole, and the metadata kept is
+  that of the last swap, but two refreshes of one dataset that swap within moments of each other can leave
+  metadata that describes the other's rows, and reads of that dataset may fail until its next refresh.
+  `dashsmith validate --run` writes under names of its own and is safe alongside.
 - The tables are plain MergeTree, not replicated. Use a single server, or a setup where reads reach the server
   that holds the tables, not a multi-replica cluster behind a load balancer.
 - Under `readonly=2`, table functions still run. Deny the writer account `URL`, `REMOTE`, `FILE` and similar
@@ -240,8 +246,8 @@ store. The page reads it with `dash.view('<name>')`; the page never sends SQL.
 - A single select or a date range that a view uses needs a `default`, so it is never `NULL`. A text, number or
   date filter with no value binds `NULL`: write `(:supplier IS NULL OR supplier = :supplier)`.
 - One statement per view.
-- A view never names a stored table (`<dashboard>__<dataset>`), a staging table (`…__staging`) or the metadata
-  table (`_dashsmith_datasets`): it is refused. Name the dataset.
+- A view never names a stored table (`<dashboard>__<dataset>`), a staging table (`…__staging`,
+  `_dashsmith_staging_…`) or the metadata table (`_dashsmith_datasets`): it is refused. Name the dataset.
 
 ### Settings
 

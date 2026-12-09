@@ -34,7 +34,7 @@ from dashsmith.filters import FilterValues, Option, OptionList, SoFar, resolve, 
 from dashsmith.sql.compose import Shadow, compose, dataset_refs, direct_tables, qualified_tables
 from dashsmith.sql.params import ParamError, ValueType, lex, translate
 from dashsmith.stores import Store, Stores, ViewTimeoutError, table_name
-from dashsmith.stores.base import META_TABLE, STAGING_SUFFIX
+from dashsmith.stores.base import META_TABLE, STAGING_PREFIX, STAGING_SUFFIX
 from dashsmith.stores.values import to_json
 
 if TYPE_CHECKING:
@@ -49,6 +49,8 @@ Types = dict[str, tuple[ValueType, bool]]
 #: How long a raw-row view's result is served from the cache: the warehouse data behind it carries no version.
 RAW_CACHE_TTL_S = 60.0
 ROW_RESTRICTED = "this view is not available to accounts with row access rules"
+#: A per-write staging table (see STAGING_PREFIX), in any case, anywhere in the SQL text, literals included.
+STAGING_TABLE = re.compile(rf"(?<![\w$]){re.escape(STAGING_PREFIX)}[\w$]*", re.IGNORECASE)
 
 
 @dataclass
@@ -153,10 +155,13 @@ def stored_tables(datasets: Iterable[tuple[str, str]], *stored_table: Callable[[
 
 
 def named_stored_table(dashboard: Dashboard, view: View, tables: dict[str, str]) -> str | None:
-    """Why the view may not run when its SQL names one of `tables` (see stored_tables): no CTE hides a stored
-    table, so a row filter would not hold. A name that is also one of the dashboard's datasets is read as that
-    dataset where it is written unqualified, the form its CTE hides; after a schema or in a string it names the
-    table. None when it names none."""
+    """Why the view may not run when its SQL names one of `tables` (see stored_tables) or a per-write staging table
+    (STAGING_TABLE): no CTE hides a stored table, so a row filter would not hold. A name that is also one of the
+    dashboard's datasets is read as that dataset where it is written unqualified, the form its CTE hides; after a
+    schema or in a string it names the table. None when it names none."""
+    staging = STAGING_TABLE.search(view.sql)
+    if staging is not None:
+        return f"view {view.name} names a staging table ({staging.group()}); views read datasets by their names"
     own = {name.lower() for name in dashboard.datasets}
     named = direct_tables(view.sql, frozenset(t for t in tables if t.lower() not in own))
     named += qualified_tables(view.sql, frozenset(t for t in tables if t.lower() in own))

@@ -3,6 +3,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
@@ -11,7 +12,14 @@ from dashsmith.sources import QueryError
 from dashsmith.sql.compose import Shadow, compose
 from dashsmith.sql.params import translate
 from dashsmith.stores import available
-from dashsmith.stores.base import ROW_ORDINAL, StoreError, ViewTimeoutError, table_name
+from dashsmith.stores.base import (
+    MAX_IDENTIFIER_BYTES,
+    ROW_ORDINAL,
+    STAGING_PREFIX,
+    StoreError,
+    ViewTimeoutError,
+    table_name,
+)
 from dashsmith.stores.clickhouse import ClickHouseStore
 from tests.test_store_values import ROWS
 
@@ -48,7 +56,8 @@ class Server:
 
 
 def mock_store(server: Server) -> ClickHouseStore:
-    return ClickHouseStore(
+    """A store on `server` whose writes all name the staging table `_dashsmith_staging_test`."""
+    store = ClickHouseStore(
         "ch",
         "http://ch:8123/",
         user="writer",
@@ -57,6 +66,8 @@ def mock_store(server: Server) -> ClickHouseStore:
         max_execution_time=60,
         transport=httpx.MockTransport(server),
     )
+    store._staging_table = lambda slug, dataset: "_dashsmith_staging_test"
+    return store
 
 
 def replace(store, batches, slug="demo", dataset="t", **kwargs):
@@ -85,7 +96,7 @@ def test_create_table_sql():
     replace(mock_store(server), [[{"i": 1, "s": "a", "d": "2026-01-02", "j": [1]}]])
     create = [sql for sql in server.statements() if sql.startswith("CREATE TABLE `cache`")]
     assert create == [
-        f"CREATE TABLE `cache`.`demo__t__staging` (`{ROW_ORDINAL}` UInt64, `i` Nullable(Int64), "
+        f"CREATE TABLE `cache`.`_dashsmith_staging_test` (`{ROW_ORDINAL}` UInt64, `i` Nullable(Int64), "
         "`s` Nullable(String), `d` Nullable(Date32), `j` Nullable(String)) "
         f"ENGINE = MergeTree ORDER BY `{ROW_ORDINAL}`"
     ]
@@ -94,9 +105,9 @@ def test_create_table_sql():
 def test_insert_body_is_json_each_row_with_row_numbers():
     server = Server()
     replace(mock_store(server), [[{"x": 1, "y": "a"}, {"x": 2, "y": None}], [{"x": 3, "y": [1, "é"]}]])
-    inserts = [s for s in server.sent if s.sql.startswith("INSERT INTO `cache`.`demo__t__staging`")]
+    inserts = [s for s in server.sent if s.sql.startswith("INSERT INTO `cache`.`_dashsmith_staging_test`")]
     assert [s.sql for s in inserts] == [
-        f"INSERT INTO `cache`.`demo__t__staging` (`{ROW_ORDINAL}`, `x`, `y`) FORMAT JSONEachRow"
+        f"INSERT INTO `cache`.`_dashsmith_staging_test` (`{ROW_ORDINAL}`, `x`, `y`) FORMAT JSONEachRow"
     ] * 2
     lines = [json.loads(line) for s in inserts for line in s.data.splitlines()]
     assert lines == [
@@ -112,26 +123,25 @@ def test_swap_uses_exchange_when_table_exists():
     meta = replace(mock_store(server), [[{"x": 1}]])
     heads = [" ".join(sql.split()[:3]) for sql in server.statements()[1:]]
     assert heads == [
-        "DROP TABLE IF",
-        "CREATE TABLE `cache`.`demo__t__staging`",
-        "INSERT INTO `cache`.`demo__t__staging`",
+        "CREATE TABLE `cache`.`_dashsmith_staging_test`",
+        "INSERT INTO `cache`.`_dashsmith_staging_test`",
         "SELECT attempted_at, source_hash,",
         "EXISTS TABLE `cache`.`demo__t`",
-        "EXCHANGE TABLES `cache`.`demo__t__staging`",
+        "EXCHANGE TABLES `cache`.`_dashsmith_staging_test`",
         "INSERT INTO `cache`.`_dashsmith_datasets`",
         "DROP TABLE IF",
     ]
-    assert server.statements()[6] == "EXCHANGE TABLES `cache`.`demo__t__staging` AND `cache`.`demo__t`"
-    assert server.statements()[-1] == "DROP TABLE IF EXISTS `cache`.`demo__t__staging`"
-    written = json.loads(server.sent[7].data)
-    assert (written["version"], written["row_count"], written["columns"]) == (1, 1, '[["x", "int"]]')
-    assert meta.version == 1
+    assert server.statements()[5] == "EXCHANGE TABLES `cache`.`_dashsmith_staging_test` AND `cache`.`demo__t`"
+    assert server.statements()[-1] == "DROP TABLE IF EXISTS `cache`.`_dashsmith_staging_test`"
+    written = json.loads(server.sent[6].data)
+    assert (written["version"], written["row_count"], written["columns"]) == (meta.version, 1, '[["x", "int"]]')
+    assert meta.version > 1
 
 
 def test_swap_renames_when_table_is_new():
     server = Server({"EXISTS TABLE": '{"result":0}\n'})
     replace(mock_store(server), [[{"x": 1}]])
-    assert "RENAME TABLE `cache`.`demo__t__staging` TO `cache`.`demo__t`" in server.statements()
+    assert "RENAME TABLE `cache`.`_dashsmith_staging_test` TO `cache`.`demo__t`" in server.statements()
     assert not any(sql.startswith("EXCHANGE") for sql in server.statements())
 
 
@@ -190,16 +200,16 @@ def test_type_widening_sends_alter_modify_column():
     replace(mock_store(server), [[{"x": 1, "s": "a"}], [{"x": 0.5, "s": 2}]])
     alters = [sql for sql in server.statements() if sql.startswith("ALTER TABLE")]
     assert alters == [
-        "ALTER TABLE `cache`.`demo__t__staging` MODIFY COLUMN `x` Nullable(Float64)",
-        "ALTER TABLE `cache`.`demo__t__staging` MODIFY COLUMN `s` Nullable(String)",
-        "ALTER TABLE `cache`.`demo__t__staging` UPDATE `s` = toJSONString(`s`) WHERE `s` IS NOT NULL",
+        "ALTER TABLE `cache`.`_dashsmith_staging_test` MODIFY COLUMN `x` Nullable(Float64)",
+        "ALTER TABLE `cache`.`_dashsmith_staging_test` MODIFY COLUMN `s` Nullable(String)",
+        "ALTER TABLE `cache`.`_dashsmith_staging_test` UPDATE `s` = toJSONString(`s`) WHERE `s` IS NOT NULL",
     ]
     assert all(s.params["mutations_sync"] == "2" for s in server.sent if s.sql.startswith("ALTER TABLE"))
 
 
 def test_a_server_error_while_writing_is_a_store_error_and_drops_staging():
     def handler(request):
-        if request.url.params.get("query", "").startswith("INSERT INTO `cache`.`demo__t__staging`"):
+        if request.url.params.get("query", "").startswith("INSERT INTO `cache`.`_dashsmith_staging_test`"):
             return httpx.Response(500, headers={"X-ClickHouse-Exception-Code": "27"}, text="Code: 27. Cannot parse")
         sent.append(request.content.decode())
         return httpx.Response(200, text="")
@@ -209,7 +219,7 @@ def test_a_server_error_while_writing_is_a_store_error_and_drops_staging():
     store._client = httpx.Client(transport=httpx.MockTransport(handler))
     with pytest.raises(StoreError, match="dataset 'demo/t' could not be stored: Code: 27. Cannot parse"):
         replace(store, [[{"x": 1}]])
-    assert sent[-1] == "DROP TABLE IF EXISTS `cache`.`demo__t__staging`"
+    assert sent[-1] == "DROP TABLE IF EXISTS `cache`.`_dashsmith_staging_test`"
     assert not any(sql.startswith("INSERT INTO `cache`.`_dashsmith_datasets`") for sql in sent)
 
 
@@ -279,7 +289,7 @@ def test_clickhouse_store_round_trips_values(ch_store):
         "nested": "json",
         "obj": "json",
     }
-    assert ch_store.meta("demo", "t") == meta and meta.version == 1 and meta.row_count == 2
+    assert ch_store.meta("demo", "t") == meta and meta.version > 0 and meta.row_count == 2
     entry = ch_store.read("demo", "t")
     assert entry["rows"] == ROWS and entry["refreshed_at"] == "t1"
 
@@ -302,7 +312,7 @@ def test_clickhouse_store_widens_columns_across_batches(ch_store):
 
 
 def test_clickhouse_failed_replace_keeps_previous_rows(ch_store):
-    replace(ch_store, [[{"x": 1}]])
+    first = replace(ch_store, [[{"x": 1}]])
 
     def batches():
         yield [{"x": 2}]
@@ -310,16 +320,16 @@ def test_clickhouse_failed_replace_keeps_previous_rows(ch_store):
 
     with pytest.raises(QueryError):
         replace(ch_store, batches())
-    assert ch_store.rows("demo", "t") == [{"x": 1}] and ch_store.meta("demo", "t").version == 1
+    assert ch_store.rows("demo", "t") == [{"x": 1}] and ch_store.meta("demo", "t").version == first.version
     assert tables(ch_store) == ["_dashsmith_datasets", "demo__t"]
 
     ch_store.record_failure("demo", "t", attempted_at="t2", error="boom")
     meta = ch_store.meta("demo", "t")
-    assert (meta.error, meta.attempted_at, meta.refreshed_at, meta.version) == ("boom", "t2", "t1", 1)
+    assert (meta.error, meta.attempted_at, meta.refreshed_at, meta.version) == ("boom", "t2", "t1", first.version)
     assert ch_store.rows("demo", "t") == [{"x": 1}]
 
     second = replace(ch_store, [[{"x": 3}, {"x": 4}]])
-    assert second.version == 2 and second.error is None
+    assert second.version > first.version and second.error is None
     assert ch_store.rows("demo", "t") == [{"x": 3}, {"x": 4}]
     assert tables(ch_store) == ["_dashsmith_datasets", "demo__t"]
 
@@ -353,9 +363,9 @@ def test_clickhouse_view_filters_by_dates_outside_1970_to_2149(ch_store):
 
 
 def test_clickhouse_empty_result_drops_the_table(ch_store):
-    replace(ch_store, [[{"x": 1}]])
+    first = replace(ch_store, [[{"x": 1}]])
     meta = replace(ch_store, [[]])
-    assert (meta.row_count, meta.columns, meta.version) == (0, (), 2)
+    assert (meta.row_count, meta.columns) == (0, ()) and meta.version > first.version
     assert ch_store.rows("demo", "t") == []
     assert tables(ch_store) == ["_dashsmith_datasets"]
 
@@ -370,7 +380,7 @@ def test_clickhouse_restore_writes_meta_and_rows(ch_store):
         "error": None,
         "rows": [{"k": "v"}],
     }
-    assert ch_store.meta("demo", "t").version == 1
+    assert ch_store.meta("demo", "t").version > 0
 
 
 def test_clickhouse_view_with_filters(ch_store):
@@ -451,3 +461,71 @@ def test_validate_run_writes_under_a_validate_slug_and_drops_it(ch_store, tmp_pa
     assert tables(ch_store) == ["_dashsmith_datasets", "explorer__big"]
     assert ch_store.run_admin("SELECT DISTINCT slug FROM _dashsmith_datasets FINAL").split() == ["explorer"]
     assert ch_store.rows("explorer", "big") == [{"state": "live", "year": 1, "amount": 1}]
+
+
+def second_writer(ch_store) -> ClickHouseStore:
+    """Another store on the same database: a second process writing it."""
+    return ClickHouseStore.from_config("ch", ch_store.test_options, root=Path("."), cache_dir=Path("."))
+
+
+def test_clickhouse_a_second_writer_during_a_load_keeps_both_writes_whole(ch_store):
+    replace(ch_store, [[{"x": 0}]])
+    other = second_writer(ch_store)
+    written = {}
+
+    def batches():
+        yield [{"x": 1}]
+        # The second writer loads and swaps in its rows while the first is half-way through its load.
+        written["other"] = replace(other, [[{"x": 2}, {"x": 2}]])
+        yield [{"x": 1}]
+
+    try:
+        mine = replace(ch_store, batches())
+    finally:
+        other.close()
+    assert ch_store.rows("demo", "t") == [{"x": 1}, {"x": 1}]
+    assert ch_store.meta("demo", "t") == mine
+    assert mine.version > written["other"].version
+    assert tables(ch_store) == ["_dashsmith_datasets", "demo__t"]
+
+
+def test_clickhouse_two_writers_never_store_one_version_twice(ch_store, monkeypatch):
+    first = replace(ch_store, [[{"x": 0}]])
+    other = second_writer(ch_store)
+    written = {}
+    exists = ch_store._exists
+
+    def interleaved(table):
+        # The second writer stores its rows after the first read the previous version and before it swaps.
+        if "other" not in written:
+            written["other"] = replace(other, [[{"x": 2}]])
+        return exists(table)
+
+    monkeypatch.setattr(ch_store, "_exists", interleaved)
+    try:
+        mine = replace(ch_store, [[{"x": 1}]])
+    finally:
+        other.close()
+    versions = {first.version, written["other"].version, mine.version}
+    assert len(versions) == 3
+    assert ch_store.meta("demo", "t").version == mine.version
+    assert ch_store.rows("demo", "t") == [{"x": 1}]
+
+
+def test_clickhouse_staging_tables_are_unique_per_write_and_fit_the_identifier_budget():
+    store = mock_store(Server())
+    slug, dataset = "s" * 40, "d" * 40
+    names = {ClickHouseStore._staging_table(store, slug, dataset) for _ in range(20)}
+    assert len(names) == 20
+    assert all(name.startswith(STAGING_PREFIX) and len(name.encode()) <= MAX_IDENTIFIER_BYTES for name in names)
+    assert len({name[:-9] for name in names}) == 1
+
+
+def test_clickhouse_drop_removes_staging_tables_a_stopped_write_left(ch_store):
+    replace(ch_store, [[{"x": 1}]])
+    left = ClickHouseStore._staging_table(ch_store, "demo", "t")
+    other = ClickHouseStore._staging_table(ch_store, "demo", "u")
+    for name in (left, other):
+        ch_store.run_admin(f"CREATE TABLE {name} (x Int64) ENGINE = MergeTree ORDER BY x")
+    ch_store.drop("demo", "t")
+    assert tables(ch_store) == sorted(["_dashsmith_datasets", other])

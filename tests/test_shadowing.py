@@ -142,6 +142,20 @@ def test_view_naming_a_staging_table_is_refused(tmp_path, capsys):
     assert body["error"] == message
 
 
+@pytest.mark.parametrize(
+    "table",
+    ["_dashsmith_staging_0123456789_abcdef01", "`_DASHSMITH_STAGING_x`", "cache._dashsmith_staging_x"],
+)
+def test_view_naming_a_per_write_staging_table_is_refused(tmp_path, capsys, table):
+    fake = stored_table_project(tmp_path, f"SELECT * FROM {table}")
+    assert validate(project_settings(tmp_path), []) == 1
+    assert "view x names a staging table" in capsys.readouterr().err
+    with make_client(tmp_path, fake) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/demo/views/x").json()
+    assert body["status"] == "error" and "names a staging table" in body["error"]
+
+
 def two_dashboards_sharing_a_name(tmp_path, sql: str) -> FakeSource:
     """Dashboard demo with a dataset named other__secret and view x reading `sql`; dashboard other with a dataset
     secret, whose stored table is other__secret."""
