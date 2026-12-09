@@ -1,8 +1,5 @@
 import os
 import sys
-from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
-from uuid import UUID
 
 import httpx
 import pytest
@@ -10,7 +7,7 @@ import pytest
 from dashsmith.sources import QueryError, SourceConfigError, Unavailable, available, build_sources
 from dashsmith.sources.bigquery import BigQuery, job_label, to_rows
 from dashsmith.sources.clickhouse import ClickHouse, error_text
-from dashsmith.sources.postgres import Postgres, to_json
+from dashsmith.sources.postgres import Postgres
 
 
 def test_builtin_types():
@@ -158,20 +155,6 @@ def test_postgres_dsn_needs_no_other_option_and_options_override_it():
     pg = Postgres.from_config("db", {"dsn": "postgresql://dash@db/app", "sslmode": "require"})
     assert pg.conninfo == "postgresql://dash@db/app"
     assert pg.params == {"sslmode": "require"}
-
-
-def test_postgres_values_as_json():
-    when = datetime(2026, 12, 3, 16, 0, tzinfo=UTC)
-    assert to_json(Decimal("12.50")) == 12.5
-    assert to_json(Decimal("NaN")) is None
-    assert to_json(float("inf")) is None
-    assert to_json(when) == "2026-12-03T16:00:00+00:00"
-    assert to_json(date(2026, 12, 3)) == "2026-12-03"
-    assert to_json(timedelta(minutes=2)) == 120.0
-    assert to_json([Decimal("1"), None, [date(2026, 1, 1)]]) == [1.0, None, ["2026-01-01"]]
-    assert to_json({"a": Decimal("2")}) == {"a": 2.0}
-    assert to_json(UUID(int=1)) == "00000000-0000-0000-0000-000000000001"
-    assert to_json(b"\x01\xff") == "01ff"
 
 
 @pytest.fixture

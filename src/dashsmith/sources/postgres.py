@@ -5,36 +5,10 @@ Needs the `postgres` extra: pip install "dashsmith[postgres]".
 
 from __future__ import annotations
 
-import datetime as dt
-import math
-from decimal import Decimal
 from typing import Any
-from uuid import UUID
 
 from dashsmith.sources.base import QueryError, Source, SourceConfigError, option
-
-
-def to_json(value: Any) -> Any:
-    """One cell as a JSON value: numerics as numbers (NaN and infinities as null), times as ISO strings,
-    intervals as seconds, arrays and json as lists and objects of the same."""
-    if value is None or isinstance(value, bool | int | str):
-        return value
-    if isinstance(value, float | Decimal):
-        number = float(value)
-        return number if math.isfinite(number) else None
-    if isinstance(value, dt.datetime | dt.date | dt.time):
-        return value.isoformat()
-    if isinstance(value, dt.timedelta):
-        return value.total_seconds()
-    if isinstance(value, list | tuple):
-        return [to_json(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): to_json(item) for key, item in value.items()}
-    if isinstance(value, bytes | bytearray | memoryview):
-        return bytes(value).hex()
-    if isinstance(value, UUID):
-        return str(value)
-    return str(value)
+from dashsmith.stores.values import to_json
 
 
 class Postgres(Source):
