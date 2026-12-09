@@ -33,7 +33,7 @@ from zoneinfo import ZoneInfo
 from dashsmith.filters import FilterValues, Option, OptionList, SoFar, resolve, value_type
 from dashsmith.sql.compose import Shadow, compose, dataset_refs
 from dashsmith.sql.params import ParamError, ValueType, lex, translate
-from dashsmith.stores import Store, Stores, ViewTimeoutError, table_name
+from dashsmith.stores import Store, Stores, ViewTimeoutError
 from dashsmith.stores.values import to_json
 
 if TYPE_CHECKING:
@@ -487,7 +487,7 @@ class ViewRunner:
             shadows.append(
                 Shadow(
                     name=ref,
-                    table=dialect.quote(table_name(dashboard.slug, ref)),
+                    table=dialect.quote(store.stored_table(dashboard.slug, ref)),
                     columns=tuple(c.name for c in meta.columns),
                     predicates=tuple(predicates),
                 )

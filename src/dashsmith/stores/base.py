@@ -188,6 +188,16 @@ class Store(ABC):
         after `timeout_s` seconds. `label` names the query in the store's logs. Raises ViewTimeoutError("view timed out
         after <timeout_s> s") on a timeout and StoreError on any other failure."""
 
+    def stored_table(self, slug: str, dataset: str) -> str:
+        """The unquoted name of the table that holds the dataset's rows, which views read."""
+        return table_name(slug, dataset)
+
+    def drop(self, slug: str, dataset: str) -> None:
+        """Remove the dataset's table and metadata. `validate --run` writes the datasets of a store that implements
+        this under the slug `dashsmith_validate__<slug>` and drops them at the end; it validates the datasets of any
+        other store in memory."""
+        raise NotImplementedError
+
     def read(self, slug: str, dataset: str) -> dict[str, Any] | None:
         """The dataset as an entry: its metadata keys, plus "rows" once it has rows."""
         meta = self.meta(slug, dataset)

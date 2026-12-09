@@ -564,6 +564,16 @@ class ClickHouseStore(Store):
 
         self._write(slug, dataset, None if rows is None else [rows], finish)
 
+    def drop(self, slug: str, dataset: str) -> None:
+        table = table_name(slug, dataset)
+        with self._lock:
+            self._execute(f"DROP TABLE IF EXISTS {self._qualified(table + STAGING_SUFFIX)}")
+            self._execute(f"DROP TABLE IF EXISTS {self._qualified(table)}")
+            self._execute(
+                f"ALTER TABLE {self._meta_table} DELETE WHERE slug = {{slug:String}} AND dataset = {{dataset:String}}",
+                {"mutations_sync": "2", **_dialect.bind({"slug": slug, "dataset": dataset}, {})},
+            )
+
     def close(self) -> None:
         """Close the HTTP client once a write in progress has finished."""
         with self._lock:

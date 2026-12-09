@@ -239,19 +239,16 @@ def ch_store(tmp_path):
         return response.text
 
     admin.post(server, content=f"CREATE DATABASE {database}".encode()).raise_for_status()
-    store = ClickHouseStore.from_config(
-        "ch",
-        {
-            "host": parsed.host,
-            "port": parsed.port or 8123,
-            "user": parsed.username or "default",
-            "password": parsed.password or "",
-            "database": database,
-        },
-        root=tmp_path,
-        cache_dir=tmp_path,
-    )
+    options = {
+        "host": parsed.host,
+        "port": parsed.port or 8123,
+        "user": parsed.username or "default",
+        "password": parsed.password or "",
+        "database": database,
+    }
+    store = ClickHouseStore.from_config("ch", options, root=tmp_path, cache_dir=tmp_path)
     store.run_admin = run
+    store.test_options = options
     try:
         yield store
     finally:
@@ -398,3 +395,31 @@ def test_clickhouse_view_times_out(ch_store):
         ch_store.run_view(
             "SELECT sum(cityHash64(number)) FROM numbers(100000000000)", {}, max_rows=1, timeout_s=1, label="v"
         )
+
+
+def test_validate_run_writes_under_a_validate_slug_and_drops_it(ch_store, tmp_path, monkeypatch, capsys):
+    from dashsmith import validate as validate_module
+    from tests.conftest import FakeSource
+    from tests.test_validate import views_project
+    from tests.test_views import ROWS as VIEW_ROWS
+
+    replace(ch_store, [[{"state": "live", "year": 1, "amount": 1}]], slug="explorer", dataset="big")
+    fake = FakeSource({"SELECT big": VIEW_ROWS, "SELECT small": [{"x": 1}]})
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    written = []
+    original = ClickHouseStore.replace
+
+    def spy(self, slug, dataset, batches, **kwargs):
+        written.append((slug, dataset))
+        return original(self, slug, dataset, batches, **kwargs)
+
+    monkeypatch.setattr(ClickHouseStore, "replace", spy)
+    settings = views_project(
+        tmp_path, stores={"ch": {"type": "clickhouse", **ch_store.test_options}}, default_store="ch"
+    )
+    assert validate_module.validate(settings, [], run=True) == 0, capsys.readouterr()
+    assert "  ok   view by_state: 3 rows in " in capsys.readouterr().out
+    assert sorted(written) == [("dashsmith_validate__explorer", "big"), ("dashsmith_validate__explorer", "small")]
+    assert tables(ch_store) == ["_dashsmith_datasets", "explorer__big"]
+    assert ch_store.run_admin("SELECT DISTINCT slug FROM _dashsmith_datasets FINAL").split() == ["explorer"]
+    assert ch_store.rows("explorer", "big") == [{"state": "live", "year": 1, "amount": 1}]

@@ -1,13 +1,18 @@
 """Checks a project's dashboards, their views and their alerts; with run=True also runs their queries and
-transforms into an in-memory store, runs their views with the default filter values and evaluates their alerts,
-printing the messages a first evaluation would send. Nothing is sent or written."""
+transforms, runs their views with the default filter values and evaluates their alerts, printing the messages a
+first evaluation would send. Nothing is sent. Datasets go into an in-memory DuckDB, except on a warehouse store
+that can drop datasets: there they are written under the slug `dashsmith_validate__<slug>` and dropped at the end,
+so the store's own tables stay untouched."""
 
 from __future__ import annotations
 
 import re
 import sys
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from dashsmith.access import Access, AccessError, load_access
 from dashsmith.alerting.engine import AlertEngine
@@ -22,11 +27,15 @@ from dashsmith.sources import available as source_classes
 from dashsmith.sql.compose import dataset_refs
 from dashsmith.sql.dialects import Dialect, DuckDBDialect
 from dashsmith.sql.params import ParamError, ValueType, scan, translate
-from dashsmith.stores import StoreConfigError, StoreError, Stores, effective_stores
+from dashsmith.stores import DatasetMeta, Store, StoreConfigError, StoreError, Stores, build_stores, effective_stores
 from dashsmith.stores import available as store_classes
+from dashsmith.stores.base import ViewRows
 from dashsmith.stores.duckdb import DuckDBStore
 from dashsmith.stores.values import normalise_rows
 from dashsmith.views import ViewRunner, join_names, statement_count, stores_read
+
+#: The slug prefix of the datasets `validate --run` writes into a warehouse store.
+VALIDATE_PREFIX = "dashsmith_validate__"
 
 DATA_REF = re.compile(r"""dash\.data\(\s*['"]([A-Za-z0-9_]+)['"]""")
 CALC_DEF = re.compile(r"""dash\.calc\(\s*['"]([A-Za-z0-9_]+)['"]""")
@@ -258,6 +267,89 @@ def run_alerts(dashboard: Dashboard, stores: Stores, public_url: str) -> bool:
     return ok
 
 
+class ValidationStore(Store):
+    """A warehouse store as `validate --run` uses it: each dataset under the slug `dashsmith_validate__<slug>`, and
+    drop_all removes every dataset written."""
+
+    def __init__(self, store: Store):
+        super().__init__(store.name)
+        self.store = store
+        self.type = store.type
+        self.dialect = store.dialect
+        self.supports_row_filters = store.supports_row_filters
+        self.written: dict[tuple[str, str], None] = {}
+
+    @classmethod
+    def from_config(cls, name: str, options: dict[str, Any], *, root: Path, cache_dir: Path) -> Store:
+        raise NotImplementedError("a ValidationStore wraps an open store")
+
+    def _slug(self, slug: str) -> str:
+        return VALIDATE_PREFIX + slug
+
+    def stored_table(self, slug: str, dataset: str) -> str:
+        return self.store.stored_table(self._slug(slug), dataset)
+
+    def meta(self, slug: str, dataset: str) -> DatasetMeta | None:
+        return self.store.meta(self._slug(slug), dataset)
+
+    def rows(self, slug: str, dataset: str) -> list[dict] | None:
+        return self.store.rows(self._slug(slug), dataset)
+
+    def read(self, slug: str, dataset: str) -> dict[str, Any] | None:
+        return self.store.read(self._slug(slug), dataset)
+
+    def replace(self, slug: str, dataset: str, batches: Iterable[list[dict]], **kwargs: Any) -> DatasetMeta:
+        self.written[(slug, dataset)] = None
+        return self.store.replace(self._slug(slug), dataset, batches, **kwargs)
+
+    def record_failure(self, slug: str, dataset: str, *, attempted_at: str, error: str) -> None:
+        self.written[(slug, dataset)] = None
+        self.store.record_failure(self._slug(slug), dataset, attempted_at=attempted_at, error=error)
+
+    def restore(self, slug: str, dataset: str, meta: DatasetMeta, rows: list[dict] | None) -> None:
+        self.written[(slug, dataset)] = None
+        self.store.restore(self._slug(slug), dataset, meta, rows)
+
+    def run_view(self, sql: str, params: Any, *, max_rows: int, timeout_s: float, label: str) -> ViewRows:
+        return self.store.run_view(sql, params, max_rows=max_rows, timeout_s=timeout_s, label=label)
+
+    def drop_all(self) -> bool:
+        """Drop every dataset written; False, with a line on stderr for each, when some could not be dropped."""
+        ok = True
+        for slug, dataset in self.written:
+            try:
+                self.store.drop(self._slug(slug), dataset)
+            except StoreError as exc:
+                print(f"store '{self.name}': {self._slug(slug)}/{dataset} could not be dropped: {exc}", file=sys.stderr)
+                ok = False
+        self.written.clear()
+        return ok
+
+    def close(self) -> None:
+        self.store.close()
+
+
+def validation_stores(settings: Settings, store_config: dict[str, dict]) -> dict[str, Store]:
+    """The stores `validate --run` writes into, by name: each warehouse store that can drop datasets, opened and
+    wrapped in a ValidationStore, and one in-memory DuckDB for every other store."""
+    types = store_classes()
+    warehouse = {
+        name: options
+        for name, options in store_config.items()
+        if options.get("type") != "duckdb"
+        and options.get("type") in types
+        and types[options["type"]].drop is not Store.drop
+    }
+    opened = build_stores(warehouse, root=settings.root, cache_dir=settings.cache_dir)
+    try:
+        memory = DuckDBStore.open(None, name="validate")
+    except BaseException:
+        for store in opened.values():
+            store.close()
+        raise
+    return {name: ValidationStore(opened[name]) if name in opened else memory for name in store_config}
+
+
 def run_dashboard(
     dashboard: Dashboard,
     sources,
@@ -387,9 +479,7 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
     stores = runner = None
     try:
         if run:
-            # Every store is one in-memory DuckDB here, so the project's own store files stay untouched.
-            memory = DuckDBStore.open(None, name="validate")
-            stores = Stores.for_dashboards({name: memory for name in store_config}, dashboards, default_store)
+            stores = Stores.for_dashboards(validation_stores(settings, store_config), dashboards, default_store)
             runner = ViewRunner(
                 stores,
                 sources,
@@ -407,14 +497,17 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
                 ok = run_dashboard(d, sources, stores, results, access.required_columns(dashboards)) and ok
                 ok = run_views(d, runner) and ok
                 ok = run_alerts(d, stores, settings.public_url) and ok
-    except StoreError as exc:
+    except (StoreError, StoreConfigError) as exc:
         print(exc, file=sys.stderr)
         ok = False
     finally:
         if runner is not None:
             runner.close()
         if stores is not None:
-            next(iter(stores.stores.values())).close()
+            for store in {id(s): s for s in stores.stores.values()}.values():
+                if isinstance(store, ValidationStore):
+                    ok = store.drop_all() and ok
+                store.close()
         for source in sources.values():
             source.close()
     if len(spaces) > 1 or access_path.exists():
