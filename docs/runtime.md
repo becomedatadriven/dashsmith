@@ -20,7 +20,7 @@ under the top bar, full width, with [d3 v7](https://d3js.org) and `dash` already
 | `dash.manifest` | `{slug, title, datasets, views, filters}` |
 | `dash.api(path)` | the URL of an API path, e.g. `dash.api('dashboards/sales')`, on the server or in a static copy |
 | `dash.isStatic` | true on a static copy made by `dashsmith export`: nothing refreshes and there are no alerts |
-| `dash.download(name, {format, rows, all, label})` | saves a dataset or calc as a file: `format` `csv` (default) or `xlsx`; `rows: 'all'` takes the dataset named by `all`; `label` names the file and the sheet. Throws when the data is not `ok`, for a `format` other than `csv` or `xlsx` and for `rows` other than `shown` (default) or `all` |
+| `dash.download(name, {format, rows, all, label})` | saves a view, dataset or calc as a file: `format` `csv` (default) or `xlsx`; `rows: 'all'` takes the one named by `all`; `label` names the file and the sheet. Throws when the data is not `ok`, for a `format` other than `csv` or `xlsx` and for `rows` other than `shown` (default) or `all` |
 
 Each inline `<script>` runs in its own block scope, so two scripts may both declare `const x`. What scripts
 share goes on `window`.
@@ -44,7 +44,8 @@ dash.draw('monthly', (el) => {
 ```
 
 `dash.data` reads only `serve: browser` datasets and `dash.calc` builds only on them; a `serve: query` dataset
-is read through a view. `data-export` and `dash.download` save datasets and calcs.
+is read through a view. `data-export` and `dash.download` save views, datasets and calcs; a view saves the rows on
+show, for the current filter values.
 
 ## Filters
 
@@ -74,7 +75,7 @@ value the server accepted and its options.
 ## Download data
 
 An element with `data-export` gets a ⋯ button in its top-right corner, shown on hover, with one item: Download
-data. It opens a dialog to pick CSV or XLSX and saves the rows of the named dataset or calc.
+data. It opens a dialog to pick CSV or XLSX and saves the rows of the named view, dataset or calc.
 
 ```html
 <section data-export="top_towns_shown" data-export-all="top_towns" data-export-name="Top towns">
@@ -82,9 +83,9 @@ data. It opens a dialog to pick CSV or XLSX and saves the rows of the named data
 
 | Attribute | |
 |---|---|
-| `data-export="name"` | the dataset or calc saved as "Shown": the rows the tile draws |
-| `data-export-all="name"` | optional: adds a Shown / All choice; All saves this dataset |
-| `data-export-name="…"` | optional: the file and sheet name; the default is the dataset name |
+| `data-export="name"` | the view, dataset or calc saved as "Shown": the rows the tile draws |
+| `data-export-all="name"` | optional: adds a Shown / All choice; All saves this view, dataset or calc |
+| `data-export-name="…"` | optional: the file and sheet name; the default is `name` |
 | `data-export-menu="none"` | no button: the page calls `dash.download` from its own control |
 
 The file is made in the browser from the rows the page already holds: CSV is UTF-8 with a BOM (Excel opens it

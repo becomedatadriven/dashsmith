@@ -183,6 +183,8 @@ Routing, owners and reminders go in `dashboard.yml`; the rest is in [docs/alerts
 
 <p align="center"><sub>The demo is <a href="https://github.com/becomedatadriven/dashsmith/tree/main/examples/demo">examples/demo</a>, exported to GitHub Pages every day with <code>dashsmith export</code> from the public datasets on play.clickhouse.com.</sub></p>
 
+<p align="center"><sub>A fourth dashboard, <b>US flight explorer</b> (<a href="https://github.com/becomedatadriven/dashsmith/tree/main/examples/demo/dashboards/travel/flight-explorer">travel/flight-explorer</a>), shows <code>serve: query</code>, a filter bar and views: a cube of 44,000 rows, year, airline and departure state filters with dependent options, and a table you can download. It runs under <code>dashsmith serve</code> in examples/demo and is not in the static copy, which leaves out dashboards with views or filters.</sub></p>
+
 ## From a claude.ai artifact
 
 A dashboard built as a claude.ai artifact moves over with its page unchanged. An artifact queries the warehouse with its author's connection every time it opens, so it stops when their

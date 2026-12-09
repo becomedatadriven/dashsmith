@@ -1,0 +1,27 @@
+title: US flight explorer
+description: On-time arrivals by month, airline and departure state, filtered on the server with views.
+owner: demo@example.com
+refresh: "0 6 * * *"
+
+datasets:
+  delays:
+    description: Scheduled, cancelled, operated and on-time flights and arrival delay minutes, per year, month, reporting airline and departure state, complete calendar years from 2015.
+    serve: query
+    stale_after_hours: 48
+  carriers:
+    description: One row per reporting airline with flights since 2015, with its first and last year of flights.
+    serve: query
+    stale_after_hours: 48
+
+filters:
+  year: {type: select, options: {view: years}, default: latest, label: Year}
+  carrier: {type: select, multiple: true, options: {view: carriers}, label: Airline}
+  state: {type: select, multiple: true, options: {view: states}, label: Departure state}
+
+views:
+  monthly:
+    description: On-time rate, mean arrival delay and flights per month of the chosen year and the year before.
+    max_rows: 100
+  by_carrier:
+    description: Flights, cancellations, on-time rate and mean arrival delay per airline in the chosen year.
+    max_rows: 100

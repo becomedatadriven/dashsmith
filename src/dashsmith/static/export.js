@@ -186,8 +186,11 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  // Downloads the rows of a dataset or calc: `rows: 'all'` takes `all` instead of `name`. A format other than
-  // csv or xlsx, or rows other than shown or all, throws.
+  // The rows of a view (the ones on show, for the current filter values), else of a dataset or calc.
+  const rowsOf = (name) => ((dash.manifest.views || []).includes(name) ? dash.view(name) : dash.data(name));
+
+  // Downloads the rows of a view, dataset or calc: `rows: 'all'` takes `all` instead of `name`. A format other
+  // than csv or xlsx, or rows other than shown or all, throws.
   function download(name, {format = 'csv', rows = 'shown', all, label} = {}) {
     if (format !== 'csv' && format !== 'xlsx') {
       throw new Error(`dash.download: format must be 'csv' or 'xlsx', not ${JSON.stringify(format)}`);
@@ -196,7 +199,7 @@
       throw new Error(`dash.download: rows must be 'shown' or 'all', not ${JSON.stringify(rows)}`);
     }
     const source = rows === 'all' && all ? all : name;
-    const result = dash.data(source);
+    const result = rowsOf(source);
     if (result.status !== 'ok') throw new Error(result.error || `${source} is ${result.status}`);
     const data = result.data || [];
     const file = fileName(dash.manifest.slug, label || name, format);
@@ -261,7 +264,7 @@
     const go = dialog.querySelector('[value="download"]');
     const choice = () => ({format: form.format.value, rows: form.rows.value});
     const update = () => {
-      const result = dash.data(choice().rows === 'all' && all ? all : name);
+      const result = rowsOf(choice().rows === 'all' && all ? all : name);
       if (result.status === 'ok') {
         const n = (result.data || []).length;
         count.textContent = n === 1 ? '1 row' : `${n.toLocaleString()} rows`;

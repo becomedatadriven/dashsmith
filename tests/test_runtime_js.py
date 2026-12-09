@@ -9,6 +9,7 @@ import pytest
 
 ROOT = Path(__file__).parent.parent
 DASH_JS = ROOT / "src" / "dashsmith" / "static" / "dash.js"
+EXPORT_JS = ROOT / "src" / "dashsmith" / "static" / "export.js"
 HARNESS = ROOT / "tests" / "js" / "harness.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -267,3 +268,21 @@ def test_a_filter_change_is_announced_to_the_page():
     """
     )
     assert out == ["?tab=b", "?tab=b&state=A"]
+
+
+def test_download_saves_the_rows_of_a_view():
+    out = run(
+        TREND
+        + f"""
+      const saved = [];
+      document.body = {{append() {{}}}}; document.documentElement.hasAttribute = () => false;
+      document.createElement = () => ({{click() {{ saved.push(this.download); }}, remove() {{}}}});
+      URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {{}};
+      load(); loadScript({json.dumps(str(EXPORT_JS))}); fireDOMContentLoaded();
+      resolve(0, {{status: 'ok', rows: [{{carrier: 'AA', flights: 3}}], truncated: false}});
+      await tick();
+      dash.download('trend', {{label: 'By carrier'}});
+      return saved.map((n) => n.slice(0, -'-2026-12-09.csv'.length));
+    """
+    )
+    assert out == ["x-by-carrier"]

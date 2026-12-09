@@ -7,6 +7,7 @@
 //   fetches                 every fetch: {url, signal}
 //   resolve(i, body, status = 200)  answers fetch i; an aborted fetch can still be answered
 //   tick()                  lets pending promises and animation frames run
+//   loadScript(path)        evaluates another static script, e.g. export.js after load()
 // and prints the JSON of what the body returns.
 const fs = require('fs');
 const vm = require('vm');
@@ -62,6 +63,7 @@ globalThis.getComputedStyle = () => ({getPropertyValue: () => ''});
 globalThis.tick = () => new Promise((done) => setTimeout(done, 5));
 
 globalThis.load = () => vm.runInThisContext(fs.readFileSync(dashPath, 'utf8'), {filename: dashPath});
+globalThis.loadScript = (path) => vm.runInThisContext(fs.readFileSync(path, 'utf8'), {filename: path});
 
 (async () => {
   const fn = new Function(`return (async () => {${body}})();`);

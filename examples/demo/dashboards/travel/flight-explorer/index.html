@@ -1,0 +1,256 @@
+<style>
+.fx { position: relative; max-width: 1400px; margin: 0 auto; }
+.fx .tag {
+  display: inline-block; margin: 0 0 10px; padding: 3px 8px; border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--cds-chart-1); border: 1px solid color-mix(in srgb, var(--cds-chart-1) 45%, transparent);
+}
+.fx h1 { margin: 0 0 6px; font-size: var(--cds-font-size-title); font-weight: 700; letter-spacing: -.015em; }
+.fx .lede { margin: 0 0 var(--cds-gap-lg); max-width: 82ch; color: var(--color-fg-muted); line-height: 1.5; }
+.fx .board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--color-border-line); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); overflow: hidden; margin-bottom: 24px; }
+.fx .cell { background: var(--color-panel); padding: 14px 16px; min-width: 0; }
+.fx .cell .k { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--color-fg-muted); }
+.fx .cell .v { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.fx .cell .s { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.fx .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--cds-gap-lg); align-items: start; }
+.fx .panel { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: 16px 18px 12px; min-width: 0; }
+.fx h2 { margin: 0 0 2px; font-size: var(--cds-font-size-heading); font-weight: 650; }
+.fx .sub { margin: 0 0 12px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.fx svg { display: block; overflow: visible; }
+.fx .axis text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+.fx .axis path, .fx .axis line { stroke: var(--cds-chart-axis); }
+.fx .grid line { stroke: var(--cds-chart-grid); }
+.fx .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 8px; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.fx .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.fx .loading { opacity: .55; transition: opacity .15s; }
+.fx .state { color: var(--color-fg-muted); padding: 24px 0; }
+.fx .state.err { color: var(--color-bad); }
+.fx .scroll { overflow-x: auto; }
+.fx table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+.fx th { text-align: right; font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--color-fg-muted); padding: 0 8px 8px; border-bottom: 1px solid var(--color-fg); white-space: nowrap; }
+.fx td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+.fx th.l, .fx td.l { text-align: left; }
+.fx td.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 600; }
+.fx td.code button { all: unset; cursor: pointer; border-bottom: 1px dotted var(--color-fg-muted); }
+.fx td.code button:focus-visible { outline: 2px solid var(--cds-chart-1); outline-offset: 2px; }
+.fx td .years { margin-left: 8px; font-family: var(--font-anthropic-sans); font-weight: 400; font-size: 11.5px; color: var(--color-fg-muted); }
+.fx td .bar { display: inline-block; height: 6px; border-radius: 3px; background: var(--cds-chart-1); vertical-align: middle; margin-right: 8px; }
+.fx .foot { margin-top: var(--cds-gap-lg); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); line-height: 1.55; max-width: 100ch; }
+.fx .tip {
+  position: absolute; z-index: 5; pointer-events: none; padding: 7px 10px; border-radius: 6px;
+  background: var(--cds-surface-popover); border: 1px solid var(--color-border-line); box-shadow: var(--cds-shadow-popover);
+  font-size: var(--cds-font-size-caption); white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 1.5;
+}
+.fx .tip[hidden] { display: none; }
+@media (max-width: 1100px) { .fx .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .fx .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .fx .cell { padding: 12px; }
+  .fx .cell .v { font-size: 21px; }
+  .fx .panel { padding: 14px 12px 10px; }
+  .fx .hide-sm { display: none; }
+  .fx th, .fx td { padding-left: 5px; padding-right: 5px; }
+  .fx td .years { display: block; margin-left: 0; }
+}
+</style>
+
+<div class="fx">
+  <span class="tag">serve: query · views · filters</span>
+  <h1>US flight explorer</h1>
+  <p class="lede">On-time arrivals of US domestic flights by month, reporting airline and departure state, from the
+    public <code>ontime</code> dataset on play.clickhouse.com. The rows stay on the server: each filter change runs two
+    small views on the stored cube, and the warehouse sees one query per dataset a day.</p>
+
+  <div class="board" data-draw="board"></div>
+
+  <div class="layout">
+    <section class="panel">
+      <h2 data-draw="monthly-title">On-time arrival rate per month</h2>
+      <p class="sub">Share of operated flights arriving less than 15 minutes after schedule, for the airlines and states
+        picked above.</p>
+      <div class="legend" data-draw="monthly-legend"></div>
+      <div data-draw="monthly"><div class="state">Loading…</div></div>
+    </section>
+    <section class="panel" data-export="by_carrier" data-export-name="Airlines">
+      <h2 data-draw="carriers-title">Airlines</h2>
+      <p class="sub">Busiest first. Select an airline code to filter the page to it.</p>
+      <div class="scroll" data-draw="by_carrier"><div class="state">Loading…</div></div>
+    </section>
+  </div>
+
+  <p class="foot">Operated flights exclude cancelled and diverted ones; the mean arrival delay counts early arrivals as
+    0 minutes. Airlines are the reporting airlines of the records, regional carriers included, by their codes. Months
+    are calendar months of the flight date, in local time at the departure airport.</p>
+  <div class="tip" hidden></div>
+</div>
+
+<script>
+const root = document.querySelector('.fx');
+const tip = root.querySelector('.tip');
+const pct1 = d3.format('.1%');
+const pct0 = d3.format('.0%');
+const num = d3.format(',');
+const mins = (v) => (v == null ? '–' : d3.format('.1f')(v) + ' min');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function showTip(event, html) {
+  tip.innerHTML = html; tip.hidden = false;
+  const box = root.getBoundingClientRect();
+  const w = tip.offsetWidth;
+  let left = event.clientX - box.left + 14;
+  if (left + w > box.width) left = event.clientX - box.left - w - 14;
+  tip.style.left = Math.max(0, left) + 'px';
+  tip.style.top = (event.clientY - box.top - tip.offsetHeight - 10) + 'px';
+}
+function hideTip() { tip.hidden = true; }
+
+// True when the element shows a state (first load, error, no rows) instead of the view's rows. While newer rows
+// load, the previous ones stay on screen, dimmed.
+function state(el, v) {
+  el.classList.toggle('loading', v.status === 'loading' && !!v.data);
+  if (v.status === 'error') {
+    const d = document.createElement('div'); d.className = 'state err'; d.textContent = 'Could not load: ' + v.error;
+    el.replaceChildren(d); return true;
+  }
+  if (!v.data) { el.innerHTML = '<div class="state">Loading…</div>'; return true; }
+  if (!v.data.length) { el.innerHTML = '<div class="state">No flights for these filters.</div>'; return true; }
+  return false;
+}
+
+// The year the views ran for: the latest year in the monthly rows.
+function chosenYear() {
+  const v = dash.view('monthly');
+  return v.data && v.data.length ? d3.max(v.data, (r) => r.year) : null;
+}
+
+// Flights, operated flights, on-time rate and mean delay of a set of monthly rows.
+function totals(rows) {
+  const operated = d3.sum(rows, (r) => r.operated);
+  return {
+    flights: d3.sum(rows, (r) => r.flights),
+    onTime: operated ? d3.sum(rows, (r) => r.on_time_rate * r.operated) / operated : null,
+    delay: operated ? d3.sum(rows, (r) => r.avg_delay_minutes * r.operated) / operated : null,
+  };
+}
+
+dash.draw('board', (el) => {
+  const v = dash.view('monthly');
+  if (state(el, v)) return;
+  const year = chosenYear();
+  const now = totals(v.data.filter((r) => r.year === year));
+  const prevRows = v.data.filter((r) => r.year === year - 1);
+  const before = prevRows.length ? totals(prevRows) : null;
+  const versus = (text) => (before ? `${text} on ${year - 1}` : 'no data for the year before');
+  const cells = [
+    [`Flights, ${year}`, num(now.flights), versus(before && d3.format('+.1%')(now.flights / before.flights - 1))],
+    [`On time, ${year}`, now.onTime == null ? '–' : pct1(now.onTime),
+      versus(before && before.onTime != null && now.onTime != null && d3.format('+.1f')((now.onTime - before.onTime) * 100) + ' pts')],
+    [`Mean arrival delay, ${year}`, mins(now.delay),
+      versus(before && before.delay != null && now.delay != null && d3.format('+.1f')(now.delay - before.delay) + ' min')],
+    ['Airlines', String((dash.view('by_carrier').data || []).length), `with flights in ${year}`],
+  ];
+  el.replaceChildren(...cells.map(([k, val, s]) => {
+    const d = document.createElement('div'); d.className = 'cell';
+    d.innerHTML = '<div class="k"></div><div class="v"></div><div class="s"></div>';
+    d.children[0].textContent = k; d.children[1].textContent = val; d.children[2].textContent = s;
+    return d;
+  }));
+});
+
+dash.draw('monthly-title', (el) => {
+  const year = chosenYear();
+  el.textContent = year ? `On-time arrival rate per month, ${year}` : 'On-time arrival rate per month';
+});
+
+const seriesColor = (i) => (i ? dash.colors[2] || dash.colors[1] : dash.colors[0]);
+
+dash.draw('monthly-legend', (el) => {
+  const year = chosenYear();
+  if (!year) { el.replaceChildren(); return; }
+  const prev = dash.view('monthly').data.some((r) => r.year === year - 1);
+  el.innerHTML = `<span><i style="background:${seriesColor(0)}"></i>${year}</span>` +
+    (prev ? `<span><i style="background:${seriesColor(1)}"></i>${year - 1}</span>` : '');
+});
+
+dash.draw('monthly', (el) => {
+  const v = dash.view('monthly');
+  if (state(el, v)) return;
+  el.replaceChildren();
+  const year = chosenYear();
+  const series = [year, year - 1]
+    .map((y, i) => ({year: y, color: seriesColor(i), rows: v.data.filter((r) => r.year === y && r.on_time_rate != null)}))
+    .filter((s) => s.rows.length);
+  const w = Math.max(260, el.clientWidth), h = w < 520 ? 240 : 300, m = {t: 14, r: 14, b: 26, l: 44};
+  const x = d3.scaleLinear().domain([1, 12]).range([m.l, w - m.r]);
+  const all = series.flatMap((s) => s.rows);
+  const lo = Math.max(0, Math.floor((d3.min(all, (r) => r.on_time_rate) - 0.03) * 20) / 20);
+  const hi = Math.min(1, Math.ceil((d3.max(all, (r) => r.on_time_rate) + 0.02) * 20) / 20);
+  const y = d3.scaleLinear().domain([lo, hi]).range([h - m.b, m.t]).nice(4);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h)
+    .attr('role', 'img').attr('aria-label', `On-time arrival rate per month, ${year}`);
+  svg.append('g').attr('class', 'grid').selectAll('line').data(y.ticks(4)).join('line')
+    .attr('x1', m.l).attr('x2', w - m.r).attr('y1', y).attr('y2', y);
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${h - m.b})`)
+    .call(d3.axisBottom(x).tickValues(w < 420 ? [1, 3, 5, 7, 9, 11] : d3.range(1, 13)).tickFormat((mo) => MONTHS[mo - 1]).tickSizeOuter(0));
+  svg.append('g').attr('class', 'axis').attr('transform', `translate(${m.l},0)`)
+    .call(d3.axisLeft(y).ticks(4).tickFormat(pct0).tickSize(0).tickPadding(8)).call((g) => g.select('.domain').remove());
+  // The year before first, so the chosen year draws on top.
+  for (const s of series.slice().reverse()) {
+    const main = s.year === year;
+    svg.append('path').datum(s.rows).attr('fill', 'none').attr('stroke', s.color)
+      .attr('stroke-width', main ? 2.25 : 1.75).attr('stroke-dasharray', main ? null : '5 4')
+      .attr('d', d3.line().x((r) => x(r.month)).y((r) => y(r.on_time_rate)));
+    if (main) {
+      svg.append('g').selectAll('circle').data(s.rows).join('circle')
+        .attr('cx', (r) => x(r.month)).attr('cy', (r) => y(r.on_time_rate)).attr('r', 3.5)
+        .attr('fill', 'var(--color-panel)').attr('stroke', s.color).attr('stroke-width', 2);
+    }
+  }
+  const step = (w - m.l - m.r) / 11;
+  const at = (yr, mo) => v.data.find((r) => r.year === yr && r.month === mo);
+  svg.append('g').selectAll('rect').data(d3.range(1, 13)).join('rect')
+    .attr('x', (mo) => x(mo) - step / 2).attr('width', step).attr('y', m.t).attr('height', h - m.t - m.b)
+    .attr('fill', 'transparent')
+    .on('pointerenter pointermove pointerdown', (event, mo) => {
+      const lines = series.map((s) => {
+        const r = at(s.year, mo);
+        return r && r.on_time_rate != null
+          ? `${s.year}: ${pct1(r.on_time_rate)} on time · ${num(r.flights)} flights · ${mins(r.avg_delay_minutes)}`
+          : `${s.year}: no flights`;
+      });
+      showTip(event, `<b>${MONTHS[mo - 1]}</b><br>${lines.join('<br>')}`);
+    })
+    .on('pointerleave', hideTip);
+});
+
+dash.draw('carriers-title', (el) => {
+  const year = chosenYear();
+  el.textContent = year ? `Airlines, ${year}` : 'Airlines';
+});
+
+dash.draw('by_carrier', (el) => {
+  const v = dash.view('by_carrier');
+  if (state(el, v)) return;
+  const most = d3.max(v.data, (r) => r.flights) || 1;
+  const table = document.createElement('table');
+  table.innerHTML = `<thead><tr><th class="l">Airline</th><th>Flights</th><th class="hide-sm">Cancelled</th>
+    <th>On time</th><th class="hide-sm">Mean delay</th></tr></thead><tbody></tbody>`;
+  const body = table.querySelector('tbody');
+  for (const r of v.data) {
+    const tr = document.createElement('tr');
+    const years = r.first_year === r.last_year ? String(r.first_year) : `${r.first_year}–${r.last_year}`;
+    tr.innerHTML = `<td class="l code"><button type="button"></button><span class="years"></span></td>
+      <td><span class="bar" style="width:${Math.max(2, Math.round(48 * r.flights / most))}px"></span>${num(r.flights)}</td>
+      <td class="hide-sm">${r.cancelled_rate == null ? '–' : pct1(r.cancelled_rate)}</td>
+      <td>${r.on_time_rate == null ? '–' : pct1(r.on_time_rate)}</td>
+      <td class="hide-sm">${mins(r.avg_delay_minutes)}</td>`;
+    const button = tr.querySelector('button');
+    button.textContent = r.carrier;
+    button.title = `Show ${r.carrier} only`;
+    button.addEventListener('click', () => dash.setParams({carrier: [r.carrier]}));
+    tr.querySelector('.years').textContent = `flights ${years}`;
+    body.append(tr);
+  }
+  el.replaceChildren(table);
+});
+</script>

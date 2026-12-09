@@ -3,12 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from dashsmith.config import Settings
+from dashsmith.config import Settings, load_settings
 from dashsmith.registry import DashboardError, Space, load_dashboard, load_spaces
 from dashsmith.validate import validate
 from tests.conftest import DEFAULT, SOURCES, load, load_root, write_alert, write_dashboard, write_space
 
 SCAFFOLD = Path(__file__).resolve().parent.parent / "src" / "dashsmith" / "scaffold" / "dashboards"
+DEMO = Path(__file__).resolve().parent.parent / "examples" / "demo" / "dashsmith.yml"
 
 
 def check(root: Path) -> int:
@@ -89,6 +90,12 @@ def test_scaffold_dashboards_are_valid():
         default_source="clickhouse",
         sources={"clickhouse": {"type": "clickhouse"}},
     )
+    assert validate(settings, []) == 0
+
+
+def test_demo_dashboards_are_valid():
+    settings = load_settings(DEMO, strict=False)
+    assert validate(settings, ["flight-explorer"]) == 0
     assert validate(settings, []) == 0
 
 

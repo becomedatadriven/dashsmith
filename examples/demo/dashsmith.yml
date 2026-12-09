@@ -1,5 +1,6 @@
-# A demo project: three dashboards on the public datasets of the ClickHouse playground (play.clickhouse.com).
-# It needs no credentials: `dashsmith serve` in this folder runs it as it is.
+# A demo project: four dashboards on the public datasets of the ClickHouse playground (play.clickhouse.com).
+# It needs no credentials: `dashsmith serve` in this folder runs it as it is. The flight explorer reads views,
+# so it runs under `dashsmith serve` only; `dashsmith export` leaves it out of the static copy.
 title: dashsmith demo
 repo_url: https://github.com/becomedatadriven/dashsmith
 theme: auto
