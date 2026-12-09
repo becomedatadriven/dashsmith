@@ -39,6 +39,7 @@
       {% if alert.owners %}<div><dt>Owners</dt><dd>{{ alert.owners | join(', ') }}</dd></div>{% endif %}
       <div><dt>Reminders</dt><dd>{% if alert.remind_every == 'never' %}never{% else %}every {{ alert.remind_every }}{% endif %}</dd></div>
       <div><dt>Last evaluated</dt><dd>{{ when(alert.last_evaluated_at) }}</dd></div>
+      {% if alert.source %}<div><dt>Source</dt><dd><a class="alert-source" href="{{ alert.source.url }}" target="_blank" rel="noopener">{{ alert.source.text }}</a></dd></div>{% endif %}
     </dl>
     {% if alert.error %}<p class="alert-error">{{ alert.error }}</p>{% endif %}
     {% for i in alert.instances %}

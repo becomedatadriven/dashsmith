@@ -318,6 +318,44 @@ def test_alert_is_loaded_with_its_routing(tmp_path):
     assert alert.check(rows=[]) == []
 
 
+def test_alert_records_where_its_check_is_defined(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    path = write_alert(folder, "over_budget", ALERT)
+    alert = load(folder).alerts["over_budget"]
+    assert alert.source_file == path.resolve()
+    assert alert.source_line == 4
+
+
+def test_alert_check_from_a_helper_points_at_the_helper(tmp_path):
+    folder = alert_dashboard(tmp_path, slug="alert-source-helper")
+    helper = write_alert(folder, "_rules", "\n\ndef check(rows):\n    return []\n")
+    write_alert(folder, "over_budget", 'INPUTS = ["rows"]\nfrom ._rules import check\n')
+    alert = load(folder).alerts["over_budget"]
+    assert alert.source_file == helper.resolve()
+    assert alert.source_line == 3
+
+
+def test_alert_check_without_source_lines_points_at_the_file(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    path = write_alert(
+        folder,
+        "over_budget",
+        """
+        import functools
+
+        INPUTS = ["rows"]
+
+        def _check(rows, limit):
+            return []
+
+        check = functools.partial(_check, limit=3)
+        """,
+    )
+    alert = load(folder).alerts["over_budget"]
+    assert alert.source_file == path.resolve()
+    assert alert.source_line is None
+
+
 def test_alert_defaults_and_now(tmp_path):
     folder = alert_dashboard(
         tmp_path, {"late": {"notify": ["local"]}, "quiet": {"notify": ["local"], "remind_every": "never"}}

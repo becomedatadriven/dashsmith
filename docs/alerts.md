@@ -133,6 +133,9 @@ when it last evaluated and its error, if any. Under each alert are its instances
 back to normal in the last 30 days, with their summary, values and acknowledgement; below, the dashboard's last
 50 messages. The bell in the dashboard's top bar opens it and shows how many instances are firing.
 
+With `repo_url` set in `dashsmith.yml`, each alert also has a **Source** link to the code of its `check`; see
+[Source links](#source-links).
+
 A firing instance that is not acknowledged has a form: write why, then **Acknowledge**. That posts
 `[ACKED] <title> — <key>` in the thread, with the last summary and a line
 `Acknowledged <date> <time> UTC by <who>: <reason>`, rewrites the thread's first message to it, and stops reminders until the instance is back to normal; `[FIRING]` and
@@ -144,6 +147,32 @@ starts unacknowledged.
   `anonymous`.
 - It applies to the episode firing when the form is sent. An instance that is no longer firing answers "Nothing
   to acknowledge".
+
+### Source links
+
+The link opens the file that defines `check`, at the line its definition starts:
+
+```
+<repo_url>/blob/<repo_ref>/<repo_dir>/<path>#L<line>
+```
+
+- `<path>` is the file's path from the folder holding `dashsmith.yml`. `repo_dir` says where that folder is in
+  the repository: for a project in `analytics/` of its repository, set `repo_dir: analytics`. Without it,
+  `dashsmith.yml` is taken to be at the repository's root.
+- `repo_ref` is the branch, tag or commit to open, `main` by default. The link shows the code on that ref, which
+  can differ from the code the app runs.
+- A `check` imported from a helper (`from ._rules import check`) links to the helper. A `check` with no source
+  lines of its own, such as a `functools.partial`, links to `alerts/<name>.py` without a line. A `check` defined
+  outside the project folder has no link.
+- The URL has GitHub's shape; GitHub Enterprise, Gitea and Forgejo use the same one. On another host, leave
+  `repo_url` unset or point it at a GitHub mirror.
+
+```yaml
+# dashsmith.yml
+repo_url: https://github.com/acme/data
+repo_ref: main          # optional; default main
+repo_dir: analytics     # optional; dashsmith.yml is analytics/dashsmith.yml in the repository
+```
 
 `GET /api/dashboards/<folder>/alerts` returns the same as JSON: per alert its `name`, `title`, `firing` count,
 `error` and `instances`.

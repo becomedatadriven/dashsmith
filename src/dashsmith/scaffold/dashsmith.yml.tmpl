@@ -1,7 +1,10 @@
 # dashsmith project file. Values may read the environment: ${VAR} or ${VAR:-default}.
 title: Dashboards
-# Optional: a link to this project's repository in the top bar.
+# Optional: a link to this project's repository in the top bar. With it, the alerts page links each alert to
+# its code at <repo_url>/blob/<repo_ref>/<repo_dir>/<file>#L<line> (GitHub's URL shape).
 repo_url: ""
+# repo_ref: main         # the branch, tag or commit those links open
+# repo_dir: analytics    # where this folder is in the repository, when it is not at the root
 
 dashboards_dir: dashboards
 cache_dir: .cache

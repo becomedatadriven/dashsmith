@@ -102,6 +102,10 @@ class Alert:
     owners: tuple[str, ...] = ()
     # The STILL FIRING cadence; None sends no reminders.
     remind_every: timedelta | None = timedelta(hours=24)
+    # The file that defines `check` and the line of its definition; None when `check` has no source lines
+    # (a functools.partial, a callable object), and the file is then alerts/<name>.py.
+    source_file: Path | None = None
+    source_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -265,6 +269,7 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
         now = inspect.signature(check).parameters.get("now")
     except (TypeError, ValueError):
         now = None
+    source_file, source_line = _source(check, path)
     return Alert(
         name=name,
         title=title.strip(),
@@ -274,7 +279,22 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
         notify=tuple(n.strip() for n in notify),
         owners=tuple(o.strip() for o in owners),
         remind_every=remind_every,
+        source_file=source_file,
+        source_line=source_line,
     )
+
+
+def _source(func: Callable, fallback: Path) -> tuple[Path, int | None]:
+    """The file that defines func and the line its definition starts on, or (fallback, None) when inspect finds
+    no source for it."""
+    try:
+        file = inspect.getsourcefile(func)
+        _, line = inspect.getsourcelines(func)
+    except (OSError, TypeError):
+        return fallback.resolve(), None
+    if not file:
+        return fallback.resolve(), None
+    return Path(file).resolve(), line
 
 
 def load_alerts(slug: str, folder: Path, entries: object, datasets: dict[str, Dataset]) -> dict[str, Alert]:

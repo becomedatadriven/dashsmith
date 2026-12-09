@@ -28,7 +28,7 @@ from dashsmith.auth import Auth
 from dashsmith.config import Settings
 from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, now_utc
-from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Dashboard, Space, load_all, load_spaces
+from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Alert, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
 from dashsmith.stores import DatasetMeta, StoreError, Stores, effective_stores, open_stores
 from dashsmith.views import ViewRunner
@@ -596,6 +596,7 @@ def create_app(
                     "notify": list(alert.notify),
                     "owners": list(alert.owners),
                     "remind_every": interval_text(alert.remind_every),
+                    "source": alert_source(alert),
                     "last_evaluated_at": meta["last_evaluated_at"],
                     "error": meta["error"],
                     "firing": len(firing),
@@ -604,6 +605,15 @@ def create_app(
                 }
             )
         return out
+
+    def alert_source(alert: Alert) -> dict | None:
+        """The link to the code of an alert's check in the project's repository, with its text (file name and
+        line), or None without repo_url or for a check defined outside the project folder."""
+        url = settings.source_url(alert.source_file, alert.source_line)
+        if not url:
+            return None
+        text = alert.source_file.name + (f":{alert.source_line}" if alert.source_line else "")
+        return {"url": url, "text": text}
 
     def firing_count(request: Request, dashboard: Dashboard) -> int:
         engine = alert_engine(request)

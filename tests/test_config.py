@@ -1,6 +1,6 @@
 import pytest
 
-from dashsmith.config import ConfigError, expand, load_settings
+from dashsmith.config import ConfigError, Settings, expand, load_settings
 
 
 def write(tmp_path, text):
@@ -142,3 +142,41 @@ def test_views_settings_are_read(tmp_path):
 def test_views_settings_are_checked(tmp_path, text, message):
     with pytest.raises(ConfigError, match=message):
         load_settings(write(tmp_path, text + "\n"))
+
+
+def test_repo_ref_and_dir_default_to_main_and_the_repo_root(tmp_path):
+    s = load_settings(write(tmp_path, "repo_url: https://github.com/acme/dash\n"))
+    assert s.repo_ref == "main"
+    assert s.repo_dir == ""
+
+
+def test_repo_ref_and_dir_are_read(tmp_path):
+    s = load_settings(write(tmp_path, "repo_ref: release/2026\nrepo_dir: /analytics/dashboards/\n"))
+    assert s.repo_ref == "release/2026"
+    assert s.repo_dir == "analytics/dashboards"
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("repo_ref: ''", "repo_ref must"),
+        ("repo_ref: has space", "repo_ref must"),
+        ("repo_ref: [main]", "repo_ref must"),
+        ("repo_dir: ../elsewhere", "repo_dir must"),
+        ("repo_dir: a/../../b", "repo_dir must"),
+        ("repo_dir: [a]", "repo_dir must"),
+    ],
+)
+def test_repo_ref_and_dir_are_checked(tmp_path, text, message):
+    with pytest.raises(ConfigError, match=message):
+        load_settings(write(tmp_path, text + "\n"))
+
+
+def test_source_url_of_a_file_in_the_project(tmp_path):
+    s = Settings(root=tmp_path, repo_url="https://github.com/acme/dash")
+    file = tmp_path / "dashboards" / "a b" / "alerts" / "x.py"
+    assert s.source_url(file, 7) == "https://github.com/acme/dash/blob/main/dashboards/a%20b/alerts/x.py#L7"
+    assert s.source_url(file, None) == "https://github.com/acme/dash/blob/main/dashboards/a%20b/alerts/x.py"
+    assert s.source_url(tmp_path.parent / "elsewhere.py", 1) == ""
+    assert s.source_url(None, None) == ""
+    assert Settings(root=tmp_path).source_url(file, 7) == ""

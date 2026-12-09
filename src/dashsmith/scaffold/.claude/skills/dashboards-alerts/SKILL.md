@@ -101,8 +101,9 @@ notifiers:
   `[RESOLVED]` are replies; the first message is rewritten to the latest status. In Slack the color bar is red
   while firing, grey once acknowledged, green when resolved, amber for `[ERROR]`.
 - `/d/<folder>/alerts/` (the bell in the dashboard's top bar) lists the dashboard's alerts, their instances,
-  pending deliveries and the last 50 messages. A firing instance is acknowledged there, with a reason; that
-  stops reminders until it resolves.
+  pending deliveries and the last 50 messages. With `repo_url` in `dashsmith.yml`, each alert links to the code
+  of its `check` on GitHub (`repo_ref` and `repo_dir` say which branch and where the project sits). A firing
+  instance is acknowledged there, with a reason; that stops reminders until it resolves.
 - A failed input (or a dataset it is built from), `check` raising, or a malformed result is an **error**: one
   `[ERROR]`, states frozen, one `[ERROR CLEARED]` when it evaluates again.
 
