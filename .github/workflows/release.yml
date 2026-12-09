@@ -11,10 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/safe-chain
       - run: uv sync --locked
+        env:
+          SAFE_CHAIN_LOGGING: verbose
       - run: uv run ruff check . && uv run pytest -q
       - name: Tag matches the package version
-        run: test "v$(uv run python -c 'import dashsmith; print(dashsmith.__version__)')" = "${GITHUB_REF_NAME}"
+        run: test "v$(.venv/bin/python -c 'import dashsmith; print(dashsmith.__version__)')" = "${GITHUB_REF_NAME}"
 
   pypi:
     needs: check
@@ -28,7 +33,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/safe-chain
+      # The build backend comes from PyPI through Safe Chain's proxy.
       - run: uv build
+        env:
+          SAFE_CHAIN_LOGGING: verbose
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   image:
@@ -61,8 +72,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Every release installs its dependencies afresh, so they are checked against today's malware list.
+          no-cache: true
 
   github-release:
     needs: [pypi, image]

@@ -1,0 +1,30 @@
+# Installs Aikido Safe Chain (https://github.com/AikidoSec/safe-chain) from a pinned release whose install
+# script is checked against its SHA-256; the script checks the binary's own SHA-256. The shims it adds to
+# GITHUB_PATH come before every directory added by earlier steps, so this action runs after astral-sh/setup-uv:
+# from the next step on, uv, uvx, pip and python run through Safe Chain's proxy, which blocks known malware and
+# package versions published less than 48 hours ago.
+name: Safe Chain
+description: Install Safe Chain and put its shims in front of uv and pip.
+runs:
+  using: composite
+  steps:
+    - name: Install Safe Chain
+      shell: bash
+      env:
+        SAFE_CHAIN_RELEASE: "1.5.31"
+        INSTALL_SCRIPT_SHA256: ab26b19f236e475fcde7d0c5ece39d981061c46babd02a31eb20ad016c86fb0b
+      run: |
+        set -euo pipefail
+        curl -fsSL "https://github.com/AikidoSec/safe-chain/releases/download/${SAFE_CHAIN_RELEASE}/install-safe-chain.sh" \
+          -o "$RUNNER_TEMP/install-safe-chain.sh"
+        echo "${INSTALL_SCRIPT_SHA256}  $RUNNER_TEMP/install-safe-chain.sh" | sha256sum -c -
+        sh "$RUNNER_TEMP/install-safe-chain.sh" --ci
+        rm "$RUNNER_TEMP/install-safe-chain.sh"
+    - name: Check uv runs through Safe Chain
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "uv on PATH, first one wins:"
+        which -a uv
+        test "$(command -v uv)" = "$HOME/.safe-chain/shims/uv"
+        uv safe-chain-verify
