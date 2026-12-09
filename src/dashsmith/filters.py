@@ -288,7 +288,7 @@ def resolve(
             types[f"{name}_from"] = types[f"{name}_to"] = ("date", False)
             continue
         if decl.type == "select":
-            opts = _static_options(decl) if decl.values is not None else options(name, dict(values))
+            opts = _static_options(decl) if decl.values is not None else options(name, {**values, **binds})
             option_lists[name] = opts
         else:
             opts = None
