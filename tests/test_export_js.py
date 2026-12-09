@@ -54,3 +54,24 @@ def test_xlsx_reads_back(tmp_path):
 def test_file_name():
     out = call('dashExport.fileName("sales", "Top Towns, 2025", "csv", new Date("2026-12-09T10:00:00Z"))')
     assert out == "sales-top-towns-2025-2026-12-09.csv"
+
+
+@pytest.mark.parametrize(
+    ("label", "title"),
+    [
+        ("Monthly revenue and costs, A&B", "Monthly revenue and costs, A&B"),
+        ("Revenue / month: Q1", "Revenue month Q1"),
+        ("'[]'", "Data"),
+    ],
+)
+def test_xlsx_sheet_name_is_valid(tmp_path, label, title):
+    openpyxl = pytest.importorskip("openpyxl")
+    data = call(f"Buffer.from(dashExport.xlsx([{{a: 1}}], {json.dumps(label)})).toString('base64')")
+    path = tmp_path / "out.xlsx"
+    path.write_bytes(base64.b64decode(data))
+    assert openpyxl.load_workbook(path).sheetnames == [title[:31]]
+
+
+def test_dates_are_iso_text():
+    out = call("dashExport.csv([{d: new Date(Date.UTC(2026, 11, 9, 10))}, {d: new Date(NaN)}])")
+    assert out == "﻿d\r\n2026-12-09T10:00:00.000Z\r\n\r\n"

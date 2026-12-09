@@ -1,5 +1,6 @@
 // "Download data" for elements marked with data-export: CSV and XLSX files made in the browser from rows the
-// page already has. window.dashExport holds the writers; the menu and dialog attach to the page through it.
+// page already has. window.dashExport holds the writers; dash.download saves a file, and the menu and dialog
+// attach after every draw through dash.onData.
 (function () {
   // Columns in the first row's key order, then keys first seen in later rows.
   function columns(rows) {
@@ -11,6 +12,7 @@
   // A value as text: null and undefined are empty, objects and arrays are JSON.
   function text(value) {
     if (value === null || value === undefined) return '';
+    if (value instanceof Date) return isNaN(value) ? '' : value.toISOString();
     if (typeof value === 'object') return JSON.stringify(value);
     return String(value);
   }
@@ -132,12 +134,19 @@
         + `<Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
       ['xl/workbook.xml', head
         + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${rel}">`
-        + `<sheets><sheet name="${xml(sheetName).slice(0, 31)}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+        + `<sheets><sheet name="${xml(sheetTitle(sheetName))}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
       ['xl/_rels/workbook.xml.rels', head
         + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         + `<Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
       ['xl/worksheets/sheet1.xml', sheetXml(rows)],
     ]);
+  }
+
+  // A sheet name Excel accepts: none of / \\ ? * [ ] :, no apostrophe at either end, at most 31 characters.
+  function sheetTitle(name) {
+    const clean = String(name).replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim()
+      .replace(/^'+|'+$/g, '').trim();
+    return [...clean].slice(0, 31).join('').trim() || 'Data';
   }
 
   // <dashboard>-<export name>-<YYYY-MM-DD>.<ext>, the name lowercased with runs of other characters as '-'.
@@ -180,6 +189,8 @@
   dash.download = download;
 
   let dialog = null;
+  // The open dialog's row count and Download button follow the data as it loads.
+  let refreshDialog = null;
 
   function openDialog(el) {
     const name = el.dataset.export;
@@ -189,6 +200,7 @@
       dialog = document.createElement('dialog');
       dialog.className = 'export-dialog';
       dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+      dialog.addEventListener('close', () => { refreshDialog = null; });
       document.body.append(dialog);
     }
     dialog.innerHTML = `
@@ -235,6 +247,7 @@
         count.textContent = String(err.message || err);
       }
     });
+    refreshDialog = update;
     update();
     dialog.showModal();
   }
@@ -244,6 +257,8 @@
   }
   document.addEventListener('click', (e) => { if (!e.target.closest('[data-export-ui]')) closeMenus(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
+  window.addEventListener('resize', closeMenus);
+  window.addEventListener('scroll', closeMenus, true);
 
   // One ⋯ button per data-export element; a draw that clears the element loses it, so this runs after every draw.
   function attach() {
@@ -262,7 +277,7 @@
       button.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15" cy="10" r="1.6"/></svg>';
       button.addEventListener('click', (e) => {
         e.stopPropagation();
-        const open = el.querySelector(':scope > .export-pop');
+        const open = [...document.querySelectorAll('.export-pop')].some((m) => m.owner === el);
         closeMenus();
         if (open) return;
         const pop = document.createElement('div');
@@ -275,12 +290,18 @@
         item.textContent = 'Download data';
         item.addEventListener('click', () => { closeMenus(); openDialog(el); });
         pop.append(item);
-        el.append(pop);
+        // The menu lives on <body>, placed under the button, so a draw that clears the element leaves it open.
+        const at = button.getBoundingClientRect();
+        pop.owner = el;
+        pop.style.top = `${at.bottom + 4}px`;
+        pop.style.right = `${document.documentElement.clientWidth - at.right}px`;
+        document.body.append(pop);
         item.focus();
       });
       el.append(button);
     });
   }
   dash.onData(attach);
+  dash.onData(() => { if (refreshDialog) refreshDialog(); });
   document.addEventListener('DOMContentLoaded', attach);
 })();

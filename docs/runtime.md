@@ -46,7 +46,7 @@ on an error and with no rows.
 
 To make "Shown" match the screen when the page filters, filter in a `dash.calc` and point `data-export` at the
 calc, not at the dataset a draw function filters inside itself. A space with `export: false` in `access.yml` shows
-no button (see [docs/spaces.md](spaces.md)).
+no ⋯ button; a page's own control that calls `dash.download` still works there (see [docs/spaces.md](spaces.md)).
 
 ## Styling
 
