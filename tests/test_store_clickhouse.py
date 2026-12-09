@@ -86,7 +86,7 @@ def test_create_table_sql():
     create = [sql for sql in server.statements() if sql.startswith("CREATE TABLE `cache`")]
     assert create == [
         f"CREATE TABLE `cache`.`demo__t__staging` (`{ROW_ORDINAL}` UInt64, `i` Nullable(Int64), "
-        "`s` Nullable(String), `d` Nullable(Date), `j` Nullable(String)) "
+        "`s` Nullable(String), `d` Nullable(Date32), `j` Nullable(String)) "
         f"ENGINE = MergeTree ORDER BY `{ROW_ORDINAL}`"
     ]
 
@@ -322,6 +322,13 @@ def test_clickhouse_failed_replace_keeps_previous_rows(ch_store):
     assert second.version == 2 and second.error is None
     assert ch_store.rows("demo", "t") == [{"x": 3}, {"x": 4}]
     assert tables(ch_store) == ["_dashsmith_datasets", "demo__t"]
+
+
+def test_clickhouse_dates_outside_1970_to_2149_read_back_as_written(ch_store):
+    rows = [{"d": "1900-01-01"}, {"d": "1950-01-01"}, {"d": "2200-06-01"}, {"d": "2299-12-31"}]
+    meta = replace(ch_store, [rows])
+    assert {c.name: c.type for c in meta.columns} == {"d": "date"}
+    assert ch_store.rows("demo", "t") == rows
 
 
 def test_clickhouse_empty_result_drops_the_table(ch_store):

@@ -42,12 +42,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # A column whose values are all null so far has type None and is stored as String. JSON is stored as its text.
+# Dates are Date32, which holds every date the store types as one (1900-2299); Date holds only 1970-2149.
 SQL_TYPES: dict[ColumnType | None, str] = {
     "bool": "Bool",
     "int": "Int64",
     "float": "Float64",
     "string": "String",
-    "date": "Date",
+    "date": "Date32",
     "json": "String",
     None: "String",
 }
