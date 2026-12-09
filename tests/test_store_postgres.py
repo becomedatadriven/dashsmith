@@ -108,7 +108,8 @@ def pg_store(tmp_path):
 
     admin.execute(f"CREATE SCHEMA {schema}")
     options = {"dsn": dsn, "schema": schema}
-    store = PostgresStore.from_config("pg", options, root=tmp_path, cache_dir=tmp_path)
+    # A name of its own, so the test can find this store's connections by application_name.
+    store = PostgresStore.from_config(f"pg-{schema[-8:]}", options, root=tmp_path, cache_dir=tmp_path)
     store.run_admin = run
     store.test_options = options
     try:
@@ -390,18 +391,50 @@ def test_postgres_non_finite_floats_in_json_are_null_whichever_batch_widens(pg_s
 
 
 def terminate_store_connections(store) -> None:
-    """Close every other client connection to the test database from the server side, as a restart or a pooler
-    timeout does."""
-    others = (
-        "FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend' "
-        "AND pid <> pg_backend_pid()"
-    )
-    assert store.run_admin(f"SELECT pg_terminate_backend(pid) {others}")
+    """Close the store's own connections from the server side, as a restart or a pooler timeout does. They are
+    found by the application_name every connection of the store carries, which names the store."""
+    mine = f"FROM pg_stat_activity WHERE application_name = 'dashsmith:store/{store.name}'"
+    assert store.run_admin(f"SELECT pg_terminate_backend(pid) {mine}")
     for _ in range(100):
-        if not store.run_admin(f"SELECT 1 {others}"):
+        if not store.run_admin(f"SELECT 1 {mine}"):
             return
         time.sleep(0.02)
     raise AssertionError("the store's connections are still open")
+
+
+def test_postgres_store_connections_carry_its_name(pg_store):
+    pg_store.meta("demo", "t")
+    name = f"dashsmith:store/{pg_store.name}"
+    assert pg_store.run_admin(f"SELECT count(*) FROM pg_stat_activity WHERE application_name = '{name}'")[0][0] >= 2
+
+
+def test_postgres_read_reconnects_when_every_idle_reader_is_closed(pg_store):
+    replace(pg_store, [[{"x": 1}]])
+    with pg_store._reader(), pg_store._reader(), pg_store._reader():
+        pass
+    assert len(pg_store._idle) == 3
+    terminate_store_connections(pg_store)
+    assert pg_store.rows("demo", "t") == [{"x": 1}]
+
+
+def test_postgres_write_is_not_retried_once_commit_was_sent(pg_store):
+    import psycopg
+
+    replace(pg_store, [[{"x": 1}]])
+    conn = pg_store._writer
+    commit = conn.commit
+
+    def commit_then_lose_the_connection():
+        commit()
+        conn.pgconn.finish()
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    conn.commit = commit_then_lose_the_connection
+    meta = pg_store.meta("demo", "t")
+    with pytest.raises(StoreError, match="server closed the connection unexpectedly"):
+        pg_store.restore("demo", "t", meta, None)
+    assert pg_store.meta("demo", "t").version == 2
+    assert pg_store.rows("demo", "t") == [{"x": 1}]
 
 
 def test_postgres_reads_and_writes_reconnect_after_the_server_closed_the_connection(pg_store):

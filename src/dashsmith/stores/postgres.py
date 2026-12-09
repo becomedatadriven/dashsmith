@@ -255,11 +255,13 @@ class PostgresStore(Store):
     def _transaction(self, work, may_retry=lambda: True) -> Any:
         """`work(cursor)` in one transaction on the writer connection, committed when it returns and rolled back
         when it raises. A connection the server has closed (a restart, a failover, a pooler's idle timeout) is
-        opened again and `work` run once more, when `may_retry()` says it can be. The transaction never times out
-        while idle, so a source pausing between batches does not end it. Called with the writer lock held."""
+        opened again and `work` run once more, when `may_retry()` says it can be and the COMMIT was not sent: a
+        connection lost during COMMIT leaves unknown whether it committed. The transaction never times out while
+        idle, so a source pausing between batches does not end it. Called with the writer lock held."""
         for attempt in range(2):
+            committing = False
             if self._writer is None or self._writer.closed:
-                self._writer = connect(self.conninfo, self.params)
+                self._writer = self._connect()
             conn = self._writer
             try:
                 with conn.cursor() as cur:
@@ -270,6 +272,7 @@ class PostgresStore(Store):
                         idle_in_transaction_session_timeout="0",
                     )
                     result = work(cur)
+                committing = True
                 conn.commit()
                 return result
             except BaseException as exc:
@@ -278,10 +281,15 @@ class PostgresStore(Store):
                 broken = conn.broken
                 if broken:
                     self._close_writer()
-                if attempt == 0 and broken and isinstance(exc, self._psycopg.OperationalError) and may_retry():
+                retry = attempt == 0 and broken and not committing and may_retry()
+                if retry and isinstance(exc, self._psycopg.OperationalError):
                     continue
                 raise
         raise AssertionError("unreachable")  # pragma: no cover
+
+    def _connect(self) -> Any:
+        """A new connection of the store's own, named `dashsmith:store/<name>` in pg_stat_activity."""
+        return connect(self.conninfo, self.params, application_name=f"dashsmith:store/{self.name}"[:63])
 
     def _close_writer(self) -> None:
         if self._writer is not None:
@@ -295,7 +303,7 @@ class PostgresStore(Store):
         with self._idle_lock:
             conn = self._idle.pop() if self._idle else None
         if conn is None or conn.closed:
-            conn = connect(self.conninfo, self.params)
+            conn = self._connect()
             conn.read_only = True
         try:
             yield conn
@@ -353,9 +361,11 @@ class PostgresStore(Store):
                 with self._reader() as conn:
                     return self._snapshot_on(conn, slug, dataset, with_rows=with_rows)
             except self._psycopg.OperationalError as exc:
-                # A pooled connection the server has closed fails its first statement: read again, once, on a
-                # new one.
+                # A pooled connection the server has closed fails its first statement. The other idle ones were
+                # most likely closed with it (a restart, a failover): drop them all and read again, once, on a new
+                # connection.
                 if attempt == 0 and conn is not None and conn.broken:
+                    self._drop_idle()
                     continue
                 raise StoreError(f"dataset '{slug}/{dataset}' could not be read: {str(exc).strip()}") from exc
             except self._psycopg.Error as exc:
@@ -574,12 +584,16 @@ class PostgresStore(Store):
             except self._psycopg.Error as exc:
                 raise StoreError(f"dataset '{slug}/{dataset}' could not be dropped: {str(exc).strip()}") from exc
 
-    def close(self) -> None:
-        """Close the connections once a write in progress has finished."""
-        with self._lock:
-            self._close_writer()
+    def _drop_idle(self) -> None:
+        """Close every idle reading connection."""
         with self._idle_lock:
             idle, self._idle = self._idle, []
         for conn in idle:
             with contextlib.suppress(Exception):
                 conn.close()
+
+    def close(self) -> None:
+        """Close the connections once a write in progress has finished."""
+        with self._lock:
+            self._close_writer()
+        self._drop_idle()
