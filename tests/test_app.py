@@ -202,6 +202,7 @@ def test_filter_bar_is_rendered_only_with_filters(tmp_path):
     assert "/static/filters.js" not in plain
     assert 'id="dash-filters"' in filtered
     assert "Supplier name" in filtered
+    assert 'class="filter-toggle' in filtered
     assert filtered.index('id="dash-filters"') < filtered.index('<main class="page">')
     assert filtered.index("/static/dash.js") < filtered.index("/static/filters.js")
 

@@ -234,8 +234,8 @@ def test_filters_endpoint_gives_values_and_options(tmp_path):
     assert list(by_name) == ["state", "year", "supplier", "period"]
     assert by_name["state"]["value"] == ["N"]
     assert [o["value"] for o in by_name["state"]["options"]] == ["C", "N", "S"]
-    assert by_name["year"]["value"] == 2026
-    assert [o["value"] for o in by_name["year"]["options"]] == [2025, 2026]
+    assert by_name["year"]["value"] == "2026"
+    assert [o["value"] for o in by_name["year"]["options"]] == ["2025", "2026"]
     assert by_name["supplier"]["options"] is None
     assert by_name["period"]["value"] == "2026-01-01..2026-02-01"
 

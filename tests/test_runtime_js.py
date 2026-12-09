@@ -91,18 +91,89 @@ def test_params_returns_a_list_for_a_multiple_filter():
     assert out == [{"state": ["A", "B"], "year": "2026", "tab": "t"}, []]
 
 
-def test_set_params_writes_repeated_keys_and_drops_empty_lists():
+def test_set_params_writes_repeated_keys_for_a_multiple_filter():
     out = run(
         TREND
         + """
       location.search = '?tab=t'; load();
       dash.setParams({state: ['A', 'B'], year: '2025'});
       const written = location.search;
-      dash.setParams({state: [], year: null});
+      dash.setParams({state: null, year: null});
       return [written, location.search];
     """
     )
     assert out == ["?tab=t&state=A&state=B&year=2025", "?tab=t"]
+
+
+def test_an_empty_list_is_written_as_an_empty_key_and_read_as_no_values():
+    out = run(
+        TREND
+        + """
+      load();
+      dash.setParams({state: []});
+      return [location.search, dash.params().state];
+    """
+    )
+    assert out == ["?state=", []]
+
+
+def test_an_array_under_an_undeclared_key_is_one_comma_joined_value():
+    out = run(
+        TREND
+        + """
+      load();
+      dash.setParams({tags: ['a,b', 'c']});
+      return [location.search, dash.params().tags];
+    """
+    )
+    assert out == ["?tags=a%2Cb%2Cc", "a,b,c"]
+
+
+def test_a_delayed_change_applies_once_after_the_last_call():
+    out = run(
+        TREND
+        + """
+      load(); fireDOMContentLoaded();
+      dash.setParams({state: ['A']}, {delay: 100});
+      await new Promise((d) => setTimeout(d, 60));
+      dash.setParams({state: ['A', 'B']}, {delay: 100});
+      await new Promise((d) => setTimeout(d, 60));
+      const during = [location.search, fetches.length];
+      await new Promise((d) => setTimeout(d, 80));
+      return [during, location.search, fetches.map((f) => f.url)];
+    """
+    )
+    assert out == [
+        ["", 1],
+        "?state=A&state=B",
+        ["/api/dashboards/x/views/trend", "/api/dashboards/x/views/trend?state=A&state=B"],
+    ]
+
+
+def test_an_immediate_change_applies_a_delayed_one_with_it():
+    out = run(
+        TREND
+        + """
+      load(); fireDOMContentLoaded();
+      dash.setParams({state: ['A']}, {delay: 400});
+      dash.setParams({});
+      const now = location.search;
+      await new Promise((d) => setTimeout(d, 450));
+      return [now, fetches.length];
+    """
+    )
+    assert out == ["?state=A", 2]
+
+
+def test_a_change_before_the_page_loads_fetches_each_view_once():
+    out = run(
+        TREND
+        + """
+      load(); dash.setParams({state: ['A']}); fireDOMContentLoaded();
+      return fetches.map((f) => f.url);
+    """
+    )
+    assert out == ["/api/dashboards/x/views/trend?state=A"]
 
 
 def test_a_change_outside_the_filters_does_not_refetch_views():

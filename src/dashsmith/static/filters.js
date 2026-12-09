@@ -11,6 +11,8 @@
   const SEARCH_ABOVE = 10;
   const SHOWN = 200;
   const DEBOUNCE_MS = 300;
+  // Ticks in a multi-select apply this long after the last one, or when its popover closes.
+  const TICK_MS = 400;
   const PRESETS = [
     ['last_7_days', 'Last 7 days'], ['last_30_days', 'Last 30 days'], ['last_90_days', 'Last 90 days'],
     ['last_12_months', 'Last 12 months'], ['this_month', 'This month'], ['last_month', 'Last month'],
@@ -38,8 +40,8 @@
     return out.toString();
   }
 
-  function set(name, value) {
-    dash.setParams({[name]: value});
+  function set(name, value, delay = 0) {
+    dash.setParams({[name]: value}, {delay});
   }
 
   // text and number: typing settles for DEBOUNCE_MS before the URL changes; Enter applies at once.
@@ -126,7 +128,10 @@
     let options = [];
     let unavailable = false;
     let selected = [];
+    // Ticks not applied yet: the server's answer for the URL as it stands does not undo them.
+    let ticking = false;
     let pop = null;
+    window.addEventListener('dashsmith:params', () => { ticking = false; });
 
     const labelOf = (v) => {
       const o = options.find((x) => x.key === v);
@@ -143,7 +148,8 @@
     function choose(key) {
       if (multiple) {
         selected = selected.includes(key) ? selected.filter((v) => v !== key) : [...selected, key];
-        set(name, selected);
+        ticking = true;
+        set(name, selected, TICK_MS);
       } else {
         selected = [key];
         set(name, key);
@@ -154,6 +160,8 @@
     }
 
     function clear() {
+      // Clear disables itself: focus moves back to the list first, so the popover stays open.
+      if (pop) pop.focus();
       selected = [];
       set(name, multiple ? [] : null);
       showSelection();
@@ -172,9 +180,11 @@
         'aria-label': `Search ${box.querySelector('.filter-label').textContent}`,
       }) : null;
       const more = el('p', {class: 'filter-more', hidden: true});
-      const clearBtn = el('button', {type: 'button', class: 'pill-btn', text: 'Clear'});
+      // Clear empties a multi-select (everything); a single select always holds a value or its default.
+      const clearBtn = multiple ? el('button', {type: 'button', class: 'pill-btn', text: 'Clear'}) : null;
       const node = el('div', {class: 'filter-pop'}, [
-        ...(search ? [search] : []), list, more, el('div', {class: 'filter-pop-actions'}, [clearBtn]),
+        ...(search ? [search] : []), list, more,
+        ...(clearBtn ? [el('div', {class: 'filter-pop-actions'}, [clearBtn])] : []),
       ]);
       const owner = search || list;
       let shown = [];
@@ -197,7 +207,7 @@
         list.querySelectorAll('li').forEach((li) => {
           li.setAttribute('aria-selected', String(selected.includes(shown[+li.dataset.i].key)));
         });
-        clearBtn.disabled = !selected.length;
+        if (clearBtn) clearBtn.disabled = !selected.length;
       }
       function move(i) {
         const items = list.children;
@@ -216,7 +226,7 @@
       });
       node.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { e.preventDefault(); close(true); return; }
-        if (e.target === clearBtn) return;
+        if (clearBtn && e.target === clearBtn) return;
         if (e.key === 'ArrowDown') { e.preventDefault(); move(active + 1); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); move(active - 1); }
         else if (e.key === 'Home' && e.target === list) { e.preventDefault(); move(0); }
@@ -227,13 +237,13 @@
         }
       });
       if (search) search.addEventListener('input', render);
-      clearBtn.addEventListener('click', clear);
+      if (clearBtn) clearBtn.addEventListener('click', clear);
       node.addEventListener('focusout', (e) => {
         if (!node.contains(e.relatedTarget) && e.relatedTarget !== button) close(false);
       });
 
       document.body.append(node);
-      pop = {node, render, mark, place: () => place(node)};
+      pop = {node, render, mark, place: () => place(node), focus: () => owner.focus()};
       button.setAttribute('aria-expanded', 'true');
       render();
       place(node);
@@ -262,6 +272,8 @@
       pop = null;
       node.remove();
       button.setAttribute('aria-expanded', 'false');
+      // Closing applies the ticks at once.
+      if (ticking) dash.setParams({});
       if (refocus) button.focus();
     }
 
@@ -286,7 +298,7 @@
         const changed = JSON.stringify(next.map((o) => [o.key, o.label])) !== JSON.stringify(options.map((o) => [o.key, o.label]));
         options = next;
         const value = f.value === null || f.value === undefined ? [] : [].concat(f.value);
-        selected = value.map(String);
+        if (!ticking) selected = value.map(String);
         button.disabled = unavailable;
         showSelection();
         if (!pop) return;
@@ -296,6 +308,30 @@
       },
     };
   }
+
+  // On a phone the bar folds behind a Filters button that counts the filters set away from their default.
+  const toggle = bar.querySelector('.filter-toggle');
+  const count = bar.querySelector('.filter-count');
+  toggle.addEventListener('click', () => {
+    const open = !bar.classList.contains('open');
+    bar.classList.toggle('open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+  });
+  function showCount() {
+    const q = new URLSearchParams(location.search);
+    let n = 0;
+    bar.querySelectorAll('.filter').forEach((box) => {
+      const values = q.getAll(box.dataset.filter);
+      if (!values.length) return;
+      // An empty multi-select key is a change only from a default.
+      if (values.every((v) => v === '') && !('hasDefault' in box.dataset)) return;
+      n += 1;
+    });
+    count.textContent = n ? String(n) : '';
+    count.hidden = !n;
+    toggle.title = n ? `${n} ${n === 1 ? 'filter' : 'filters'} set` : '';
+  }
+  showCount();
 
   bar.querySelectorAll('.filter').forEach((box) => {
     const {filter: name, type} = box.dataset;
@@ -316,7 +352,8 @@
       if (f.multiple) {
         const given = [].concat(now[f.name]);
         const kept = given.filter((v) => accepted.includes(v));
-        if (kept.length !== given.length) next[f.name] = kept;
+        // With none left the key goes, and the default applies, as the server already did for this answer.
+        if (kept.length !== given.length) next[f.name] = kept.length ? kept : null;
       } else if (!accepted.includes(String(now[f.name]))) {
         next[f.name] = null;
       }
@@ -353,7 +390,7 @@
     reconcile(body);
   }
 
-  window.addEventListener('dashsmith:params', () => refresh(false));
+  window.addEventListener('dashsmith:params', () => { showCount(); refresh(false); });
   // After a refresh of the dashboard's data the options views may answer differently.
   window.addEventListener('dashsmith:reload', () => refresh(true));
   refresh(false);

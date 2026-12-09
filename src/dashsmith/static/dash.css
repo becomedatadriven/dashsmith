@@ -434,10 +434,17 @@ kbd {
 
 /* Filter bar: the filters declared in dashboard.yml, above the page; one control per row on a phone. */
 .filter-bar {
-  display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cds-gap-md) var(--cds-gap-lg);
   padding: var(--cds-gap-md) 24px; border-bottom: 1px solid var(--color-border-line);
   font-size: var(--cds-font-size-body); color: var(--color-fg);
 }
+.filter-bar .filter-body { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cds-gap-md) var(--cds-gap-lg); }
+.filter-bar .filter-toggle { display: none; align-items: center; gap: var(--cds-gap-sm); -webkit-tap-highlight-color: transparent; }
+.filter-bar .filter-count {
+  min-width: 18px; padding: 0 5px; border-radius: 999px; text-align: center;
+  font-size: var(--cds-font-size-caption); line-height: 18px; background: var(--color-accent); color: var(--color-panel);
+}
+.filter-bar .filter-count[hidden] { display: none; }
+.filter-bar .filter-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 .filter-bar .filter { display: grid; gap: var(--cds-gap-xs); min-width: 0; }
 .filter-bar .filter-label {
   font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); font-weight: var(--cds-font-weight-medium);
@@ -505,7 +512,12 @@ kbd {
 .filter-pop .pill-btn:disabled { opacity: 0.45; }
 @media (max-width: 760px) { .filter-bar { padding: var(--cds-gap-md) 16px; } }
 @media (max-width: 640px) {
-  .filter-bar { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .filter-bar { padding-top: var(--cds-gap-sm); padding-bottom: var(--cds-gap-sm); }
+  .filter-bar .filter-toggle { display: inline-flex; }
+  .filter-bar .filter-body { display: none; }
+  .filter-bar.open .filter-body {
+    display: grid; grid-template-columns: minmax(0, 1fr); padding-top: var(--cds-gap-md);
+  }
   .filter-bar .filter-select, .filter-bar input.filter-input[type="search"],
   .filter-bar input.filter-input[type="number"], .filter-bar select.filter-input { width: 100%; max-width: none; }
   .filter-bar .filter-dates { flex: 1 1 100%; }

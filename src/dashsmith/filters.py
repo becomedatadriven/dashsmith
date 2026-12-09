@@ -246,26 +246,39 @@ class FilterValues:
         return json.dumps(flat, sort_keys=True, default=_json_default, separators=(",", ":"))
 
     def public(self) -> list[dict]:
-        """What the filter endpoint returns for each filter, in declaration order."""
+        """What the filter endpoint returns for each filter, in declaration order. Values and option values are
+        text, as the URL carries them, so an id beyond a JavaScript number's precision reaches the page intact; an
+        option whose value is null is left out."""
         out = []
         for name, decl in self.decls.items():
             options = self.options.get(name)
+            value = self.values[name]
             out.append(
                 {
                     "name": name,
                     "type": decl.type,
                     "multiple": decl.multiple,
                     "label": decl.label or name,
-                    "value": json.loads(json.dumps(self.values[name], default=_json_default)),
+                    "value": [_text(v) for v in value] if isinstance(value, list) else _text(value),
                     "options": None
                     if options is None
-                    else [
-                        {"value": json.loads(json.dumps(o.value, default=_json_default)), "label": o.label}
-                        for o in options
-                    ],
+                    else [{"value": _text(o.value), "label": o.label} for o in options if o.value is not None],
                 }
             )
         return out
+
+
+def _text(value: Any) -> str | None:
+    """A value as the URL query writes it."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
 
 
 def _json_default(value: Any) -> str:
@@ -358,6 +371,9 @@ def _parse(given: list[str], decl: FilterDecl, vtype: ValueType, allowed: list[A
     if not given:
         return None
     if decl.multiple:
+        # The key present with only empty values (`state=`) is an explicit empty selection: everything.
+        if all(text == "" for text in given):
+            return []
         if len(given) > MAX_VALUES:
             return None
         out: list[Any] = []

@@ -267,3 +267,32 @@ def test_options_get_the_types_of_the_earlier_binds():
     }
     resolve(decls, [], opts, TODAY)
     assert seen[1] == {"period_from": ("date", False), "period_to": ("date", False), "year": ("int", False)}
+
+
+def test_public_gives_option_and_filter_values_as_text():
+    big = 2**53 + 1
+    decls = {
+        "id": FilterDecl("id", "select", multiple=True, options_view="ids"),
+        "one": FilterDecl("one", "select", options_view="ids", default="latest"),
+        "n": FilterDecl("n", "number", value="int"),
+    }
+    ids = lambda name, so_far: OptionList(  # noqa: E731
+        [Option(big, "big"), Option(2**63 - 1, None), Option(None, "nothing"), Option(7, "seven")], "int"
+    )
+    out = resolve(decls, [("id", str(big)), ("n", str(big))], ids, TODAY).public()
+    assert out[0]["value"] == [str(big)]
+    assert out[0]["options"] == [
+        {"value": str(big), "label": "big"},
+        {"value": str(2**63 - 1), "label": None},
+        {"value": "7", "label": "seven"},
+    ]
+    assert out[1]["value"] == str(2**63 - 1)
+    assert out[2]["value"] == str(big)
+
+
+def test_an_empty_multi_select_key_means_everything_even_with_a_default():
+    decls = {"s": FilterDecl("s", "select", multiple=True, values=("a", "b"), default=["a"])}
+    assert resolve(decls, [("s", "")], NO_OPTIONS, TODAY).values == {"s": []}
+    assert resolve(decls, [], NO_OPTIONS, TODAY).values == {"s": ["a"]}
+    assert resolve(decls, [("s", ""), ("s", "b")], NO_OPTIONS, TODAY).values == {"s": ["b"]}
+    assert resolve(decls, [("s", "zzz")], NO_OPTIONS, TODAY).values == {"s": ["a"]}

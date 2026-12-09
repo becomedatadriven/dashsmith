@@ -6,8 +6,8 @@
 //   dash.draw(name, fn)        -> fn(el) for every [data-draw=name] element, on every redraw, and again
 //                                 when the element's width changes (a tab shown, the sidebar, the window)
 //   dash.calc(name, {inputs, fn}) -> derived dataset from other datasets
-//   dash.params() / dash.setParams(obj) -> page parameters, kept in the URL query; a filter declared
-//                                 `multiple` is a list, written as a repeated key (state=A&state=B)
+//   dash.params() / dash.setParams(obj[, {delay}]) -> page parameters, kept in the URL query; a filter
+//                                 declared `multiple` is a list, written as a repeated key (state=A&state=B)
 //   dash.reloadViews()         -> fetch every view again
 //   dash.onData(fn)            -> fn() after every redraw
 //   dash.colors                -> chart palette from the --cds-chart-N CSS variables
@@ -52,19 +52,45 @@
     const out = {...defaults};
     filters.forEach((f, k) => { if (isList(k) && !(k in out)) out[k] = []; });
     const q = new URLSearchParams(location.search);
-    q.forEach((v, k) => { out[k] = isList(k) ? q.getAll(k) : v; });
+    // A list filter's empty key (`state=`) is an explicit empty selection: everything.
+    q.forEach((v, k) => { out[k] = isList(k) ? q.getAll(k).filter((x) => x !== '') : v; });
     return out;
   }
 
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // Changes made with a delay wait here until the delay passes or an immediate change applies them.
+  let delayed = null;
+  let delayTimer = null;
+  // Views first load on DOMContentLoaded; a change made before then is in the URL that load reads.
+  let started = false;
 
-  function setParams(next) {
+  // setParams(obj): null removes a key (its default applies). A filter declared `multiple` takes a list, written
+  // as a repeated key, and an empty list is written `key=` (everything, even when the filter has a default).
+  // setParams(obj, {delay: ms}) applies after `ms` without a further change; the next immediate call applies it.
+  function setParams(next, opts = {}) {
+    if (opts.delay > 0) {
+      delayed = {...delayed, ...next};
+      clearTimeout(delayTimer);
+      delayTimer = setTimeout(() => setParams({}), opts.delay);
+      return;
+    }
+    if (delayed) {
+      next = {...delayed, ...next};
+      delayed = null;
+      clearTimeout(delayTimer);
+    } else if (!Object.keys(next).length) {
+      return;
+    }
     const q = new URLSearchParams(location.search);
     Object.entries(next).forEach(([k, v]) => {
-      q.delete(k);
-      if (Array.isArray(v)) {
-        if (!same(v, defaults[k])) v.forEach((item) => q.append(k, item));
-      } else if (!(v === null || v === undefined || v === '' || v === defaults[k])) {
+      if (isList(k) && Array.isArray(v)) {
+        q.delete(k);
+        if (same(v, defaults[k])) return;
+        if (!v.length) q.append(k, '');
+        v.forEach((item) => q.append(k, item));
+      } else if (v === null || v === undefined || v === '' || v === defaults[k]) {
+        q.delete(k);
+      } else {
         q.set(k, v);
       }
     });
@@ -72,7 +98,7 @@
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
     // The filter bar listens, and so can a page.
     window.dispatchEvent(new CustomEvent('dashsmith:params'));
-    if (filterQuery() !== viewQuery) loadViews();
+    if (started && filterQuery() !== viewQuery) loadViews();
     redraw();
   }
 
@@ -226,5 +252,8 @@
 
   // A new theme changes the CSS variables dash.colors reads: draw again with them.
   window.addEventListener('dashsmith:theme', redraw);
-  document.addEventListener('DOMContentLoaded', loadAll);
+  document.addEventListener('DOMContentLoaded', () => {
+    started = true;
+    loadAll();
+  });
 })();
