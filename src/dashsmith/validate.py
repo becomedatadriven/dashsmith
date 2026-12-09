@@ -231,7 +231,8 @@ def _view_line(name: str, error: str | None, rows: int, started: float) -> str:
 
 def run_views(dashboard: Dashboard, runner: ViewRunner) -> bool:
     """Every options view, as the filter values resolve to their defaults, then every other view with those values;
-    prints one line each. An options view whose first column has another type than its filter's `value:` fails."""
+    prints one line each, with the full error text of a view that fails. An options view whose first column has
+    another type than its filter's `value:` fails."""
     ok = True
 
     def options(name: str, so_far: dict):
@@ -239,7 +240,7 @@ def run_views(dashboard: Dashboard, runner: ViewRunner) -> bool:
         decl = dashboard.filters[name]
         started = time.monotonic()
         result, listed = runner.run_options(dashboard, name, so_far, None, inline=True)
-        error = result.error
+        error = result.detail or result.error
         found = listed.value_type if listed is not None else None
         if error is None and decl.value and found and found != decl.value:
             error = f"lists {found} values, but filter {name} declares value: {decl.value}"
@@ -254,7 +255,7 @@ def run_views(dashboard: Dashboard, runner: ViewRunner) -> bool:
         started = time.monotonic()
         result = runner.run_sync(dashboard, view.name, values, None)
         ok = ok and result.error is None
-        print(_view_line(view.name, result.error, len(result.rows), started))
+        print(_view_line(view.name, result.detail or result.error, len(result.rows), started))
     return ok
 
 

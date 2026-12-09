@@ -238,3 +238,17 @@ def test_validate_run_fails_an_options_view_of_another_type(tmp_path, monkeypatc
     settings = views_project(tmp_path, {"years": "SELECT DISTINCT year FROM big"}, filters=filters)
     assert validate(settings, [], run=True) == 1
     assert "  FAIL view years: lists int values, but filter year declares value: string" in capsys.readouterr().out
+
+
+def test_validate_run_prints_the_engine_error_of_a_failing_view(tmp_path, monkeypatch, capsys):
+    from tests.test_views import ROWS
+
+    fake = FakeSource({"SELECT big": ROWS, "SELECT small": [{"x": 1}]})
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    sql = {"bad": "SELECT nope FROM big", "states": "SELECT DISTINCT CAST(state AS INTEGER) FROM big"}
+    assert validate(views_project(tmp_path, sql), [], run=True) == 1
+    out = capsys.readouterr().out
+    bad = next(line for line in out.splitlines() if line.startswith("  FAIL view bad: "))
+    states = next(line for line in out.splitlines() if line.startswith("  FAIL view states: "))
+    assert "nope" in bad and "(error " not in bad
+    assert "Conversion" in states and "(error " not in states

@@ -42,8 +42,11 @@ Types = dict[str, tuple[ValueType, bool]]
 class ViewResult:
     rows: list[dict]
     truncated: bool
+    # What the browser is told: a failure hidden behind an error id names no table or value.
     error: str | None
     max_rows: int
+    # The full error text behind a hidden failure, for the log and `validate --run`; never sent to the browser.
+    detail: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -420,4 +423,6 @@ class ViewRunner:
         since the error text can name tables and quote values."""
         error_id = secrets.token_hex(4)
         log.error("%s failed (error %s): %s: %s", job.label, error_id, type(exc).__name__, exc, exc_info=exc)
-        return _failed(f"view {job.view.name} failed (error {error_id})", job.max_rows)
+        outcome = _failed(f"view {job.view.name} failed (error {error_id})", job.max_rows)
+        outcome.result.detail = f"{type(exc).__name__}: {exc}"
+        return outcome
