@@ -5,6 +5,7 @@ Needs the `postgres` extra: pip install "dashsmith[postgres]".
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from dashsmith.sources.base import QueryError, Source, SourceConfigError, option
@@ -72,21 +73,27 @@ class Postgres(Source):
         return self._conn
 
     def query(self, sql: str, label: str) -> list[dict[str, Any]]:
+        return [row for batch in self.stream(sql, label) for row in batch]
+
+    def stream(self, sql: str, label: str, batch_rows: int = 10_000) -> Iterator[list[dict[str, Any]]]:
+        """The result read row by row from the server, `batch_rows` rows at a time."""
+        yielded = False
         try:
-            return self._run(sql, label)
-        except self._psycopg.OperationalError as exc:
-            # A connection the server closed while idle fails the first query on it: open a new one, once.
-            if self._conn is None or not self._conn.broken:
-                raise QueryError(str(exc).strip()) from exc
-            self._conn = None
             try:
-                return self._run(sql, label)
-            except self._psycopg.Error as again:
-                raise QueryError(str(again).strip()) from again
+                for batch in self._stream(sql, label, batch_rows):
+                    yielded = True
+                    yield batch
+            except self._psycopg.OperationalError as exc:
+                # A connection the server closed while idle fails the first query on it: open a new one, once,
+                # unless rows have already been handed on.
+                if yielded or self._conn is None or not self._conn.broken:
+                    raise QueryError(str(exc).strip()) from exc
+                self._conn = None
+                yield from self._stream(sql, label, batch_rows)
         except self._psycopg.Error as exc:
             raise QueryError(str(exc).strip()) from exc
 
-    def _run(self, sql: str, label: str) -> list[dict[str, Any]]:
+    def _stream(self, sql: str, label: str, batch_rows: int) -> Iterator[list[dict[str, Any]]]:
         conn = self._connect()
         try:
             with conn.cursor() as cur:
@@ -100,14 +107,23 @@ class Postgres(Source):
                     cur.execute("SELECT set_config(%s, %s, true)", (key, value))
                 # The extended protocol (binary=True) takes a single statement, so no COMMIT inside the text can
                 # end the read-only transaction. Without parameters a % in the text is a literal %.
-                cur.execute(f"/* dashsmith:{label} */\n{sql}", binary=True)
-                if cur.description is None:
-                    raise QueryError("the query returned no rows: a dataset is one SELECT")
-                rows = cur.fetchall()
+                batch: list[dict[str, Any]] = []
+                try:
+                    for row in cur.stream(f"/* dashsmith:{label} */\n{sql}", binary=True):
+                        batch.append({key: to_json(value) for key, value in row.items()})
+                        if len(batch) >= batch_rows:
+                            yield batch
+                            batch = []
+                except self._psycopg.ProgrammingError as exc:
+                    # psycopg's own error, with no SQLSTATE, for a statement that returns no result set.
+                    if exc.sqlstate is None and cur.description is None:
+                        raise QueryError("the query returned no rows: a dataset is one SELECT") from exc
+                    raise
+                if batch:
+                    yield batch
         finally:
             if not conn.closed:
                 conn.rollback()
-        return [{key: to_json(value) for key, value in row.items()} for row in rows]
 
     def close(self) -> None:
         if self._conn is not None:

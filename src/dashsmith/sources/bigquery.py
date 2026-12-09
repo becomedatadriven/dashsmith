@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -105,11 +106,16 @@ class BigQuery(Source):
         return body
 
     def query(self, sql: str, label: str) -> list[dict[str, Any]]:
+        return [row for batch in self.stream(sql, label) for row in batch]
+
+    def stream(self, sql: str, label: str, batch_rows: int = 10_000) -> Iterator[list[dict[str, Any]]]:
+        """The result page by page, each page at most `batch_rows` rows."""
         request = {
             "query": sql,
             "useLegacySql": False,
             "maximumBytesBilled": str(self.max_bytes_billed),
             "timeoutMs": 60_000,
+            "maxResults": batch_rows,
             "labels": {"app": "dashsmith", "dataset": job_label(label)},
         }
         if self.location:
@@ -117,15 +123,15 @@ class BigQuery(Source):
         body = self._call("POST", f"{API}/projects/{self.project}/queries", json=request)
         job = body["jobReference"]
         deadline = time.monotonic() + self.timeout
-        rows: list[dict] = []
         while True:
             if body.get("jobComplete"):
-                rows.extend(body.get("rows", []))
+                if body.get("rows"):
+                    yield to_rows(body["schema"], body["rows"])
                 if not body.get("pageToken"):
-                    return to_rows(body["schema"], rows)
+                    return
             elif time.monotonic() > deadline:
                 raise QueryError(f"BigQuery job {job['jobId']} still running after {self.timeout}s")
-            params = {"location": job.get("location"), "timeoutMs": 60_000}
+            params = {"location": job.get("location"), "timeoutMs": 60_000, "maxResults": batch_rows}
             if body.get("pageToken"):
                 params["pageToken"] = body["pageToken"]
             schema = body.get("schema")

@@ -148,3 +148,35 @@ Rules for `query`:
 - Raise `QueryError` with the database's message on failure; the page shows it.
 - It runs in a worker thread, one query at a time; block freely.
 - `close()` runs at shutdown, for connection pools.
+
+### Streaming a large result
+
+A refresh reads a dataset with `stream(sql, label, batch_rows=10_000)`, which yields the rows in batches, and
+writes each batch to the store as it arrives. The default `stream` runs `query`, turns its rows into JSON values
+(dates and times as ISO strings, `Decimal` as a string) and cuts them into batches, so a source with only `query`
+holds its whole result in memory once. The built-in ClickHouse, Postgres and BigQuery sources read the result in
+parts and hold one batch at a time. A source whose driver can read a result in parts overrides `stream`:
+
+```python
+from dashsmith.stores.values import to_json
+
+
+class Snowflake(Source):
+    def stream(self, sql, label, batch_rows=10_000):
+        try:
+            with snowflake.connector.connect(
+                **self.params, session_parameters={"QUERY_TAG": f"dashsmith:{label}"}
+            ) as conn:
+                cur = conn.cursor(snowflake.connector.DictCursor)
+                cur.execute(sql)
+                while batch := cur.fetchmany(batch_rows):
+                    yield [{k: to_json(v) for k, v in row.items()} for row in batch]
+        except snowflake.connector.Error as exc:
+            raise QueryError(str(exc)) from exc
+```
+
+Rules for `stream`:
+
+- Yield lists of at most `batch_rows` dicts of JSON values.
+- Raise `QueryError` at any point, even after some batches: the refresh fails, the rows written so far are
+  dropped, and the dataset keeps its last good rows.

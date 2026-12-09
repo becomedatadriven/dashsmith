@@ -1,4 +1,3 @@
-import os
 import sys
 
 import httpx
@@ -8,6 +7,7 @@ from dashsmith.sources import QueryError, SourceConfigError, Unavailable, availa
 from dashsmith.sources.bigquery import BigQuery, job_label, to_rows
 from dashsmith.sources.clickhouse import ClickHouse, error_text
 from dashsmith.sources.postgres import Postgres
+from tests.conftest import clickhouse
 
 
 def test_builtin_types():
@@ -24,12 +24,6 @@ def test_clickhouse_options():
     assert ch.url == "https://ch.example.com:8443/"
     with pytest.raises(SourceConfigError, match="host"):
         ClickHouse.from_config("wh", {})
-
-
-def clickhouse(handler) -> ClickHouse:
-    ch = ClickHouse("wh", "http://ch:8123/", "u", "p", 60, {})
-    ch._client = httpx.Client(transport=httpx.MockTransport(handler))
-    return ch
 
 
 def test_clickhouse_query_rows_and_label():
@@ -155,17 +149,6 @@ def test_postgres_dsn_needs_no_other_option_and_options_override_it():
     pg = Postgres.from_config("db", {"dsn": "postgresql://dash@db/app", "sslmode": "require"})
     assert pg.conninfo == "postgresql://dash@db/app"
     assert pg.params == {"sslmode": "require"}
-
-
-@pytest.fixture
-def postgres():
-    """A Postgres source on DASHSMITH_TEST_POSTGRES_DSN; the tests that use it are skipped without one."""
-    dsn = os.environ.get("DASHSMITH_TEST_POSTGRES_DSN")
-    if not dsn:
-        pytest.skip("DASHSMITH_TEST_POSTGRES_DSN is not set")
-    pg = Postgres.from_config("db", {"dsn": dsn})
-    yield pg
-    pg.close()
 
 
 def test_postgres_query_rows_and_types(postgres):

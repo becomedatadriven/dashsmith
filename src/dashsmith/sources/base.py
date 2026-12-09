@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from importlib.util import find_spec
 from typing import Any, ClassVar
+
+from dashsmith.stores.values import normalise_rows
 
 
 class QueryError(RuntimeError):
@@ -59,6 +62,18 @@ class Source(ABC):
         database keeps one (a comment, a query tag, a job label) so the query can be found in its logs.
         Raise QueryError with the database's message on failure.
         """
+
+    def stream(self, sql: str, label: str, batch_rows: int = 10_000) -> Iterator[list[dict[str, Any]]]:
+        """Run one read-only query and yield its rows in batches of at most `batch_rows`, as JSON values.
+
+        A refresh writes each batch to the store as it arrives, so a source that can read its result in parts
+        overrides this to hold one batch at a time. This one runs `query`, normalises its rows to JSON values
+        (dates and times as ISO strings, Decimals as strings) and cuts them into batches. Raise QueryError, at
+        any point of the iteration, with the database's message on failure; the dataset then keeps its last rows.
+        """
+        rows = normalise_rows(self.query(sql, label))
+        for start in range(0, len(rows), batch_rows):
+            yield rows[start : start + batch_rows]
 
     def close(self) -> None:  # noqa: B027 - optional hook
         """Release connections; called once when the app stops."""

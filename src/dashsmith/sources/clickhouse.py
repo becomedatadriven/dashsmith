@@ -6,6 +6,7 @@ Needs the `clickhouse` extra: pip install "dashsmith[clickhouse]".
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from dashsmith.sources.base import QueryError, Source, SourceConfigError, option
@@ -78,24 +79,47 @@ class ClickHouse(Source):
         )
 
     def query(self, sql: str, label: str) -> list[dict[str, Any]]:
-        text = f"/* dashsmith:{label} */\n{sql}"
-        response = self._post(text, label)
-        if response.status_code != 200 and "READONLY" in response.text and not self.readonly_user:
-            self.readonly_user = True
-            response = self._post(text, label)
-        # An error after the first rows arrives in the body with a 200 status.
-        if response.status_code != 200 or "X-ClickHouse-Exception-Code" in response.headers:
-            raise QueryError(error_text(response.text))
-        try:
-            rows = [json.loads(line) for line in response.text.splitlines() if line]
-        except json.JSONDecodeError as exc:
-            raise QueryError(f"unreadable response: {response.text[-2000:]}") from exc
-        # An error after the first rows is written as a last {"exception": ...} row.
-        if rows and set(rows[-1]) == {"exception"}:
-            raise QueryError(str(rows[-1]["exception"])[:2000])
-        return rows
+        return [row for batch in self.stream(sql, label) for row in batch]
 
-    def _post(self, text: str, label: str) -> httpx.Response:
+    def stream(self, sql: str, label: str, batch_rows: int = 10_000) -> Iterator[list[dict[str, Any]]]:
+        """The result read line by line from the HTTP response, `batch_rows` rows at a time."""
+        text = f"/* dashsmith:{label} */\n{sql}"
+        response = self._send(text, label)
+        try:
+            refused = response.status_code != 200 and not self.readonly_user
+            if refused and "READONLY" in response.read().decode(errors="replace"):
+                response.close()
+                self.readonly_user = True
+                response = self._send(text, label)
+            # An error before the first row arrives with a status, or with this header on a 200.
+            if response.status_code != 200 or "X-ClickHouse-Exception-Code" in response.headers:
+                raise QueryError(error_text(response.read().decode(errors="replace")))
+            batch: list[dict[str, Any]] = []
+            lines = response.iter_lines()
+            for line in lines:
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    rest = "\n".join([line, *lines])
+                    raise QueryError(f"unreadable response: {rest[-2000:]}") from exc
+                # An error after the first rows is written as a last {"exception": ...} row.
+                if isinstance(row, dict) and set(row) == {"exception"}:
+                    raise QueryError(str(row["exception"])[:2000])
+                batch.append(row)
+                if len(batch) >= batch_rows:
+                    yield batch
+                    batch = []
+            if batch:
+                yield batch
+        except self._httpx.HTTPError as exc:
+            raise QueryError(f"ClickHouse unreachable: {exc}") from exc
+        finally:
+            response.close()
+
+    def _send(self, text: str, label: str) -> httpx.Response:
+        """The response to the query, opened with its body still unread."""
         params = {
             **self.settings,
             "default_format": "JSONEachRow",
@@ -107,8 +131,9 @@ class ClickHouse(Source):
         if not self.readonly_user:
             params["max_execution_time"] = str(self.max_execution_time)
             params["log_comment"] = f"dashsmith:{label}"
+        request = self._client.build_request("POST", self.url, params=params, content=text.encode())
         try:
-            return self._client.post(self.url, params=params, content=text.encode())
+            return self._client.send(request, stream=True)
         except self._httpx.HTTPError as exc:
             raise QueryError(f"ClickHouse unreachable: {exc}") from exc
 

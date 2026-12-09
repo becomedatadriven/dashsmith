@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -48,11 +49,14 @@ class Refresher:
         store: Stores,
         sources: dict[str, Source],
         engine: AlertEngine | None = None,
+        required_columns: dict[tuple[str, str], frozenset[str]] | None = None,
     ):
         self.dashboards = dashboards
         self.store = store
         self.sources = sources
         self.engine = engine
+        #: Columns a dataset's result must have when it has rows, per (dashboard, dataset).
+        self.required_columns = required_columns or {}
         self.running: tuple[str, str] | None = None
         # Datasets waiting to run, per dashboard; the queue holds each dashboard at most once.
         self._pending: dict[str, set[str]] = {}
@@ -84,14 +88,15 @@ class Refresher:
                 names.append(name)
         return names
 
-    def compute(self, dashboard: Dashboard, name: str) -> list[dict]:
-        """Rows of one dataset: its query on its source, or its transform on the stored rows of its inputs."""
+    def batches(self, dashboard: Dashboard, name: str) -> Iterable[list[dict]]:
+        """Rows of one dataset, in batches: its query streamed from its source, or its transform on the stored
+        rows of its inputs as one batch."""
         dataset = dashboard.datasets[name]
         if dataset.kind == "query":
             source = self.sources.get(dataset.source_name)
             if source is None:
                 raise QueryError(f"source '{dataset.source_name}' is not configured")
-            return source.query(dataset.sql, f"{dashboard.slug}/{name}")
+            return source.stream(dataset.sql, f"{dashboard.slug}/{name}")
         inputs = {}
         for i in dataset.inputs:
             rows = self.store.rows(dashboard.slug, i)
@@ -105,7 +110,7 @@ class Refresher:
             raise QueryError(f"transform failed: {type(exc).__name__}: {exc}") from exc
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise QueryError(f"transform returned {type(rows).__name__}, not a list of dicts")
-        return rows
+        return [normalise_rows(rows)]
 
     def enqueue(self, slug: str, datasets: list[str] | None = None, reason: str = "manual") -> bool:
         """Queue datasets (default: all) of a dashboard; False if they were all queued already."""
@@ -125,14 +130,15 @@ class Refresher:
         started = time.monotonic()
         attempted_at = now_utc().isoformat()
         try:
-            rows = self.compute(dashboard, name)
+            # A streamed query writes each batch as it arrives; an error mid-stream leaves the last good rows.
             meta = self.store.replace(
                 dashboard.slug,
                 name,
-                [normalise_rows(rows)],
+                self.batches(dashboard, name),
                 attempted_at=attempted_at,
                 source_hash=dataset.source_hash,
                 started=started,
+                required_columns=self.required_columns.get((dashboard.slug, name), frozenset()),
             )
         except (QueryError, StoreError) as exc:
             log.error("%s/%s failed: %s", dashboard.slug, name, exc)
