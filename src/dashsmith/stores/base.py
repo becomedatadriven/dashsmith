@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
+
+if TYPE_CHECKING:
+    from dashsmith.sql.dialects import Dialect
 
 ColumnType = Literal["bool", "int", "float", "string", "date", "json"]
 
@@ -112,6 +115,8 @@ class Store(ABC):
     requires: ClassVar[tuple[str, str] | None] = None
     #: Whether views on this store may restrict rows per person.
     supports_row_filters: ClassVar[bool] = True
+    #: How view SQL on this store binds its parameters.
+    dialect: ClassVar[Dialect]
 
     @classmethod
     def missing_extra(cls) -> str | None:

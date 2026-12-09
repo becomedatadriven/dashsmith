@@ -12,6 +12,7 @@ from typing import Any
 
 import duckdb
 
+from dashsmith.sql.dialects import DuckDBDialect
 from dashsmith.stores.base import (
     META_TABLE,
     ROW_ORDINAL,
@@ -134,6 +135,7 @@ class DuckDBStore(Store):
     table in."""
 
     type = "duckdb"
+    dialect = DuckDBDialect()
 
     def __init__(self, name: str, conn: duckdb.DuckDBPyConnection, path: Path | None):
         super().__init__(name)
