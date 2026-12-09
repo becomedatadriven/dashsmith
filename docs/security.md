@@ -28,8 +28,9 @@ packages, so the published image holds the versions in `uv.lock` and none of Saf
 needed to download packages, and the image downloads nothing.
 
 The Safe Chain release and installer hash are the `SAFE_CHAIN_RELEASE` and `SAFE_CHAIN_INSTALL_SHA256` build
-arguments in the `Dockerfile`, and the same values sit in `.github/actions/safe-chain/action.yml`. Change both
-together, with the hash of the new release's `install-safe-chain.sh`:
+arguments in the `Dockerfile`, and the same values sit in `.github/actions/safe-chain/action.yml`. Pin a Safe
+Chain release only once it is at least 7 days old. Change both places together, with the hash of the new
+release's `install-safe-chain.sh`:
 
 ```bash
 curl -fsSL https://github.com/AikidoSec/safe-chain/releases/download/<version>/install-safe-chain.sh | sha256sum
