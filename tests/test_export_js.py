@@ -13,10 +13,12 @@ EXPORT_JS = Path(__file__).parent.parent / "src" / "dashsmith" / "static" / "exp
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
 
-def call(expr: str):
-    """Load export.js with a bare `window`, evaluate `expr` and return its JSON-decoded value."""
+def call(expr: str, setup: str = ""):
+    """Load export.js with a bare `window` after running `setup`, evaluate `expr` and return its JSON-decoded
+    value."""
     script = (
         "globalThis.window = globalThis;"
+        f"{setup}"
         f"require(process.argv[1]);"
         f"const out = (() => {expr})();"
         "process.stdout.write(JSON.stringify(out));"
@@ -75,3 +77,98 @@ def test_xlsx_sheet_name_is_valid(tmp_path, label, title):
 def test_dates_are_iso_text():
     out = call("dashExport.csv([{d: new Date(Date.UTC(2026, 11, 9, 10))}, {d: new Date(NaN)}])")
     assert out == "﻿d\r\n2026-12-09T10:00:00.000Z\r\n\r\n"
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Țări și orașe", "demo-tari-si-orase-2026-12-09.csv"),
+        ("Ţări şi oraşe", "demo-tari-si-orase-2026-12-09.csv"),
+        ("Crème brûlée", "demo-creme-brulee-2026-12-09.csv"),
+        ("Города", "demo-data-2026-12-09.csv"),
+        ("", "demo-data-2026-12-09.csv"),
+    ],
+)
+def test_file_name_folds_accents_and_falls_back_to_data(label, expected):
+    out = call(f'dashExport.fileName("demo", {json.dumps(label)}, "csv", new Date(2026, 11, 9))')
+    assert out == expected
+
+
+def call_with_dash(expr: str):
+    """Like `call`, with a stub `dash` and `document` so the browser half of export.js loads; saved files are
+    recorded in `saved` as [name, type]."""
+    stubs = (
+        "globalThis.saved = [];"
+        "const node = () => ({append() {}, remove() {}, click() { saved.push([this.download, this.type]); },"
+        " addEventListener() {}, setAttribute() {}, querySelector() { return null; }, style: {}, dataset: {}});"
+        "globalThis.document = {addEventListener() {}, querySelectorAll() { return []; }, createElement: node,"
+        " body: node(), documentElement: {hasAttribute() { return false; }}};"
+        "globalThis.addEventListener = () => {};"
+        "globalThis.Blob = class { constructor(parts, opts) { this.type = opts.type; } };"
+        "URL.createObjectURL = (b) => b.type; URL.revokeObjectURL = () => {};"
+        "globalThis.setTimeout = () => {};"
+        "globalThis.dash = {manifest: {slug: 'demo'}, onData() {},"
+        " data: (name) => ({status: 'ok', data: [{name, n: 1}]})};"
+    )
+    return call(f"{{ {expr} }}", setup=stubs)
+
+
+def test_download_saves_csv_and_xlsx():
+    out = call_with_dash(
+        "dash.download('towns'); dash.download('towns', {format: 'xlsx', rows: 'all', all: 'all_towns'});"
+        "return saved.map(([name]) => name.replace(/\\d{4}-\\d{2}-\\d{2}/, 'DAY'));"
+    )
+    assert out == ["demo-towns-DAY.csv", "demo-towns-DAY.xlsx"]
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"format": "pdf"}, "format"),
+        ({"format": "CSV"}, "format"),
+        ({"rows": "visible"}, "rows"),
+    ],
+)
+def test_download_rejects_unknown_options(options, message):
+    out = call_with_dash(
+        f"try {{ dash.download('towns', {json.dumps(options)}); return ['saved', saved]; }}"
+        " catch (err) { return [err.constructor.name, err.message, saved]; }"
+    )
+    assert out[0] == "Error"
+    assert message in out[1]
+    assert out[2] == []
+
+
+# Control and format characters that read as nothing, or as a space, in an editor.
+INVISIBLE = {"Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp", "Zs"}
+
+
+def test_source_has_no_invisible_characters():
+    import unicodedata
+
+    text = EXPORT_JS.read_bytes().decode("utf-8")
+    found = [
+        (line, f"U+{ord(ch):04X}")
+        for line, content in enumerate(text.splitlines(), 1)
+        for ch in content
+        if ch not in "\t " and unicodedata.category(ch) in INVISIBLE
+    ]
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("key", "index", "count", "expected"),
+    [
+        ("ArrowDown", 0, 3, 1),
+        ("ArrowDown", 2, 3, 0),
+        ("ArrowUp", 0, 3, 2),
+        ("ArrowUp", 2, 3, 1),
+        ("Home", 2, 3, 0),
+        ("End", 0, 3, 2),
+        ("ArrowDown", 0, 1, 0),
+        ("Tab", 0, 3, None),
+        ("a", 1, 3, None),
+    ],
+)
+def test_menu_keys_move_focus(key, index, count, expected):
+    assert call(f"dashExport.menuIndex({json.dumps(key)}, {index}, {count})") == expected

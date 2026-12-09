@@ -20,19 +20,19 @@
   // RFC 4180, UTF-8 with a byte-order mark so spreadsheet tools read accents correctly.
   function csv(rows) {
     const cols = columns(rows);
-    if (!cols.length) return '﻿';
+    if (!cols.length) return '\uFEFF';
     const cell = (value) => {
       const s = text(value);
       return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const lines = [cols.map(cell).join(',')];
     for (const row of rows) lines.push(cols.map((c) => cell((row || {})[c])).join(','));
-    return '﻿' + lines.join('\r\n') + '\r\n';
+    return '\uFEFF' + lines.join('\r\n') + '\r\n';
   }
 
   function xml(s) {
     return s
-      .replace(/[^\t\n\r -퟿-�\u{10000}-\u{10FFFF}]/gu, '')
+      .replace(/[^\t\n\r -\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
@@ -149,15 +149,28 @@
     return [...clean].slice(0, 31).join('').trim() || 'Data';
   }
 
-  // <dashboard>-<export name>-<YYYY-MM-DD>.<ext>, the name lowercased with runs of other characters as '-'.
+  // <dashboard>-<export name>-<YYYY-MM-DD>.<ext>. The name is NFKD-normalised with its combining marks dropped
+  // (Ț and Ţ give t, é gives e), lowercased, and each run of characters other than a-z and 0-9 becomes '-';
+  // a name with nothing left gives 'data'.
   function fileName(slug, name, ext, date = new Date()) {
-    const part = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const part = String(name).normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'data';
     const pad = (n) => String(n).padStart(2, '0');
     const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     return `${slug}-${part}-${day}.${ext}`;
   }
 
-  window.dashExport = {columns, csv, xlsx, fileName};
+  // The menu item to focus after `key` in a menu of `count` items with item `index` focused, or null for a key
+  // the menu does not handle. The arrows wrap around.
+  function menuIndex(key, index, count) {
+    if (key === 'ArrowDown') return (index + 1) % count;
+    if (key === 'ArrowUp') return (index - 1 + count) % count;
+    if (key === 'Home') return 0;
+    if (key === 'End') return count - 1;
+    return null;
+  }
+
+  window.dashExport = {columns, csv, xlsx, fileName, menuIndex};
 
   const dash = window.dash;
   if (typeof document === 'undefined' || !dash) return;
@@ -173,8 +186,15 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  // Downloads the rows of a dataset or calc: `rows: 'all'` takes `all` instead of `name`.
+  // Downloads the rows of a dataset or calc: `rows: 'all'` takes `all` instead of `name`. A format other than
+  // csv or xlsx, or rows other than shown or all, throws.
   function download(name, {format = 'csv', rows = 'shown', all, label} = {}) {
+    if (format !== 'csv' && format !== 'xlsx') {
+      throw new Error(`dash.download: format must be 'csv' or 'xlsx', not ${JSON.stringify(format)}`);
+    }
+    if (rows !== 'shown' && rows !== 'all') {
+      throw new Error(`dash.download: rows must be 'shown' or 'all', not ${JSON.stringify(rows)}`);
+    }
     const source = rows === 'all' && all ? all : name;
     const result = dash.data(source);
     if (result.status !== 'ok') throw new Error(result.error || `${source} is ${result.status}`);
@@ -191,21 +211,35 @@
   let dialog = null;
   // The open dialog's row count and Download button follow the data as it loads.
   let refreshDialog = null;
+  // Where focus goes when the dialog closes: the element that opened it, or a later redraw's ⋯ button.
+  let returnFocus = null;
 
-  function openDialog(el) {
+  // The ⋯ button of a data-export element: the one on the page now, as a draw can replace it.
+  function menuButton(el) {
+    return el.querySelector(':scope > .export-menu');
+  }
+
+  function openDialog(el, opener) {
     const name = el.dataset.export;
     const all = el.dataset.exportAll;
     const label = el.dataset.exportName || name;
     if (!dialog) {
       dialog = document.createElement('dialog');
       dialog.className = 'export-dialog';
+      dialog.setAttribute('aria-labelledby', 'export-dialog-title');
       dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
-      dialog.addEventListener('close', () => { refreshDialog = null; });
+      dialog.addEventListener('close', () => {
+        refreshDialog = null;
+        const target = returnFocus && returnFocus();
+        returnFocus = null;
+        if (target) target.focus();
+      });
       document.body.append(dialog);
     }
+    returnFocus = () => (opener && opener.isConnected ? opener : menuButton(el));
     dialog.innerHTML = `
       <form method="dialog" class="export-box">
-        <h2 class="export-title"></h2>
+        <h2 class="export-title" id="export-dialog-title"></h2>
         <fieldset><legend>File format</legend>
           <label><input type="radio" name="format" value="csv" checked> CSV</label>
           <label><input type="radio" name="format" value="xlsx"> XLSX</label>
@@ -249,16 +283,26 @@
     });
     refreshDialog = update;
     update();
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
   }
 
-  function closeMenus() {
-    document.querySelectorAll('.export-pop').forEach((m) => m.remove());
+  // Closes every open menu and sets its button's aria-expanded to false; with `refocus`, focus goes to the
+  // button of the menu that was open.
+  function closeMenus(refocus = false) {
+    document.querySelectorAll('.export-pop').forEach((m) => {
+      m.remove();
+      const button = menuButton(m.owner);
+      if (!button) return;
+      button.setAttribute('aria-expanded', 'false');
+      if (refocus) button.focus();
+    });
   }
   document.addEventListener('click', (e) => { if (!e.target.closest('[data-export-ui]')) closeMenus(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
-  window.addEventListener('resize', closeMenus);
-  window.addEventListener('scroll', closeMenus, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.querySelector('.export-pop')) closeMenus(true);
+  });
+  window.addEventListener('resize', () => closeMenus());
+  window.addEventListener('scroll', () => closeMenus(), true);
 
   // One ⋯ button per data-export element; a draw that clears the element loses it, so this runs after every draw.
   function attach() {
@@ -274,6 +318,8 @@
       button.title = 'More';
       button.setAttribute('aria-label', 'More');
       button.setAttribute('aria-haspopup', 'menu');
+      const isOpen = [...document.querySelectorAll('.export-pop')].some((m) => m.owner === el);
+      button.setAttribute('aria-expanded', String(isOpen));
       button.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15" cy="10" r="1.6"/></svg>';
       button.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -284,18 +330,33 @@
         pop.className = 'export-pop';
         pop.dataset.exportUi = '';
         pop.setAttribute('role', 'menu');
+        pop.setAttribute('aria-label', 'More');
         const item = document.createElement('button');
         item.type = 'button';
+        item.tabIndex = -1;
         item.setAttribute('role', 'menuitem');
         item.textContent = 'Download data';
-        item.addEventListener('click', () => { closeMenus(); openDialog(el); });
+        item.addEventListener('click', () => {
+          closeMenus(true);
+          openDialog(el, document.activeElement);
+        });
         pop.append(item);
+        // Arrow keys, Home and End move between the items; Tab leaves the menu and closes it.
+        pop.addEventListener('keydown', (e) => {
+          const items = [...pop.querySelectorAll('[role="menuitem"]')];
+          if (e.key === 'Tab') { closeMenus(); return; }
+          const next = menuIndex(e.key, items.indexOf(document.activeElement), items.length);
+          if (next === null) return;
+          e.preventDefault();
+          items[next].focus();
+        });
         // The menu lives on <body>, placed under the button, so a draw that clears the element leaves it open.
         const at = button.getBoundingClientRect();
         pop.owner = el;
         pop.style.top = `${at.bottom + 4}px`;
         pop.style.right = `${document.documentElement.clientWidth - at.right}px`;
         document.body.append(pop);
+        button.setAttribute('aria-expanded', 'true');
         item.focus();
       });
       el.append(button);
