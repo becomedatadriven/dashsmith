@@ -2,7 +2,9 @@
 
 The copy holds the home page, one page per dashboard, each dataset as a JSON file and the static assets. Datasets
 that are outdated run first, as at `dashsmith serve` start-up; the rest come from the cache. Dashboards in a space
-that access.yml restricts are left out: a static host has no login. Alerts are not evaluated and nothing is sent.
+that access.yml restricts are left out: a static host has no login. So are dashboards holding a dataset that
+access.yml's row_filters list, and dashboards with views or filters, which a static host cannot run. Alerts are
+not evaluated and nothing is sent.
 """
 
 from __future__ import annotations
@@ -15,13 +17,13 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from dashsmith.access import load_access
+from dashsmith.access import AccessError, load_access
 from dashsmith.app import PACKAGE_DIR, create_app
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.refresher import Refresher, now_utc
 from dashsmith.registry import load_all, load_spaces
 from dashsmith.sources import Source, build_sources
-from dashsmith.store import Store
+from dashsmith.stores import effective_stores, open_stores
 
 
 def normalise_base(base: str) -> str:
@@ -34,17 +36,25 @@ SourcesFactory = Callable[[], dict[str, Source]]
 
 
 def refresh_outdated(settings: Settings, slugs: set[str], sources_factory: SourcesFactory | None = None) -> None:
-    """Run the outdated datasets of these dashboards, and every transform downstream of them, in order."""
+    """Run the outdated datasets of these dashboards, and every transform downstream of them, in order. The
+    stores are opened for the run and closed after it, before the pages render."""
     sources = sources_factory() if sources_factory else build_sources(settings.sources)
     try:
-        dashboards = load_all(settings.dashboards_dir, slugs, set(sources), settings.default_source)
-        refresher = Refresher(dashboards, Store(settings.cache_dir), sources)
-        at = now_utc()
-        for dashboard in dashboards.values():
-            names = dashboard.downstream(set(refresher.outdated(dashboard, at)))
-            for name in dashboard.datasets:
-                if name in names:
-                    refresher.run_dataset(dashboard, name)
+        store_config, default_store = effective_stores(settings)
+        dashboards = load_all(
+            settings.dashboards_dir, slugs, set(sources), settings.default_source, set(store_config), default_store
+        )
+        stores = open_stores(settings, dashboards)
+        try:
+            refresher = Refresher(dashboards, stores, sources)
+            at = now_utc()
+            for dashboard in dashboards.values():
+                names = dashboard.downstream(set(refresher.outdated(dashboard, at)))
+                for name in dashboard.datasets:
+                    if name in names:
+                        refresher.run_dataset(dashboard, name)
+        finally:
+            stores.close()
     finally:
         for source in sources.values():
             source.close()
@@ -106,7 +116,9 @@ async def _render(settings: Settings, out: Path, base: str, sources_factory: Sou
         for slug, dashboard in app.state.dashboards.items():
             await save(f"/d/{slug}/", out / "d" / slug / "index.html")
             await save(f"/api/dashboards/{slug}", out / "api" / "dashboards" / f"{slug}.json")
-            for name in dashboard.datasets:
+            for name, dataset in dashboard.datasets.items():
+                if dataset.serve == "query":
+                    continue
                 body = await save(
                     f"/api/dashboards/{slug}/datasets/{name}",
                     out / "api" / "dashboards" / slug / "datasets" / f"{name}.json",
@@ -129,6 +141,21 @@ def export(settings: Settings, out: Path, base: str = "/", sources_factory: Sour
     public = {slug for slug, d in every.items() if d.space not in restricted}
     for slug in sorted(set(every) - public):
         print(f"  left out {slug}: its space {every[slug].space} is restricted in access.yml")
+    # As at `dashsmith serve` start-up, a row filter on a browser dataset stops the export: it cannot hold.
+    whole = access.whole_row_datasets(every)
+    if whole:
+        raise AccessError("access.yml: " + "\n".join(whole))
+    # A row filter needs a signed-in person; a static host has none.
+    for slug in sorted(public):
+        covered = access.row_filtered(every[slug])
+        if covered:
+            print(f"  left out {slug}: row_filters in access.yml cover its dataset {', '.join(covered)}")
+            public.discard(slug)
+    # Views and filters run on the server; a static host cannot.
+    dynamic = {slug for slug in public if every[slug].views or every[slug].filters}
+    for slug in sorted(dynamic):
+        print(f"  left out {slug}: it uses views or filters, which a static host cannot run")
+    public -= dynamic
     if not public:
         print("dashsmith: no dashboard to export", file=sys.stderr)
         return 1

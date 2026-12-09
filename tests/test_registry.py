@@ -3,12 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from dashsmith.config import Settings
+from dashsmith.config import Settings, load_settings
 from dashsmith.registry import DashboardError, Space, load_dashboard, load_spaces
 from dashsmith.validate import validate
-from tests.conftest import load, load_root, write_alert, write_dashboard, write_space
+from tests.conftest import DEFAULT, SOURCES, load, load_root, write_alert, write_dashboard, write_space
 
 SCAFFOLD = Path(__file__).resolve().parent.parent / "src" / "dashsmith" / "scaffold" / "dashboards"
+DEMO = Path(__file__).resolve().parent.parent / "examples" / "demo" / "dashsmith.yml"
 
 
 def check(root: Path) -> int:
@@ -92,6 +93,12 @@ def test_scaffold_dashboards_are_valid():
     assert validate(settings, []) == 0
 
 
+def test_demo_dashboards_are_valid():
+    settings = load_settings(DEMO, strict=False)
+    assert validate(settings, ["flight-explorer"]) == 0
+    assert validate(settings, []) == 0
+
+
 def test_query_on_another_source(tmp_path):
     folder = write_dashboard(tmp_path)
     (folder / "queries" / "billing.bq.sql").write_text("SELECT 2")
@@ -106,6 +113,19 @@ def test_query_on_an_undefined_source(tmp_path):
     (folder / "queries" / "x.snow.sql").write_text("SELECT 2")
     with pytest.raises(DashboardError, match="source 'snow'"):
         load(folder)
+
+
+def test_dataset_store_defaults_and_overrides(tmp_path):
+    folder = write_dashboard(tmp_path, queries={"a": "SELECT 1", "b": "SELECT 2"}, datasets={"b": {"store": "big"}})
+    d = load_dashboard(folder, SOURCES, DEFAULT, stores={"local", "big"}, default_store="local")
+    assert d.datasets["a"].store == "local"
+    assert d.datasets["b"].store == "big"
+
+
+def test_dataset_on_an_unknown_store_is_an_error(tmp_path):
+    folder = write_dashboard(tmp_path, queries={"rows": "SELECT 1"}, datasets={"rows": {"store": "nowhere"}})
+    with pytest.raises(DashboardError, match="store 'nowhere', which dashsmith.yml does not define"):
+        load_dashboard(folder, SOURCES, DEFAULT, stores={"local"})
 
 
 def test_dataset_refresh_overrides_dashboard_cron(tmp_path):

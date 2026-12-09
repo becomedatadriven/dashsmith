@@ -10,15 +10,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
 from dashsmith.registry import Dashboard
 from dashsmith.sources import QueryError, Source
-from dashsmith.store import Store
+from dashsmith.stores import StoreError, Stores
+from dashsmith.stores.values import normalise_rows
 
 if TYPE_CHECKING:
     from dashsmith.alerting.engine import AlertEngine
@@ -44,19 +47,33 @@ class Refresher:
     def __init__(
         self,
         dashboards: dict[str, Dashboard],
-        store: Store,
+        store: Stores,
         sources: dict[str, Source],
         engine: AlertEngine | None = None,
+        required_columns: dict[tuple[str, str], frozenset[str]] | None = None,
     ):
         self.dashboards = dashboards
         self.store = store
         self.sources = sources
         self.engine = engine
+        #: Columns a dataset's result must have when it has rows, per (dashboard, dataset).
+        self.required_columns = required_columns or {}
         self.running: tuple[str, str] | None = None
         # Datasets waiting to run, per dashboard; the queue holds each dashboard at most once.
         self._pending: dict[str, set[str]] = {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._next: dict[tuple[str, str], datetime] = {}
+        # Refreshes and alert work run on these threads, which nothing else uses: a request waiting on a view can
+        # never hold the thread a refresh needs.
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dashsmith-refresh")
+
+    async def _in_thread(self, fn: Callable[..., Any], *args: Any) -> Any:
+        return await asyncio.get_running_loop().run_in_executor(self._executor, fn, *args)
+
+    def close(self) -> None:
+        """Drop the work queued on the refresh threads and return once the work running there has finished, so the
+        stores can close under no write. Blocks: call it off the event loop."""
+        self._executor.shutdown(wait=True, cancel_futures=True)
 
     @property
     def queued(self) -> set[str]:
@@ -66,32 +83,38 @@ class Refresher:
         """Datasets with no result, a result from other source, one older than their last scheduled run,
         or a transform older than one of its inputs."""
         names = []
-        entries = {name: self.store.read(dashboard.slug, name) for name in dashboard.datasets}
+        metas = {name: self.store.meta(dashboard.slug, name) for name in dashboard.datasets}
+
+        def refreshed_at(name: str) -> str:
+            meta = metas[name]
+            return (meta.refreshed_at if meta else None) or ""
+
         for name, dataset in dashboard.datasets.items():
-            entry = entries[name]
+            meta = metas[name]
             if (
-                entry is None
-                or entry.get("source_hash") != dataset.source_hash
-                or datetime.fromisoformat(entry["attempted_at"]) < previous_fire(dataset.refresh, at, dataset.timezone)
-                or any((entries[i] or {}).get("refreshed_at", "") > entry["attempted_at"] for i in dataset.inputs)
+                meta is None
+                or meta.source_hash != dataset.source_hash
+                or datetime.fromisoformat(meta.attempted_at) < previous_fire(dataset.refresh, at, dataset.timezone)
+                or any(refreshed_at(i) > meta.attempted_at for i in dataset.inputs)
             ):
                 names.append(name)
         return names
 
-    def compute(self, dashboard: Dashboard, name: str) -> list[dict]:
-        """Rows of one dataset: its query on its source, or its transform on the stored rows of its inputs."""
+    def batches(self, dashboard: Dashboard, name: str) -> Iterable[list[dict]]:
+        """Rows of one dataset, in batches: its query streamed from its source, or its transform on the stored
+        rows of its inputs as one batch."""
         dataset = dashboard.datasets[name]
         if dataset.kind == "query":
             source = self.sources.get(dataset.source_name)
             if source is None:
                 raise QueryError(f"source '{dataset.source_name}' is not configured")
-            return source.query(dataset.sql, f"{dashboard.slug}/{name}")
+            return source.stream(dataset.sql, f"{dashboard.slug}/{name}")
         inputs = {}
         for i in dataset.inputs:
-            entry = self.store.read(dashboard.slug, i) or {}
-            if "rows" not in entry:
+            rows = self.store.rows(dashboard.slug, i)
+            if rows is None:
                 raise QueryError(f"input {i} has no rows yet")
-            inputs[i] = entry["rows"]
+            inputs[i] = rows
         try:
             rows = dataset.build(**inputs)
         except Exception as exc:
@@ -99,7 +122,7 @@ class Refresher:
             raise QueryError(f"transform failed: {type(exc).__name__}: {exc}") from exc
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise QueryError(f"transform returned {type(rows).__name__}, not a list of dicts")
-        return rows
+        return [normalise_rows(rows)]
 
     def enqueue(self, slug: str, datasets: list[str] | None = None, reason: str = "manual") -> bool:
         """Queue datasets (default: all) of a dashboard; False if they were all queued already."""
@@ -116,39 +139,25 @@ class Refresher:
 
     def run_dataset(self, dashboard: Dashboard, name: str) -> None:
         dataset = dashboard.datasets[name]
-        previous = self.store.read(dashboard.slug, name) or {}
         started = time.monotonic()
         attempted_at = now_utc().isoformat()
         try:
-            rows = self.compute(dashboard, name)
-        except QueryError as exc:
-            log.error("%s/%s failed: %s", dashboard.slug, name, exc)
-            # Keep serving the last good rows, flagged with the error.
-            self.store.write(
+            # A streamed query writes each batch as it arrives; an error mid-stream leaves the last good rows.
+            meta = self.store.replace(
                 dashboard.slug,
                 name,
-                {
-                    **previous,
-                    "source_hash": previous.get("source_hash", ""),
-                    "attempted_at": attempted_at,
-                    "error": str(exc),
-                },
+                self.batches(dashboard, name),
+                attempted_at=attempted_at,
+                source_hash=dataset.source_hash,
+                started=started,
+                required_columns=self.required_columns.get((dashboard.slug, name), frozenset()),
             )
+        except (QueryError, StoreError) as exc:
+            log.error("%s/%s failed: %s", dashboard.slug, name, exc)
+            # Keep serving the last good rows, flagged with the error.
+            self.store.record_failure(dashboard.slug, name, attempted_at=attempted_at, error=str(exc))
             return
-        duration_ms = int((time.monotonic() - started) * 1000)
-        self.store.write(
-            dashboard.slug,
-            name,
-            {
-                "rows": rows,
-                "refreshed_at": attempted_at,
-                "attempted_at": attempted_at,
-                "duration_ms": duration_ms,
-                "source_hash": dataset.source_hash,
-                "error": None,
-            },
-        )
-        log.info("%s/%s: %d rows in %d ms", dashboard.slug, name, len(rows), duration_ms)
+        log.info("%s/%s: %d rows in %d ms", dashboard.slug, name, meta.row_count, meta.duration_ms)
 
     async def worker(self) -> None:
         while True:
@@ -161,11 +170,11 @@ class Refresher:
                 for name in dashboard.datasets:
                     if name in names:
                         self.running = (slug, name)
-                        await asyncio.to_thread(self.run_dataset, dashboard, name)
+                        await self._in_thread(self.run_dataset, dashboard, name)
                         ran.add(name)
                 self.running = None
                 if self.engine is not None and ran:
-                    await asyncio.to_thread(self.engine.evaluate_affected, dashboard, ran)
+                    await self._in_thread(self.engine.evaluate_affected, dashboard, ran)
             except Exception:
                 log.exception("refresh of %s stopped", slug)
             finally:
@@ -201,7 +210,7 @@ class Refresher:
             self.schedule(now_utc())
             if self.engine is not None:
                 try:
-                    await asyncio.to_thread(self.engine.tick)
+                    await self._in_thread(self.engine.tick)
                 except Exception:
                     log.exception("alert tick failed")
 

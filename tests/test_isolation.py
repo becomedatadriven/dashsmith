@@ -271,7 +271,8 @@ def test_refused_never_reads_store_or_queues(client, monkeypatch):
     refresher = client.app.state.refresher
     drain(refresher)
     calls = []
-    monkeypatch.setattr(refresher.store, "read", lambda *a: calls.append(a))
+    for method in ("meta", "rows", "read"):
+        monkeypatch.setattr(refresher.store, method, lambda *a: calls.append(a))
     # Positive control: an allowed dataset request goes through the spy.
     allowed = get(client, "admin", "GET", url("api_dataset", "infra", dataset("infra")))
     assert allowed.status_code == 200

@@ -170,7 +170,17 @@
     return null;
   }
 
-  window.dashExport = {columns, csv, xlsx, fileName, menuIndex};
+  // The dialog's line about the rows a download would save: their count, and for a view that stopped at its
+  // max_rows (`truncated`), that the file holds only the first rows.
+  function rowCount(result) {
+    if (result.status === 'loading') return 'The data is still loading.';
+    if (result.status !== 'ok') return `Not available: ${result.error}`;
+    const n = (result.data || []).length;
+    const text = n === 1 ? '1 row' : `${n.toLocaleString('en-US')} rows`;
+    return result.truncated ? `${text}: the first only, at the view's row cap` : text;
+  }
+
+  window.dashExport = {columns, csv, xlsx, fileName, menuIndex, rowCount};
 
   const dash = window.dash;
   if (typeof document === 'undefined' || !dash) return;
@@ -186,8 +196,11 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  // Downloads the rows of a dataset or calc: `rows: 'all'` takes `all` instead of `name`. A format other than
-  // csv or xlsx, or rows other than shown or all, throws.
+  // The rows of a view (the ones on show, for the current filter values), else of a dataset or calc.
+  const rowsOf = (name) => ((dash.manifest.views || []).includes(name) ? dash.view(name) : dash.data(name));
+
+  // Downloads the rows of a view, dataset or calc: `rows: 'all'` takes `all` instead of `name`. A format other
+  // than csv or xlsx, or rows other than shown or all, throws.
   function download(name, {format = 'csv', rows = 'shown', all, label} = {}) {
     if (format !== 'csv' && format !== 'xlsx') {
       throw new Error(`dash.download: format must be 'csv' or 'xlsx', not ${JSON.stringify(format)}`);
@@ -196,7 +209,7 @@
       throw new Error(`dash.download: rows must be 'shown' or 'all', not ${JSON.stringify(rows)}`);
     }
     const source = rows === 'all' && all ? all : name;
-    const result = dash.data(source);
+    const result = rowsOf(source);
     if (result.status !== 'ok') throw new Error(result.error || `${source} is ${result.status}`);
     const data = result.data || [];
     const file = fileName(dash.manifest.slug, label || name, format);
@@ -261,15 +274,9 @@
     const go = dialog.querySelector('[value="download"]');
     const choice = () => ({format: form.format.value, rows: form.rows.value});
     const update = () => {
-      const result = dash.data(choice().rows === 'all' && all ? all : name);
-      if (result.status === 'ok') {
-        const n = (result.data || []).length;
-        count.textContent = n === 1 ? '1 row' : `${n.toLocaleString()} rows`;
-        go.disabled = n === 0;
-      } else {
-        count.textContent = result.status === 'loading' ? 'The data is still loading.' : `Not available: ${result.error}`;
-        go.disabled = true;
-      }
+      const result = rowsOf(choice().rows === 'all' && all ? all : name);
+      count.textContent = rowCount(result);
+      go.disabled = result.status !== 'ok' || !(result.data || []).length;
     };
     form.addEventListener('change', update);
     dialog.querySelector('[value="cancel"]').addEventListener('click', () => dialog.close());

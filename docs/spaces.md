@@ -149,6 +149,8 @@ for byte, so nothing tells you that hidden spaces exist.
 | `GET /api/dashboards` | lists only dashboards you can open |
 | `GET /api/dashboards/<slug>` | 404 JSON, same body as a missing slug |
 | `GET /api/dashboards/<slug>/datasets/<name>` | 404 before the store is read |
+| `GET /api/dashboards/<slug>/views/<view>` | 404 before the view runs |
+| `GET /api/dashboards/<slug>/filters` | 404 before any options view runs |
 | `POST /api/dashboards/<slug>/refresh` | 404, nothing is queued |
 
 The refused and the missing response are identical, headers included. The operator sees a log line:
@@ -159,6 +161,51 @@ The scheduler and the start-up refresh run every dashboard, whoever can see it.
 The project-wide Forbidden page (403) is separate. It shows to someone outside `allowed_domains` /
 `allowed_emails` and says nothing about any space.
 
+## Row access
+
+Spaces decide who opens a dashboard. `row_filters` in `access.yml` decides which rows of a `serve: query` dataset
+each person reads (see [query-datasets.md](query-datasets.md)):
+
+```yaml
+row_filters:
+  region:                                   # a column of every dataset listed
+    datasets: [deliveries, finance/orders]  # dataset names (in every dashboard) or <dashboard>/<dataset>
+    values:
+      north-team: [north]                   # a group, email, "@domain" or service token: the values they read
+      ann@acme.com: [north, centre]
+      "@client-x.com": [west]
+    unmatched: deny                         # deny (default): no rows for anyone listed nowhere; all: every row
+```
+
+- A person reads the rows whose column holds one of their values. When several entries match them (a group and
+  their own email), they read the union of the values.
+- Several row filters on one dataset combine: a row must pass each.
+- A row filter **covers** a person when one of its entries matches them, or when none does and it says
+  `unmatched: deny`. Admins are never covered.
+- Values are strings, numbers or dates, compared as the column's type. A value that is not of that type matches no
+  row, and the log says so once.
+- `datasets` is required. Every dataset listed must be `serve: query` and on a store that can filter rows; a
+  listed name that matches no dataset, a `serve: browser` dataset or a dataset on a store that cannot filter rows
+  stops `serve` from starting. A browser dataset goes to the page whole, and the transforms and alerts that read
+  it see every row, so no row filter holds on one. A refresh that returns a listed dataset without
+  the column, or with it as a boolean or JSON, fails, and the dataset keeps its last rows.
+- `row_filters` needs a sign-in: with `auth.mode: none` it is an error.
+
+How it holds. Every view that reads a listed dataset, options views included, reads it through a CTE of the
+dataset's name that keeps only the person's rows, with the values bound as parameters; the view's SQL cannot reach
+the unfiltered table by that name. View results are cached per row scope, so nobody is served another person's
+result. A person a row filter covers:
+
+- reads no dataset whole: `serve: query` datasets are not in the page's manifest, and the dataset endpoint
+  answers 404 for them, to everyone;
+- gets an error from a view over a row-filtered dataset on a store that cannot filter rows, never every row;
+- is refused every raw-row view, which runs on the warehouse, where no CTE can shadow a table;
+- sees neither the row count nor the error text of a row-filtered dataset in the dashboard's state, only "the last
+  refresh failed".
+
+`dashsmith validate --run` checks that a CTE hides the table it is named after on every store holding a
+row-filtered dataset, and fails when it does not.
+
 ## What is not protected
 
 Spaces rest on the identity the auth mode provides.
@@ -168,11 +215,24 @@ Spaces rest on the identity the auth mode provides.
 - **`auth.mode: proxy` without `auth.proxy.cloudflare`**: the email header can be forged by anyone who reaches
   the app without going through the proxy. Spaces add nothing over what the network gives. dashsmith logs at
   start-up: `access.yml restricts ..., but auth.mode proxy has no Cloudflare JWT check: the email header can be
-  forged`. Set `auth.proxy.cloudflare` (see [docs/auth.md](auth.md)) or keep the app reachable only through the
-  proxy.
+  forged`, and, when `access.yml` sets `row_filters`, `access.yml sets row_filters, but auth.mode proxy has no
+  Cloudflare JWT check: the email header can be forged`: a forged header reads another person's rows. Set
+  `auth.proxy.cloudflare` (see [docs/auth.md](auth.md)) or keep the app reachable only through the proxy.
 
-Spaces give no per-dashboard access and no row-level security: a dashboard shows the same rows to everyone who
-can open it. A dashboard that needs a narrower audience than its space moves to its own space.
+Spaces give no per-dashboard access: a dashboard that needs a narrower audience than its space moves to its own
+space.
+
+**Browser datasets reach the browser whole. Views do not.** Whoever opens a dashboard can read every
+`serve: browser` dataset of it, whatever the page shows, and `export: false` does not change that. A view returns
+only its rows, through the person's row filters. Data that some viewers of a dashboard must not see is
+`serve: query` and read through views.
+
+**Row filters protect viewers, not authors.** View SQL is written in the dashboard repository by trusted authors
+and arrives through a reviewed pull request. dashsmith refuses a view that names a stored table
+(`<dashboard>__<dataset>`), a staging table (`…__staging`, `_dashsmith_staging_…`) or the metadata table
+(`_dashsmith_datasets`) directly.
+It cannot stop an author who builds a table name at run time: ClickHouse `merge()`, a Postgres `U&"…"` name,
+DuckDB `query_table`. Review view SQL like any other code with data access.
 
 ## Check it
 
@@ -186,7 +246,11 @@ can open it. A dashboard that needs a narrower audience than its space moves to 
 - an `access.yml` problem: an unknown top-level key, a `groups` or `spaces` section that is neither empty nor a
   mapping, an entry that is not a group, email, `@domain` or `<id>.access`, a `spaces` key that matches no
   folder, an empty rule, a rule key other than `allow` / `deny`, a repeated key, a group cycle. A YAML syntax error or a repeated key stops at the first one; every other
-  problem is listed.
+  problem is listed;
+- a `row_filters` problem: a column name that is not one, a missing `datasets`, a listed dataset that does not
+  exist, is `serve: browser` or sits on a store that cannot filter rows, an entry that is not a group, email,
+  `@domain` or `<id>.access`, a value that is not a string, number or date, `unmatched` other than `deny` or
+  `all`, or `row_filters` with `auth.mode: none`.
 
 When the project has spaces or an `access.yml`, it prints who can open each space. For the example above:
 

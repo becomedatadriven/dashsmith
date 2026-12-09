@@ -2,14 +2,17 @@ import json
 import logging
 import re
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from dashsmith import app as app_module
 from dashsmith.access import AccessError
 from dashsmith.app import create_app, isolate_scripts, static_version
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.sources import QueryError
+from dashsmith.stores import StoreError
 from tests.conftest import FakeSource, write_dashboard, write_space
 
 
@@ -53,6 +56,29 @@ def test_startup_loads_missing_datasets(client):
     assert body["status"] == "ok"
     assert body["stale"] is False
     assert client.fake.calls[0][1] == "demo/rows"
+
+
+ROWS = [{"i": 1, "f": 0.5, "s": "a", "b": True, "n": None, "d": "2026-01-02", "l": [1, {"k": "v"}]}]
+
+
+def test_dataset_body_keeps_its_shape_and_values(tmp_path):
+    write_dashboard(tmp_path / "dashboards", queries={"rows": "SELECT rows"})
+    with make_client(tmp_path, FakeSource({"SELECT rows": ROWS})) as c:
+        body = wait_loaded(c)
+    assert list(body) == [
+        "name",
+        "description",
+        "refresh",
+        "next_run",
+        "refreshed_at",
+        "duration_ms",
+        "rows",
+        "error",
+        "stale",
+        "status",
+    ]
+    assert json.dumps(body["rows"]) == json.dumps(ROWS)
+    assert (body["status"], body["error"], body["stale"]) == ("ok", None, False)
 
 
 def test_page_embeds_dashboard_and_manifest(client):
@@ -166,6 +192,29 @@ def test_dashboard_page_loads_export_js(client):
     assert page.index("/static/dash.js") < page.index("/static/export.js")
 
 
+def test_filter_bar_is_rendered_only_with_filters(tmp_path):
+    filters = {"supplier": {"type": "text", "label": "Supplier name"}, "period": {"type": "date-range"}}
+    write_dashboard(tmp_path / "dashboards", "plain")
+    write_dashboard(tmp_path / "dashboards", "filtered", filters=filters)
+    with make_client(tmp_path, FakeSource()) as c:
+        plain = c.get("/d/plain/").text
+        filtered = c.get("/d/filtered/").text
+    assert 'id="dash-filters"' not in plain
+    assert "/static/filters.js" not in plain
+    assert 'id="dash-filters"' in filtered
+    assert "Supplier name" in filtered
+    assert 'class="filter-toggle' in filtered
+    assert filtered.index('id="dash-filters"') < filtered.index('<main class="page">')
+    assert filtered.index("/static/dash.js") < filtered.index("/static/filters.js")
+
+
+def test_filter_styles_use_theme_variables():
+    css = (Path(app_module.__file__).parent / "static" / "dash.css").read_text()
+    rules = re.findall(r"[^{}]*\.filter[-\w]*[^{}]*\{[^}]*\}", css)
+    assert rules, "dash.css has no .filter-bar rules"
+    assert not [r for r in rules if re.search(r"#[0-9a-fA-F]{3,8}\b", r)]
+
+
 def test_export_off_marks_the_page(tmp_path):
     access = "spaces:\n  fin: {allow: [fiona@acme.com], export: false}\n"
     with proxy_client(project_with_spaces(tmp_path, access)) as c:
@@ -220,7 +269,8 @@ def test_refused_dataset_never_reads_store(tmp_path):
     with proxy_client(project_with_spaces(tmp_path)) as c:
         drain(c.app.state.refresher)
         calls = []
-        c.app.state.refresher.store.read = lambda *a: calls.append(a)
+        store = c.app.state.refresher.store
+        store.meta = store.rows = store.read = lambda *a: calls.append(a)
         assert c.get("/api/dashboards/budget/datasets/rows", headers=X).status_code == 404
         assert c.get("/api/dashboards/budget", headers=X).status_code == 404
         assert c.get("/d/budget/", headers=X).status_code == 404
@@ -446,3 +496,81 @@ def test_alerts_evaluate_after_startup_refresh_and_orphans_warn(tmp_path, caplog
     )
     assert any("notifier broken could not be built" in m for m in caplog.messages)
     assert any("[FIRING] High — x" in m for m in caplog.messages)
+
+
+def test_a_failed_start_closes_the_stores_and_sources(tmp_path, monkeypatch):
+    import dashsmith.app
+    from dashsmith.stores.duckdb import DuckDBStore
+
+    write_dashboard(tmp_path / "dashboards")
+    closed = []
+    real_close = DuckDBStore.close
+    monkeypatch.setattr(DuckDBStore, "close", lambda self: (closed.append("store"), real_close(self)))
+
+    def broken_engine(*args, **kwargs):
+        raise RuntimeError("engine setup failed")
+
+    monkeypatch.setattr(dashsmith.app, "AlertEngine", broken_engine)
+    fake = FakeSource()
+    fake.close = lambda: closed.append("source")
+    with pytest.raises(RuntimeError, match="engine setup failed"), make_client(tmp_path, fake):
+        pass
+    assert sorted(closed) == ["source", "store"]
+
+
+def views_dashboard(tmp_path):
+    folder = write_dashboard(
+        tmp_path / "dashboards",
+        queries={"small": "SELECT 1 AS x", "big": "SELECT 2 AS x"},
+        datasets={"big": {"serve": "query"}},
+        filters={
+            "state": {"type": "select", "multiple": True, "options": {"view": "states"}},
+            "when": {"type": "date-range"},
+        },
+    )
+    (folder / "views").mkdir()
+    for name in ("trend", "states", "unused"):
+        (folder / "views" / f"{name}.sql").write_text("SELECT 1")
+    (folder / "index.html").write_text("<script>dash.view('trend'); dash.data('small'); dash.view(\"trend\")</script>")
+
+
+def test_manifest_has_views_and_filters_but_no_query_datasets(tmp_path):
+    views_dashboard(tmp_path)
+    with make_client(tmp_path, FakeSource()) as c:
+        html = c.get("/d/demo/").text
+    manifest = json.loads(re.search(r'<script[^>]*id="dash-manifest"[^>]*>(.*?)</script>', html, re.S).group(1))
+    assert manifest["datasets"] == ["small"]
+    assert manifest["views"] == ["trend"]
+    assert manifest["filters"] == [
+        {"name": "state", "type": "select", "multiple": True},
+        {"name": "when", "type": "date-range", "multiple": False},
+    ]
+
+
+def test_query_dataset_endpoint_is_404(tmp_path):
+    views_dashboard(tmp_path)
+    with make_client(tmp_path, FakeSource()) as c:
+        assert c.get("/api/dashboards/demo/datasets/big").status_code == 404
+        assert c.get("/api/dashboards/demo/datasets/small").status_code == 200
+
+
+def test_a_store_outage_leaves_the_pages_up(client, caplog):
+    drain(client.app.state.refresher)
+
+    def down(slug, dataset):
+        raise StoreError("store 'local' unreachable")
+
+    client.app.state.stores.stores["local"].meta = down
+    client.app.state.stores.stores["local"].read = down
+    home = client.get("/")
+    listed = client.get("/api/dashboards")
+    state = client.get("/api/dashboards/demo")
+    assert home.status_code == listed.status_code == state.status_code == 200
+    dataset = state.json()["datasets"][0]
+    assert dataset["name"] == "rows" and dataset["rows"] is None and dataset["refreshed_at"] is None
+    assert dataset["error"] == "the store could not be read"
+    assert listed.json()[0]["datasets"][0] == dataset
+    rows = client.get("/api/dashboards/demo/datasets/rows")
+    assert rows.status_code == 200 and rows.json()["status"] == "error"
+    assert rows.json()["error"] == "the store could not be read"
+    assert "store 'local' unreachable" in caplog.text

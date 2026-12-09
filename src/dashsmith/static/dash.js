@@ -1,10 +1,14 @@
 // Page runtime: loads the dashboard's datasets and redraws on data, parameter and size changes.
 // The API matches the claude.ai Dashboard artifact, so its pages move over unchanged:
 //   dash.data(name)            -> {status: 'loading' | 'ok' | 'error', data, error, refreshedAt}
+//   dash.view(name)            -> {status: 'loading' | 'ok' | 'error', data, error, truncated}: a view of the
+//                                 dashboard, fetched with the filter values on load and on every filter change
 //   dash.draw(name, fn)        -> fn(el) for every [data-draw=name] element, on every redraw, and again
 //                                 when the element's width changes (a tab shown, the sidebar, the window)
 //   dash.calc(name, {inputs, fn}) -> derived dataset from other datasets
-//   dash.params() / dash.setParams(obj) -> page parameters, kept in the URL query
+//   dash.params() / dash.setParams(obj[, {delay}]) -> page parameters, kept in the URL query; a filter
+//                                 declared `multiple` is a list, written as a repeated key (state=A&state=B)
+//   dash.reloadViews()         -> fetch every view again
 //   dash.onData(fn)            -> fn() after every redraw
 //   dash.colors                -> chart palette from the --cds-chart-N CSS variables
 //   dash.setLink(fragment)     -> the #fragment of the page's URL
@@ -22,6 +26,17 @@
   const defaults = {};
   let scheduled = false;
   manifest.datasets.forEach((n) => datasets.set(n, {status: 'loading', data: null}));
+  const filters = new Map((manifest.filters || []).map((f) => [f.name, f]));
+  const isList = (name) => {
+    const f = filters.get(name);
+    return !!f && f.multiple && f.type !== 'date-range';
+  };
+  // name -> {status, data, error, truncated}; the views' in-flight requests, one AbortController each.
+  const views = new Map();
+  const inflight = new Map();
+  (manifest.views || []).forEach((n) => views.set(n, {status: 'loading', data: null, error: null, truncated: false}));
+  // The filter part of the URL query the views were last fetched with.
+  let viewQuery = null;
 
   function readColors() {
     const css = getComputedStyle(document.documentElement);
@@ -35,18 +50,100 @@
 
   function params() {
     const out = {...defaults};
-    new URLSearchParams(location.search).forEach((v, k) => { out[k] = v; });
+    filters.forEach((f, k) => { if (isList(k) && !(k in out)) out[k] = []; });
+    const q = new URLSearchParams(location.search);
+    // A list filter's empty key (`state=`) is an explicit empty selection: everything.
+    q.forEach((v, k) => { out[k] = isList(k) ? q.getAll(k).filter((x) => x !== '') : v; });
     return out;
   }
 
-  function setParams(next) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // Changes made with a delay wait here until the delay passes or an immediate change applies them.
+  let delayed = null;
+  let delayTimer = null;
+  // Views first load on DOMContentLoaded; a change made before then is in the URL that load reads.
+  let started = false;
+
+  // setParams(obj): null removes a key (its default applies). A filter declared `multiple` takes a list, written
+  // as a repeated key, and an empty list is written `key=` (everything, even when the filter has a default).
+  // setParams(obj, {delay: ms}) applies after `ms` without a further change; the next immediate call applies it.
+  function setParams(next, opts = {}) {
+    if (opts.delay > 0) {
+      delayed = {...delayed, ...next};
+      clearTimeout(delayTimer);
+      delayTimer = setTimeout(() => setParams({}), opts.delay);
+      return;
+    }
+    if (delayed) {
+      next = {...delayed, ...next};
+      delayed = null;
+      clearTimeout(delayTimer);
+    } else if (!Object.keys(next).length) {
+      return;
+    }
     const q = new URLSearchParams(location.search);
     Object.entries(next).forEach(([k, v]) => {
-      if (v === null || v === undefined || v === '' || v === defaults[k]) q.delete(k); else q.set(k, v);
+      if (isList(k) && Array.isArray(v)) {
+        q.delete(k);
+        if (same(v, defaults[k])) return;
+        if (!v.length) q.append(k, '');
+        v.forEach((item) => q.append(k, item));
+      } else if (v === null || v === undefined || v === '' || v === defaults[k]) {
+        q.delete(k);
+      } else {
+        q.set(k, v);
+      }
     });
     const qs = q.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
+    // The filter bar listens, and so can a page.
+    window.dispatchEvent(new CustomEvent('dashsmith:params'));
+    if (started && filterQuery() !== viewQuery) loadViews();
     redraw();
+  }
+
+  // The declared filters of the URL query, in URL order: what the view and filter endpoints read.
+  function filterQuery() {
+    const out = new URLSearchParams();
+    new URLSearchParams(location.search).forEach((v, k) => { if (filters.has(k)) out.append(k, v); });
+    return out.toString();
+  }
+
+  function view(name) {
+    return views.get(name) || {status: 'error', data: null, error: `unknown view ${name}`, truncated: false};
+  }
+
+  async function loadView(name) {
+    if (inflight.has(name)) inflight.get(name).abort();
+    const control = new AbortController();
+    inflight.set(name, control);
+    const prev = views.get(name);
+    // The rows on show stay readable while the next ones load.
+    views.set(name, {status: 'loading', data: prev ? prev.data : null, error: null, truncated: !!(prev && prev.truncated)});
+    const qs = filterQuery();
+    let next;
+    try {
+      const res = await fetch(api(`dashboards/${manifest.slug}/views/${name}`) + (qs ? `?${qs}` : ''),
+        {credentials: 'same-origin', signal: control.signal});
+      const body = await res.json();
+      // A view over a dataset whose first load has not finished stays loading; the top bar reloads it when the
+      // run ends.
+      if (res.ok && body.status === 'pending') next = {status: 'loading', data: null, error: null, truncated: false};
+      else if (!res.ok || body.status !== 'ok') throw new Error(body.error || body.detail || res.statusText);
+      else next = {status: 'ok', data: body.rows, error: null, truncated: !!body.truncated};
+    } catch (err) {
+      next = {status: 'error', data: null, error: String(err.message || err), truncated: false};
+    }
+    // A newer load took over: this response never lands.
+    if (control.signal.aborted) return;
+    inflight.delete(name);
+    views.set(name, next);
+    redraw();
+  }
+
+  function loadViews() {
+    viewQuery = filterQuery();
+    return Promise.all([...views.keys()].map(loadView));
   }
 
   function data(name) {
@@ -125,14 +222,20 @@
     redraw();
   }
 
+  // Every dataset and every view: on load, and after a refresh of the dashboard.
   function loadAll() {
-    return Promise.all(manifest.datasets.map(load));
+    return Promise.all([...manifest.datasets.map(load), loadViews()]);
   }
 
   const dash = {
-    data, draw, calc, params, setParams, onData,
+    data, view, draw, calc, params, setParams, onData,
     colors: [],
-    reload: loadAll,
+    // Load every dataset and view again (after a refresh of the dashboard); the filter bar re-reads its options.
+    reload() {
+      window.dispatchEvent(new CustomEvent('dashsmith:reload'));
+      return loadAll();
+    },
+    reloadViews: loadViews,
     // Draw everything again now.
     redraw,
     manifest,
@@ -152,5 +255,8 @@
 
   // A new theme changes the CSS variables dash.colors reads: draw again with them.
   window.addEventListener('dashsmith:theme', redraw);
-  document.addEventListener('DOMContentLoaded', loadAll);
+  document.addEventListener('DOMContentLoaded', () => {
+    started = true;
+    loadAll();
+  });
 })();

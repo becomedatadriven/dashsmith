@@ -1,9 +1,12 @@
 import json
 
+import pytest
+
+from dashsmith.access import AccessError
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.export import export, normalise_base
 from dashsmith.sources import QueryError
-from tests.conftest import FakeSource, write_alert, write_dashboard, write_space
+from tests.conftest import FakeSource, held_by_another_process, write_alert, write_dashboard, write_space
 
 
 def settings_for(tmp_path, **overrides) -> Settings:
@@ -118,3 +121,78 @@ def test_cli_export(tmp_path, monkeypatch):
     monkeypatch.setattr("dashsmith.export.build_sources", lambda *a, **k: {"warehouse": FakeSource(name="warehouse")})
     assert main(["export", "site", "--base", "/demo/"]) == 0
     assert 'data-base="/demo/"' in (tmp_path / "site" / "index.html").read_text()
+
+
+def test_export_while_the_store_is_in_use_fails_cleanly(tmp_path, monkeypatch, capsys):
+    from dashsmith.cli import main
+
+    write_dashboard(tmp_path / "dashboards")
+    (tmp_path / "dashsmith.yml").write_text("sources:\n  warehouse: {type: clickhouse, host: ch.example.com}\n")
+    path = tmp_path / ".cache" / "dashsmith.duckdb"
+    path.parent.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DASHSMITH_CONFIG", raising=False)
+    monkeypatch.delenv("DASHSMITH_CACHE_DIR", raising=False)
+    with held_by_another_process(path):
+        assert main(["export", "site"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("dashsmith: ") and "in use" in err
+    assert "Traceback" not in err
+    assert not (tmp_path / "site").exists()
+
+
+def test_export_leaves_out_dashboards_with_views_or_filters(tmp_path, capsys):
+    roots = tmp_path / "dashboards"
+    write_dashboard(roots, "plain")
+    explorer = write_dashboard(roots, "explorer")
+    (explorer / "views").mkdir()
+    (explorer / "views" / "trend.sql").write_text("SELECT 1")
+    write_dashboard(roots, "pick", filters={"q": {"type": "text"}})
+    code, out = run(tmp_path, FakeSource())
+    text = capsys.readouterr().out
+    assert code == 0
+    assert "left out explorer: it uses views or filters, which a static host cannot run" in text
+    assert "left out pick: it uses views or filters, which a static host cannot run" in text
+    assert (out / "d" / "plain" / "index.html").is_file()
+    assert not (out / "d" / "explorer").exists() and not (out / "d" / "pick").exists()
+    assert "exported 1 dashboards" in text
+
+
+def test_export_skips_query_datasets(tmp_path):
+    roots = tmp_path / "dashboards"
+    write_dashboard(
+        roots, "plain", queries={"small": "SELECT 1", "big": "SELECT 2"}, datasets={"big": {"serve": "query"}}
+    )
+    code, out = run(tmp_path, FakeSource())
+    assert code == 0
+    assert (out / "api" / "dashboards" / "plain" / "datasets" / "small.json").is_file()
+    assert not (out / "api" / "dashboards" / "plain" / "datasets" / "big.json").exists()
+
+
+ROW_FILTERED = "row_filters:\n  route:\n    datasets: [deliveries]\n    values:\n      ana@example.com: [NORTE]\n"
+
+
+def test_exports_a_project_with_row_filters_leaving_out_their_dashboards(tmp_path, capsys):
+    root = tmp_path / "dashboards"
+    write_dashboard(root, "open")
+    write_dashboard(
+        root, "explorer", queries={"deliveries": "SELECT deliveries"}, datasets={"deliveries": {"serve": "query"}}
+    )
+    (tmp_path / "access.yml").write_text(ROW_FILTERED)
+    fake = FakeSource()
+    code, out = run(tmp_path, fake, auth=AuthConfig(mode="proxy", email_header="X-Email"))
+    assert code == 0
+    assert (out / "d" / "open" / "index.html").is_file()
+    assert not (out / "d" / "explorer").exists()
+    assert "explorer" not in (out / "index.html").read_text()
+    assert "left out explorer: row_filters in access.yml cover its dataset deliveries" in capsys.readouterr().out
+    assert all(label.startswith("open/") for _, label in fake.calls)
+
+
+def test_export_refuses_a_row_filter_on_a_browser_dataset(tmp_path):
+    root = tmp_path / "dashboards"
+    write_dashboard(root, "open")
+    write_dashboard(root, "explorer", queries={"deliveries": "SELECT deliveries"})
+    (tmp_path / "access.yml").write_text(ROW_FILTERED)
+    with pytest.raises(AccessError, match="lists deliveries, which is serve: browser"):
+        run(tmp_path, FakeSource(), auth=AuthConfig(mode="proxy", email_header="X-Email"))

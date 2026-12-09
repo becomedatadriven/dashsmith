@@ -1,5 +1,6 @@
 from dashsmith import __version__
 from dashsmith.cli import main
+from tests.conftest import held_by_another_process, write_dashboard
 
 
 def test_init_creates_a_project(tmp_path, capsys):
@@ -149,3 +150,50 @@ def test_validate_flat_project_with_access_prints_spaces(tmp_path, monkeypatch, 
     assert main(["validate"]) == 0
     out = capsys.readouterr().out
     assert "spaces:" in out and "admins: a@x.com" in out
+
+
+def test_stores_lists_builtins(capsys):
+    assert main(["stores"]) == 0
+    out = capsys.readouterr().out
+    assert "duckdb" in out and "dashsmith.stores.duckdb.DuckDBStore" in out
+
+
+def serve_project(tmp_path, monkeypatch):
+    """A project in tmp_path, with uvicorn.run replaced by a recorder; returns the list of apps it was given."""
+    import uvicorn
+
+    write_dashboard(tmp_path / "dashboards")
+    (tmp_path / "dashsmith.yml").write_text("sources:\n  warehouse: {type: clickhouse, host: ch.example.com}\n")
+    (tmp_path / ".cache").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DASHSMITH_CONFIG", raising=False)
+    monkeypatch.delenv("DASHSMITH_CACHE_DIR", raising=False)
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app))
+    return started
+
+
+def test_serve_while_the_store_is_in_use_fails_cleanly(tmp_path, monkeypatch, capsys):
+    started = serve_project(tmp_path, monkeypatch)
+    with held_by_another_process(tmp_path / ".cache" / "dashsmith.duckdb"):
+        assert main(["serve"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("dashsmith: ") and "is in use by another dashsmith process" in err
+    assert "Traceback" not in err
+    assert started == []
+
+
+def test_serve_starts_the_app_when_the_store_opens(tmp_path, monkeypatch):
+    started = serve_project(tmp_path, monkeypatch)
+    assert main(["serve"]) == 0
+    assert len(started) == 1
+
+
+def test_access_errors_are_one_line(tmp_path, capsys):
+    write_dashboard(tmp_path / "dashboards")
+    (tmp_path / "dashsmith.yml").write_text("sources: {}\n")
+    (tmp_path / "access.yml").write_text("colour: red\n")
+    code = main(["export", str(tmp_path / "site"), "--config", str(tmp_path / "dashsmith.yml")])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("dashsmith: ") and "unknown top-level key 'colour'" in err

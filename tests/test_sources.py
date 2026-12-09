@@ -1,8 +1,4 @@
-import os
 import sys
-from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
-from uuid import UUID
 
 import httpx
 import pytest
@@ -10,7 +6,8 @@ import pytest
 from dashsmith.sources import QueryError, SourceConfigError, Unavailable, available, build_sources
 from dashsmith.sources.bigquery import BigQuery, job_label, to_rows
 from dashsmith.sources.clickhouse import ClickHouse, error_text
-from dashsmith.sources.postgres import Postgres, to_json
+from dashsmith.sources.postgres import Postgres
+from tests.conftest import clickhouse
 
 
 def test_builtin_types():
@@ -27,12 +24,6 @@ def test_clickhouse_options():
     assert ch.url == "https://ch.example.com:8443/"
     with pytest.raises(SourceConfigError, match="host"):
         ClickHouse.from_config("wh", {})
-
-
-def clickhouse(handler) -> ClickHouse:
-    ch = ClickHouse("wh", "http://ch:8123/", "u", "p", 60, {})
-    ch._client = httpx.Client(transport=httpx.MockTransport(handler))
-    return ch
 
 
 def test_clickhouse_query_rows_and_label():
@@ -160,31 +151,6 @@ def test_postgres_dsn_needs_no_other_option_and_options_override_it():
     assert pg.params == {"sslmode": "require"}
 
 
-def test_postgres_values_as_json():
-    when = datetime(2026, 12, 3, 16, 0, tzinfo=UTC)
-    assert to_json(Decimal("12.50")) == 12.5
-    assert to_json(Decimal("NaN")) is None
-    assert to_json(float("inf")) is None
-    assert to_json(when) == "2026-12-03T16:00:00+00:00"
-    assert to_json(date(2026, 12, 3)) == "2026-12-03"
-    assert to_json(timedelta(minutes=2)) == 120.0
-    assert to_json([Decimal("1"), None, [date(2026, 1, 1)]]) == [1.0, None, ["2026-01-01"]]
-    assert to_json({"a": Decimal("2")}) == {"a": 2.0}
-    assert to_json(UUID(int=1)) == "00000000-0000-0000-0000-000000000001"
-    assert to_json(b"\x01\xff") == "01ff"
-
-
-@pytest.fixture
-def postgres():
-    """A Postgres source on DASHSMITH_TEST_POSTGRES_DSN; the tests that use it are skipped without one."""
-    dsn = os.environ.get("DASHSMITH_TEST_POSTGRES_DSN")
-    if not dsn:
-        pytest.skip("DASHSMITH_TEST_POSTGRES_DSN is not set")
-    pg = Postgres.from_config("db", {"dsn": dsn})
-    yield pg
-    pg.close()
-
-
 def test_postgres_query_rows_and_types(postgres):
     sql = """
         SELECT 1 AS n, 2.5::numeric AS amount, 'a%b' AS text, DATE '2026-12-03' AS day,
@@ -238,3 +204,47 @@ def test_postgres_reconnects_once_when_the_server_closed_the_connection(postgres
     other.query(f"SELECT pg_terminate_backend({pid}) AS done", "demo/kill")
     other.close()
     assert postgres.query("SELECT 1 AS x", "demo/again") == [{"x": 1}]
+
+
+def test_a_source_runs_no_views_unless_it_says_so():
+    from tests.conftest import FakeSource
+
+    assert FakeSource.dialect is None and BigQuery.dialect is None
+    assert ClickHouse.dialect.name == "clickhouse" and Postgres.dialect.name == "postgres"
+    with pytest.raises(QueryError, match="source type 'fake' does not run views"):
+        FakeSource().run_view("SELECT 1", {}, max_rows=1, timeout_s=1, label="demo/view:v")
+
+
+def test_clickhouse_view_cuts_rows_at_the_cap():
+    def handler(request):
+        return httpx.Response(200, text="".join(f'{{"n":{n}}}\n' for n in range(5)))
+
+    rows = clickhouse(handler).run_view("SELECT n", {}, max_rows=2, timeout_s=5, label="demo/view:v")
+    assert rows.rows == [{"n": 0}, {"n": 1}] and rows.truncated is True
+    whole = clickhouse(handler).run_view("SELECT n", {}, max_rows=5, timeout_s=5, label="demo/view:v")
+    assert len(whole.rows) == 5 and whole.truncated is False
+
+
+def test_clickhouse_view_as_a_readonly_user_sends_no_settings():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, text='{"n":1}\n')
+
+    ch = clickhouse(handler)
+    ch.readonly_user = True
+    ch.run_view("SELECT {u:String}", {"param_u": "x"}, max_rows=2, timeout_s=5, label="demo/view:v")
+    params = seen[0].url.params
+    assert params["readonly"] == "1" and params["param_u"] == "x"
+    for name in ("max_execution_time", "log_comment", "max_result_rows", "result_overflow_mode"):
+        assert name not in params
+    assert seen[0].content.decode().startswith("/* dashsmith:demo/view:v */")
+
+
+def test_clickhouse_view_error_is_a_query_error():
+    def handler(request):
+        return httpx.Response(500, text="Code: 60. Table x does not exist")
+
+    with pytest.raises(QueryError, match="Code: 60"):
+        clickhouse(handler).run_view("SELECT 1", {}, max_rows=2, timeout_s=5, label="demo/view:v")

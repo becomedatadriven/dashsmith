@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from dashsmith import __version__
-from dashsmith.access import Access, load_access
+from dashsmith.access import Access, AccessError, load_access
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import FileStateStore
 from dashsmith.alerting.lifecycle import FIRING, InstanceState, NotFiring
@@ -28,9 +28,10 @@ from dashsmith.auth import Auth
 from dashsmith.config import Settings
 from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, now_utc
-from dashsmith.registry import DEFAULT_SPACE, Dashboard, Space, load_all, load_spaces
+from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
-from dashsmith.store import Store
+from dashsmith.stores import DatasetMeta, StoreError, Stores, effective_stores, open_stores
+from dashsmith.views import ViewRunner
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 # The alerts page lists instances that are firing, and those whose last message is at most this old.
@@ -154,44 +155,98 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         spaces = load_spaces(settings.dashboards_dir)
-        # An AccessError propagates: a project whose access.yml is wrong does not start.
-        access = load_access(settings.root / "access.yml", set(spaces))
+        # An AccessError propagates: a project whose access.yml is wrong does not start. A static copy has no
+        # sign-in and leaves row-filtered dashboards out (see dashsmith.export), so it skips the auth-mode check.
+        auth_mode = settings.auth.mode if static_base is None else None
+        access = load_access(settings.root / "access.yml", set(spaces), auth_mode)
         warn_open_spaces(access)
         app.state.spaces = spaces
         app.state.access = access
         sources = sources_factory() if sources_factory else build_sources(settings.sources, strict=False)
-        dashboards = load_all(
-            settings.dashboards_dir, set(settings.only) or None, set(sources), settings.default_source
-        )
-        store = Store(settings.cache_dir)
-        engine = None
-        if static_base is None:
-            engine = AlertEngine(
-                dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
-            )
-            warn_orphaned_alerts(engine)
-            if not settings.public_url and any(d.alerts for d in dashboards.values()):
-                log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
-        refresher = Refresher(dashboards, store, sources, engine=engine)
-        app.state.dashboards = dashboards
-        app.state.refresher = refresher
-        app.state.engine = engine
+        store = None
+        runner = None
+        refresher = None
         tasks = []
-        if static_base is None:
-            refresher.startup(now_utc())
-            tasks.append(asyncio.create_task(refresher.worker()))
-            if settings.scheduler:
-                tasks.append(asyncio.create_task(refresher.scheduler()))
-        log.info("dashsmith %s serving %d dashboards: %s", __version__, len(dashboards), ", ".join(dashboards))
         try:
+            store_config, default_store = effective_stores(settings)
+            dashboards = load_all(
+                settings.dashboards_dir,
+                set(settings.only) or None,
+                set(sources),
+                settings.default_source,
+                set(store_config),
+                default_store,
+            )
+            # A row filter that cannot hold would leave the dataset it meant unfiltered: the app does not start.
+            unheld = access.unknown_row_datasets(dashboards, not settings.only) + access.whole_row_datasets(dashboards)
+            if unheld:
+                raise AccessError("access.yml: " + "\n".join(unheld))
+            store = open_stores(settings, dashboards)
+            app.state.stores = store
+            unheld = unfiltered_stores(access, dashboards, store)
+            if unheld:
+                raise AccessError("access.yml: " + "\n".join(unheld))
+            runner = ViewRunner(
+                store,
+                sources,
+                access,
+                workers=settings.view_workers,
+                cache_entries=settings.view_cache_entries,
+                cache_rows=settings.view_cache_rows,
+                max_rows=settings.view_max_rows,
+                timeout_s=settings.view_timeout_s,
+            )
+            app.state.views = runner
+            engine = None
+            if static_base is None:
+                engine = AlertEngine(
+                    dashboards, store, FileStateStore(settings.cache_dir), build_alert_notifiers(), settings.public_url
+                )
+                warn_orphaned_alerts(engine)
+                if not settings.public_url and any(d.alerts for d in dashboards.values()):
+                    log.error("dashsmith.yml sets no public_url: the links in alert messages do not reach the app")
+            refresher = Refresher(
+                dashboards, store, sources, engine=engine, required_columns=access.required_columns(dashboards)
+            )
+            app.state.dashboards = dashboards
+            app.state.refresher = refresher
+            app.state.engine = engine
+            if static_base is None:
+                refresher.startup(now_utc())
+                tasks.append(asyncio.create_task(refresher.worker()))
+                if settings.scheduler:
+                    tasks.append(asyncio.create_task(refresher.scheduler()))
+            log.info("dashsmith %s serving %d dashboards: %s", __version__, len(dashboards), ", ".join(dashboards))
             yield
         finally:
             for task in tasks:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            if refresher is not None:
+                # Waits for a refresh or alert pass running now, so the stores close under no write.
+                await asyncio.to_thread(refresher.close)
+            if runner is not None:
+                # Waits for the views running now, so the stores close under no query.
+                await asyncio.to_thread(runner.close)
             for source in sources.values():
                 source.close()
+            if store is not None:
+                store.close()
+
+    def unfiltered_stores(access: Access, dashboards: dict[str, Dashboard], stores: Stores) -> list[str]:
+        """The row-filtered datasets on a store that cannot filter rows (Store.supports_row_filters)."""
+        problems = []
+        for row_filter in access.row_filters:
+            for dashboard in dashboards.values():
+                for name in dashboard.datasets:
+                    on = stores.of(dashboard.slug, name)
+                    if row_filter.applies(dashboard.slug, name) and not on.supports_row_filters:
+                        problems.append(
+                            f"{dashboard.slug}: row_filters.{row_filter.column} lists {name}, which is in store "
+                            f"{on.name}, which cannot filter rows"
+                        )
+        return problems
 
     def build_alert_notifiers():
         """The notifiers of dashsmith.yml; one that cannot be built is logged and left out, and alerts naming it skip
@@ -217,17 +272,22 @@ def create_app(
             )
 
     def warn_open_spaces(access: Access) -> None:
-        """Warn when access.yml restricts spaces the auth mode cannot protect."""
-        if not access.restricted:
-            return
-        names = ", ".join(access.restricted)
-        if settings.auth.mode == "none":
-            log.warning("access.yml restricts %s, but auth.mode is none: every space is open", names)
-        elif settings.auth.mode == "proxy" and not settings.auth.cloudflare_team_domain:
+        """Warn when access.yml restricts spaces or rows the auth mode cannot protect."""
+        forgeable = settings.auth.mode == "proxy" and not settings.auth.cloudflare_team_domain
+        if access.restricted:
+            names = ", ".join(access.restricted)
+            if settings.auth.mode == "none":
+                log.warning("access.yml restricts %s, but auth.mode is none: every space is open", names)
+            elif forgeable:
+                log.warning(
+                    "access.yml restricts %s, but auth.mode proxy has no Cloudflare JWT check: "
+                    "the email header can be forged",
+                    names,
+                )
+        if access.row_filters and forgeable and static_base is None:
             log.warning(
-                "access.yml restricts %s, but auth.mode proxy has no Cloudflare JWT check: "
-                "the email header can be forged",
-                names,
+                "access.yml sets row_filters, but auth.mode proxy has no Cloudflare JWT check: "
+                "the email header can be forged"
             )
 
     def message_page(
@@ -304,22 +364,38 @@ def create_app(
             raise HTTPException(404, f"no dashboard named {slug}")
         return dashboard
 
-    def dataset_state(request: Request, dashboard: Dashboard, name: str) -> dict:
+    def dataset_state(request: Request, dashboard: Dashboard, name: str, meta: DatasetMeta | None = None) -> dict:
+        """The dataset's refresh state, as the viewer may see it; `meta` is its metadata when the caller has read it
+        already."""
         refresher: Refresher = request.app.state.refresher
-        entry = refresher.store.read(dashboard.slug, name) or {}
-        refreshed_at = entry.get("refreshed_at")
+        unreadable = False
+        if meta is None:
+            try:
+                meta = refresher.store.meta(dashboard.slug, name) or DatasetMeta(attempted_at="")
+            except StoreError as exc:
+                # The page stays up while a store is down; the dataset shows as unreadable.
+                log.warning("%s/%s: the store could not be read: %s", dashboard.slug, name, exc)
+                meta, unreadable = DatasetMeta(attempted_at=""), True
+        refreshed_at = meta.refreshed_at
         stale_after = timedelta(hours=dashboard.datasets[name].stale_after_hours)
         stale = refreshed_at is None or now_utc() - datetime.fromisoformat(refreshed_at) > stale_after
         next_run = refresher.next_run(dashboard.slug, name)
+        # A person a row filter covers learns neither the dataset's row count nor its error text, which can quote
+        # values; the refresher logs the full error.
+        row_filtered = request.app.state.access.row_scope(viewer(request), dashboard.slug, name) is not None
         return {
             "name": name,
             "description": dashboard.datasets[name].description,
             "refresh": dashboard.datasets[name].refresh,
             "next_run": next_run.isoformat() if next_run else None,
             "refreshed_at": refreshed_at,
-            "duration_ms": entry.get("duration_ms"),
-            "rows": len(entry["rows"]) if "rows" in entry else None,
-            "error": entry.get("error"),
+            "duration_ms": meta.duration_ms,
+            "rows": None if row_filtered else meta.row_count,
+            "error": "the store could not be read"
+            if unreadable
+            else "the last refresh failed"
+            if row_filtered and meta.error
+            else meta.error,
             "stale": stale,
         }
 
@@ -369,7 +445,15 @@ def create_app(
             if exc.status_code != 404:
                 raise
             return not_found_page(request)
-        manifest = {"slug": slug, "title": dashboard.title, "datasets": list(dashboard.datasets)}
+        used_views = set(VIEW_REF.findall(dashboard.page))
+        manifest = {
+            "slug": slug,
+            "title": dashboard.title,
+            "datasets": [n for n, d in dashboard.datasets.items() if d.serve != "query"],
+            # Only the views the page names: options views and views the page never reads are not fetched.
+            "views": [n for n in dashboard.views if n in used_views],
+            "filters": [{"name": f.name, "type": f.type, "multiple": f.multiple} for f in dashboard.filters.values()],
+        }
         groups, show_spaces, index = dashboard_index(request)
         return templates.TemplateResponse(
             request,
@@ -398,20 +482,56 @@ def create_app(
     @app.get("/api/dashboards/{slug}/datasets/{name}")
     def get_dataset(request: Request, slug: str, name: str):
         dashboard = get_dashboard(request, slug)
-        if name not in dashboard.datasets:
+        if name not in dashboard.datasets or dashboard.datasets[name].serve == "query":
             raise HTTPException(404, f"{slug} has no dataset named {name}")
-        entry = request.app.state.refresher.store.read(slug, name)
-        if not entry or "rows" not in entry:
+        # A browser dataset goes out whole, so a person a row filter covers on it gets none of it.
+        if request.app.state.access.row_scope(viewer(request), slug, name) is not None:
+            raise HTTPException(403, f"{name} is row-filtered; read it through a view")
+        # One snapshot: the metadata and the rows describe the same load.
+        try:
+            entry = request.app.state.refresher.store.read(slug, name)
+        except StoreError as exc:
+            log.warning("%s/%s: the store could not be read: %s", slug, name, exc)
+            return {"name": name, "status": "error", "error": "the store could not be read", "rows": []}
+        meta = DatasetMeta.from_entry(entry) if entry is not None else None
+        rows = entry.get("rows") if entry is not None else None
+        if rows is None:
             # 200, so the browser does not log a failed request for a dataset that never loaded.
-            error = (entry or {}).get("error")
+            error = meta.error if meta else None
             return {
                 "name": name,
                 "status": "error" if error else "pending",
                 "error": error or "not loaded yet",
                 "rows": [],
             }
-        state = dataset_state(request, dashboard, name)
-        return {**state, "status": "ok", "rows": entry["rows"]}
+        state = dataset_state(request, dashboard, name, meta)
+        return {**state, "status": "ok", "rows": rows}
+
+    @app.get("/api/dashboards/{slug}/views/{view}")
+    async def get_view(request: Request, slug: str, view: str) -> dict:
+        dashboard = get_dashboard(request, slug)
+        if view not in dashboard.views:
+            raise HTTPException(404, f"{slug} has no view named {view}")
+        runner: ViewRunner = request.app.state.views
+        identity = viewer(request)
+        # Options views run while the values resolve: off the event loop.
+        values = await asyncio.to_thread(runner.resolve, dashboard, request.query_params.multi_items(), identity)
+        result = await runner.run(dashboard, view, values, identity)
+        return {
+            "name": view,
+            "status": "pending" if result.pending else "error" if result.error else "ok",
+            "rows": result.rows,
+            "truncated": result.truncated,
+            "max_rows": result.max_rows,
+            "error": result.error,
+        }
+
+    @app.get("/api/dashboards/{slug}/filters")
+    async def get_filters(request: Request, slug: str) -> list[dict]:
+        dashboard = get_dashboard(request, slug)
+        runner: ViewRunner = request.app.state.views
+        values = await asyncio.to_thread(runner.resolve, dashboard, request.query_params.multi_items(), viewer(request))
+        return values.public()
 
     @app.post("/api/dashboards/{slug}/refresh")
     def refresh(request: Request, slug: str) -> dict:

@@ -27,7 +27,11 @@ TOP_KEYS = {
     "scheduler",
     "public_url",
     "notifiers",
+    "stores",
+    "store",
+    "views",
 }
+VIEW_SETTINGS = {"max_rows", "timeout", "workers", "cache_entries", "cache_rows"}
 AUTH_MODES = {"none", "proxy", "oidc"}
 THEMES = {"auto", "light", "dark"}
 
@@ -97,8 +101,56 @@ class Settings:
     # The address people reach the app at, without a trailing slash; links in alerts start with it.
     public_url: str = ""
     notifiers: dict[str, dict] = field(default_factory=dict)
+    # Where datasets are stored; empty is one DuckDB file in cache_dir (see dashsmith.stores.effective_stores).
+    stores: dict[str, dict] = field(default_factory=dict)
+    default_store: str = ""
+    # Views: the most rows one returns, how long it may run, the threads that run them, the results kept and the
+    # rows those results hold in all.
+    view_max_rows: int = 50_000
+    view_timeout_s: float = 30
+    view_workers: int = 4
+    view_cache_entries: int = 512
+    view_cache_rows: int = 500_000
     # Restricts the app to these dashboards (folder names); empty is all.
     only: frozenset[str] = frozenset()
+
+
+def resolve_store_paths(options: dict, root: Path) -> dict:
+    """A store's options with a duckdb `path` made absolute, relative to the project folder."""
+    raw = options.get("path")
+    if options.get("type") != "duckdb" or not isinstance(raw, str) or not raw:
+        return options
+    resolved = Path(raw).expanduser()
+    return {**options, "path": str(resolved if resolved.is_absolute() else root / resolved)}
+
+
+def view_settings(raw: Any, path: Path) -> dict[str, Any]:
+    """The Settings fields of the `views:` mapping of dashsmith.yml."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: views must be a mapping of {sorted(VIEW_SETTINGS)}")
+    unknown = set(raw) - VIEW_SETTINGS
+    if unknown:
+        raise ConfigError(f"{path}: unknown keys under views: {sorted(unknown)} (allowed: {sorted(VIEW_SETTINGS)})")
+    out: dict[str, Any] = {}
+    for key, field_name in (
+        ("max_rows", "view_max_rows"),
+        ("workers", "view_workers"),
+        ("cache_entries", "view_cache_entries"),
+        ("cache_rows", "view_cache_rows"),
+    ):
+        if key in raw:
+            value = raw[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ConfigError(f"{path}: views.{key} must be a positive integer")
+            out[field_name] = value
+    if "timeout" in raw:
+        value = raw["timeout"]
+        if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            raise ConfigError(f"{path}: views.timeout must be a positive number of seconds")
+        out["view_timeout_s"] = float(value)
+    return out
 
 
 def load_settings(
@@ -130,6 +182,16 @@ def load_settings(
     default_source = str(raw.get("default_source") or (next(iter(sources)) if len(sources) == 1 else ""))
     if default_source and default_source not in sources:
         raise ConfigError(f"{path}: default_source '{default_source}' is not one of the sources {sorted(sources)}")
+
+    stores = raw.get("stores") or {}
+    if not isinstance(stores, dict) or not all(isinstance(v, dict) and v.get("type") for v in stores.values()):
+        raise ConfigError(f"{path}: stores must map a name to a mapping with a 'type'")
+    stores = {name: resolve_store_paths(options, root) for name, options in stores.items()}
+    default_store = str(raw.get("store") or (next(iter(stores)) if len(stores) == 1 else ""))
+    if default_store and default_store not in stores:
+        raise ConfigError(f"{path}: store '{default_store}' is not one of the stores {sorted(stores)}")
+    if len(stores) > 1 and not default_store:
+        raise ConfigError(f"{path}: several stores are defined; name the default one with `store:`")
 
     auth_raw = raw.get("auth") or {"mode": "none"}
     mode = str(auth_raw.get("mode", "none"))
@@ -177,6 +239,9 @@ def load_settings(
         auth=auth,
         public_url=str(raw.get("public_url") or "").strip().rstrip("/"),
         notifiers=notifiers,
+        stores=stores,
+        default_store=default_store,
         scheduler=bool(sched) if not isinstance(sched, str) else sched.lower() not in ("0", "false", "no"),
         only=frozenset(only or ()),
+        **view_settings(raw.get("views"), path),
     )

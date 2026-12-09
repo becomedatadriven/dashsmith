@@ -19,8 +19,17 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8
+        env:
+          CLICKHOUSE_PASSWORD: test
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "clickhouse-client --password test --query 'SELECT 1'"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       DASHSMITH_TEST_POSTGRES_DSN: postgresql://postgres:test@localhost:5432/postgres
+      DASHSMITH_TEST_CLICKHOUSE_URL: http://default:test@localhost:8123
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

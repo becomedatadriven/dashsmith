@@ -1,4 +1,4 @@
-"""The dashsmith command: serve, validate, export, init, sources, version."""
+"""The dashsmith command: serve, validate, export, init, sources, stores, version."""
 
 from __future__ import annotations
 
@@ -23,19 +23,28 @@ def cmd_serve(args) -> int:
     import uvicorn
 
     from dashsmith.app import create_app
+    from dashsmith.stores import build_stores, effective_stores
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = _settings(args, scheduler=False if args.no_scheduler else None)
-    # Behind a reverse proxy: trust its X-Forwarded-* headers for the scheme and client address.
-    uvicorn.run(
-        create_app(settings),
-        host=args.host,
-        port=args.port,
-        proxy_headers=True,
-        forwarded_allow_ips="*",
-        log_level="info",
-    )
+    # The stores open before the server starts, so a DuckDB file another process holds stops `serve` with a clear
+    # message; they stay open while it runs, and the app's own opens of the file share this process's database.
+    config, _ = effective_stores(settings)
+    held = build_stores(config, root=settings.root, cache_dir=settings.cache_dir)
+    try:
+        # Behind a reverse proxy: trust its X-Forwarded-* headers for the scheme and client address.
+        uvicorn.run(
+            create_app(settings),
+            host=args.host,
+            port=args.port,
+            proxy_headers=True,
+            forwarded_allow_ips="*",
+            log_level="info",
+        )
+    finally:
+        for store in held.values():
+            store.close()
     return 0
 
 
@@ -78,10 +87,9 @@ def cmd_init(args) -> int:
     return 0
 
 
-def cmd_sources(args) -> int:
-    from dashsmith.sources import available
-
-    for kind, cls in sorted(available().items()):
+def _list_types(types: dict) -> int:
+    """One line per installed type: its class and the first line of its docstring, or the extra it needs."""
+    for kind, cls in sorted(types.items()):
         missing = cls.missing_extra()
         if missing:
             doc = f'not installed: pip install "dashsmith[{missing}]"'
@@ -89,6 +97,18 @@ def cmd_sources(args) -> int:
             doc = (cls.__doc__ or "").strip().split("\n")[0]
         print(f"{kind:12} {cls.__module__}.{cls.__name__}  {doc}")
     return 0
+
+
+def cmd_sources(args) -> int:
+    from dashsmith.sources import available
+
+    return _list_types(available())
+
+
+def cmd_stores(args) -> int:
+    from dashsmith.stores import available
+
+    return _list_types(available())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,14 +147,19 @@ def main(argv: list[str] | None = None) -> int:
     sources = sub.add_parser("sources", help="list the installed data source types, plugins included")
     sources.set_defaults(func=cmd_sources)
 
+    stores = sub.add_parser("stores", help="list the installed store types, plugins included")
+    stores.set_defaults(func=cmd_stores)
+
     args = parser.parse_args(argv)
     try:
         return args.func(args)
     except Exception as exc:  # a clean message, not a traceback, for configuration errors
+        from dashsmith.access import AccessError
         from dashsmith.config import ConfigError
         from dashsmith.sources import SourceConfigError
+        from dashsmith.stores import StoreConfigError, StoreError
 
-        if isinstance(exc, ConfigError | SourceConfigError):
+        if isinstance(exc, AccessError | ConfigError | SourceConfigError | StoreConfigError | StoreError):
             print(f"dashsmith: {exc}", file=sys.stderr)
             return 2
         raise
