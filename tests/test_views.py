@@ -370,6 +370,7 @@ def test_refresh_worker_is_not_blocked_by_views_waiting_for_options(tmp_path):
         time.sleep(0.3)
         # Every options view now misses the cache and queues behind the slow view.
         runner._cache.clear()
+        runner._cached_rows = 0
         threads += [
             threading.Thread(target=lambda i=i: c.get(f"/api/dashboards/explorer/filters?supplier={i}"))
             for i in range(60)

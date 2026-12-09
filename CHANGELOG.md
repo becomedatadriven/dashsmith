@@ -4,7 +4,8 @@
 - `serve: query` keeps a dataset on the server. The page reads it through views, `views/<name>.sql` run on the
   stored rows with the filter values bound as parameters, and `dash.view(name)` in the runtime. A refresh streams
   the source's rows into the store in batches and swaps them in at once. Views have a row cap, a timeout, a
-  result cache keyed on the datasets' versions, their own thread pool and optional `views/<name>.py` transforms.
+  result cache keyed on the datasets' versions and bounded by `views.cache_entries` and `views.cache_rows`, their
+  own thread pool and optional `views/<name>.py` transforms.
   `data-export` and `dash.download` save a view's rows too.
 - `filters:` in `dashboard.yml`: select (fixed values, or options from a view that may depend on earlier
   filters), date range with presets, date, number and text. dashsmith draws a filter bar above the page, folded

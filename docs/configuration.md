@@ -18,7 +18,7 @@ belong in the environment, not in the file.
 | `sources` | none | Name → `{type, ...options}`; see [sources.md](sources.md) |
 | `stores` | one DuckDB file, `<cache_dir>/dashsmith.duckdb` | Name → `{type, ...options}`: where datasets are stored (`duckdb`, `clickhouse`, `postgres`, plugins); see [query-datasets.md](query-datasets.md#stores) |
 | `store` | the only store, if there is one | The store a dataset is on when it names none; required with several stores |
-| `views` | see below | Defaults for every view: `max_rows` (50000), `timeout` (30 s), `workers` (4 threads), `cache_entries` (512 results) |
+| `views` | see below | Defaults for every view: `max_rows` (50000), `timeout` (30 s), `workers` (4 threads), `cache_entries` (512 results), `cache_rows` (500000 rows across those results) |
 | `auth` | `{mode: none}` | See [auth.md](auth.md) |
 | `scheduler` | `true` | `false` refreshes only at start-up and on "Refresh now" |
 | `public_url` | none | The URL people open the app at; alert messages link to it. Required once any dashboard has an alert |

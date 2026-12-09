@@ -253,8 +253,9 @@ def _failed(error: str, max_rows: int) -> _Outcome:
 
 class ViewRunner:
     """Runs a dashboard's views on its stores, in a pool of `workers` threads separate from the refresher, keeping
-    the last `cache_entries` results. A view returns at most `max_rows` rows and runs at most `timeout_s` seconds
-    unless its own settings say otherwise."""
+    the most recently used results: at most `cache_entries` of them, holding at most `cache_rows` rows in all. A
+    result of more rows than that is not kept. A view returns at most `max_rows` rows and runs at most `timeout_s`
+    seconds unless its own settings say otherwise."""
 
     def __init__(
         self,
@@ -264,6 +265,7 @@ class ViewRunner:
         *,
         workers: int,
         cache_entries: int,
+        cache_rows: int = 500_000,
         max_rows: int,
         timeout_s: float,
         clock: Callable[[], float] = time.monotonic,
@@ -272,13 +274,16 @@ class ViewRunner:
         self.sources = sources
         self.access = access
         self.cache_entries = cache_entries
+        self.cache_rows = cache_rows
         self.max_rows = max_rows
         self.timeout_s = timeout_s
         self.clock = clock
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dashsmith-view")
         self._lock = threading.Lock()
-        # Each result with the clock time it expires at, None for never.
+        # Each result with the clock time it expires at, None for never, least recently used first.
         self._cache: OrderedDict[tuple, tuple[_Outcome, float | None]] = OrderedDict()
+        # The rows the cached results hold in all.
+        self._cached_rows = 0
         # The run budget of each raw-row view, by (dashboard, view, max_per_minute).
         self._buckets: dict[tuple[str, str, int], _Bucket] = {}
         self._inflight: dict[tuple, Future] = {}
@@ -406,13 +411,11 @@ class ViewRunner:
         if isinstance(job, _Outcome):
             return _done(job)
         with self._lock:
+            self._purge_expired()
             cached = self._cache.get(job.key)
             if cached is not None:
-                outcome, expires = cached
-                if expires is None or self.clock() < expires:
-                    self._cache.move_to_end(job.key)
-                    return _done(outcome)
-                del self._cache[job.key]
+                self._cache.move_to_end(job.key)
+                return _done(cached[0])
             future = self._inflight.get(job.key)
             if future is not None:
                 return future
@@ -604,15 +607,31 @@ class ViewRunner:
             raise
         self._finish(job, future, outcome)
 
+    def _purge_expired(self) -> None:
+        """Drop the cached results whose time is up; called under the lock."""
+        now = self.clock()
+        for key in [key for key, (_, expires) in self._cache.items() if expires is not None and now >= expires]:
+            self._drop(key)
+
+    def _drop(self, key: tuple) -> None:
+        """Drop one cached result; called under the lock."""
+        outcome, _ = self._cache.pop(key)
+        self._cached_rows -= len(outcome.result.rows)
+
     def _finish(self, job: _Job, future: Future, outcome: _Outcome) -> None:
-        """Hand the outcome to every waiter; a result without an error is cached."""
+        """Hand the outcome to every waiter; a result without an error is cached, unless it alone holds more than
+        `cache_rows` rows. The least recently used results leave to keep within `cache_entries` and `cache_rows`."""
         with self._lock:
-            if outcome.result.error is None:
+            self._purge_expired()
+            rows = len(outcome.result.rows)
+            if outcome.result.error is None and rows <= self.cache_rows:
+                if job.key in self._cache:
+                    self._drop(job.key)
                 expires = None if job.ttl_s is None else self.clock() + job.ttl_s
                 self._cache[job.key] = (outcome, expires)
-                self._cache.move_to_end(job.key)
-                while len(self._cache) > self.cache_entries:
-                    self._cache.popitem(last=False)
+                self._cached_rows += rows
+                while len(self._cache) > self.cache_entries or self._cached_rows > self.cache_rows:
+                    self._drop(next(iter(self._cache)))
             self._inflight.pop(job.key, None)
             self._running.discard(job.key)
         _settle(future, outcome)

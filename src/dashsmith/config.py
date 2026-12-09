@@ -31,7 +31,7 @@ TOP_KEYS = {
     "store",
     "views",
 }
-VIEW_SETTINGS = {"max_rows", "timeout", "workers", "cache_entries"}
+VIEW_SETTINGS = {"max_rows", "timeout", "workers", "cache_entries", "cache_rows"}
 AUTH_MODES = {"none", "proxy", "oidc"}
 THEMES = {"auto", "light", "dark"}
 
@@ -104,11 +104,13 @@ class Settings:
     # Where datasets are stored; empty is one DuckDB file in cache_dir (see dashsmith.stores.effective_stores).
     stores: dict[str, dict] = field(default_factory=dict)
     default_store: str = ""
-    # Views: the most rows one returns, how long it may run, the threads that run them, the results kept.
+    # Views: the most rows one returns, how long it may run, the threads that run them, the results kept and the
+    # rows those results hold in all.
     view_max_rows: int = 50_000
     view_timeout_s: float = 30
     view_workers: int = 4
     view_cache_entries: int = 512
+    view_cache_rows: int = 500_000
     # Restricts the app to these dashboards (folder names); empty is all.
     only: frozenset[str] = frozenset()
 
@@ -136,6 +138,7 @@ def view_settings(raw: Any, path: Path) -> dict[str, Any]:
         ("max_rows", "view_max_rows"),
         ("workers", "view_workers"),
         ("cache_entries", "view_cache_entries"),
+        ("cache_rows", "view_cache_rows"),
     ):
         if key in raw:
             value = raw[key]

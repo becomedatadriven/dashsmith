@@ -63,6 +63,7 @@ def test_stores_default_to_none_configured(tmp_path):
     s = load_settings(write(tmp_path, "title: x\n"))
     assert (s.stores, s.default_store) == ({}, "")
     assert (s.view_max_rows, s.view_timeout_s, s.view_workers, s.view_cache_entries) == (50_000, 30, 4, 512)
+    assert s.view_cache_rows == 500_000
 
 
 def test_single_store_is_the_default(tmp_path):
@@ -122,8 +123,10 @@ def test_several_stores_need_a_default(tmp_path):
 
 
 def test_views_settings_are_read(tmp_path):
-    s = load_settings(write(tmp_path, "views: {max_rows: 10, timeout: 2.5, workers: 2, cache_entries: 8}\n"))
+    text = "views: {max_rows: 10, timeout: 2.5, workers: 2, cache_entries: 8, cache_rows: 100}\n"
+    s = load_settings(write(tmp_path, text))
     assert (s.view_max_rows, s.view_timeout_s, s.view_workers, s.view_cache_entries) == (10, 2.5, 2, 8)
+    assert s.view_cache_rows == 100
 
 
 @pytest.mark.parametrize(

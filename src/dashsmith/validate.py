@@ -560,6 +560,7 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
                 access,
                 workers=1,
                 cache_entries=settings.view_cache_entries,
+                cache_rows=settings.view_cache_rows,
                 max_rows=settings.view_max_rows,
                 timeout_s=settings.view_timeout_s,
             )

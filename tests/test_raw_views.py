@@ -35,10 +35,11 @@ class RawSource(FakeSource):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.views: list[tuple[str, dict, str]] = []
+        self.rows_per_view = 1
 
     def run_view(self, sql, params, *, max_rows, timeout_s, label):
         self.views.append((sql, params, label))
-        return ViewRows([{"unit": params.get("param_unit")}], False)
+        return ViewRows([{"unit": params.get("param_unit")}] * self.rows_per_view, False)
 
 
 def explorer(tmp_path, max_per_minute=None, access=None):
@@ -156,7 +157,7 @@ class Clock:
         return self.now
 
 
-def direct_runner(tmp_path, max_per_minute=2):
+def direct_runner(tmp_path, max_per_minute=2, cache_rows=1000):
     explorer(tmp_path, max_per_minute=max_per_minute)
     dashboard = load(tmp_path / "dashboards" / "explorer")
     fake = RawSource()
@@ -167,6 +168,7 @@ def direct_runner(tmp_path, max_per_minute=2):
         Access(),
         workers=1,
         cache_entries=16,
+        cache_rows=cache_rows,
         max_rows=100,
         timeout_s=5,
         clock=clock,
@@ -305,3 +307,61 @@ def test_raw_view_with_two_statements_is_a_validate_error(tmp_path, capsys):
     settings = raw_project(tmp_path, view_sql="SELECT 1; SELECT 2", source="warehouse")
     assert validate(settings, []) == 1
     assert "explorer: view lots holds more than one statement" in capsys.readouterr().err
+
+
+def cached_units(runner) -> list[str]:
+    return [outcome.result.rows[0]["unit"] for outcome, _ in runner._cache.values()]
+
+
+def test_view_cache_holds_at_most_cache_rows_rows(tmp_path):
+    runner, dashboard, fake, _ = direct_runner(tmp_path, max_per_minute=100, cache_rows=3)
+    try:
+        for unit in "ABC":
+            run(runner, dashboard, unit)
+        assert cached_units(runner) == ["A", "B", "C"]
+        fake.rows_per_view = 2
+        run(runner, dashboard, "D")
+        assert cached_units(runner) == ["C", "D"]
+        assert runner._cached_rows == 3
+    finally:
+        runner.close()
+
+
+def test_a_result_larger_than_the_cache_is_not_cached(tmp_path):
+    runner, dashboard, fake, _ = direct_runner(tmp_path, max_per_minute=100, cache_rows=3)
+    try:
+        run(runner, dashboard, "A")
+        fake.rows_per_view = 4
+        assert len(run(runner, dashboard, "B").rows) == 4
+        assert cached_units(runner) == ["A"]
+        run(runner, dashboard, "B")
+        assert len(fake.views) == 3
+    finally:
+        runner.close()
+
+
+def test_expired_raw_results_leave_the_cache_on_the_next_insert(tmp_path):
+    runner, dashboard, fake, clock = direct_runner(tmp_path, max_per_minute=100)
+    try:
+        run(runner, dashboard, "A")
+        run(runner, dashboard, "B")
+        clock.now += 61
+        run(runner, dashboard, "C")
+        assert cached_units(runner) == ["C"]
+        assert runner._cached_rows == 1
+    finally:
+        runner.close()
+
+
+def test_expired_raw_results_leave_the_cache_on_access(tmp_path):
+    runner, dashboard, fake, clock = direct_runner(tmp_path, max_per_minute=100)
+    try:
+        run(runner, dashboard, "A")
+        run(runner, dashboard, "B")
+        clock.now += 30
+        run(runner, dashboard, "C")
+        clock.now += 31
+        run(runner, dashboard, "C")
+        assert cached_units(runner) == ["C"]
+    finally:
+        runner.close()

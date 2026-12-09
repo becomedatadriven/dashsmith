@@ -266,6 +266,7 @@ views:
   timeout: 30                  # seconds, default 30
   workers: 4                   # threads that run views, default 4
   cache_entries: 512           # results kept, default 512
+  cache_rows: 500000           # rows those results hold in all, default 500000
 ```
 
 - **Cap.** A view returns at most `max_rows` rows; `truncated` is true when there were more. Aggregate in SQL so it
@@ -273,7 +274,9 @@ views:
 - **Timeout.** A view running past its timeout is cancelled on the store and answers
   `view <name> timed out after <n> s`.
 - **Cache.** Results are kept by view, filter values, the person's row access and the version of each dataset
-  read; a refresh of a dataset makes its views run again. Identical requests in flight share one run.
+  read; a refresh of a dataset makes its views run again. Identical requests in flight share one run. The cache
+  keeps the most recently used results, at most `cache_entries` of them and `cache_rows` rows in all, which bounds
+  its memory; a single result of more than `cache_rows` rows is served but not kept.
 - **Own threads.** Views run in their own pool, so a burst of clicks never delays a refresh, and a refresh never
   blocks a click.
 - **Errors.** A failing view answers `view <name> failed (error 1a2b3c4d)`; the log holds the full error under
