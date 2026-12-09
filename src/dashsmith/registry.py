@@ -8,10 +8,11 @@ import inspect
 import re
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -22,8 +23,18 @@ from dashsmith.alerting.lifecycle import parse_interval
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DATASET_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 ALERT_RE = DATASET_RE
-ALLOWED_KEYS = {"title", "description", "owner", "refresh", "timezone", "datasets", "alerts"}
-DATASET_KEYS = {"description", "stale_after_hours", "refresh", "sources", "store"}
+ALLOWED_KEYS = {"title", "description", "owner", "refresh", "timezone", "datasets", "alerts", "filters", "views"}
+DATASET_KEYS = {"description", "stale_after_hours", "refresh", "sources", "store", "serve"}
+SERVE_MODES = ("browser", "query")
+VIEW_KEYS = {"description", "max_rows", "timeout", "source", "max_per_minute"}
+FILTER_KEYS = {"type", "multiple", "value", "values", "options", "default", "label"}
+FILTER_TYPES = ("select", "date-range", "date", "number", "text")
+FILTER_VALUE_TYPES = ("int", "float", "string", "date")
+DEFAULT_MAX_PER_MINUTE = 10
+# The views a page names: dash.view('<name>').
+VIEW_REF = re.compile(r"""dash\.view\(\s*['"]([A-Za-z0-9_]+)['"]""")
+# Staging tables are named <stored table>__staging, so no dataset name may end in it.
+STAGING_SUFFIX = "__staging"
 ALERT_KEYS = {"notify", "owners", "remind_every"}
 DEFAULT_REMIND_EVERY = "24h"
 SPACE_KEYS = {"title", "description", "order"}
@@ -58,6 +69,8 @@ class Dataset:
     timezone: str = "UTC"
     # The name of the store in dashsmith.yml that holds the dataset's rows.
     store: str = "local"
+    # "browser": the page downloads the rows. "query": the rows stay on the server and views read them.
+    serve: str = "browser"
 
     @property
     def sql(self) -> str:
@@ -88,6 +101,40 @@ class Alert:
 
 
 @dataclass(frozen=True)
+class View:
+    """views/<name>.sql: a query over the dashboard's `serve: query` datasets, run per request with the page's
+    filter values bound; views/<name>.py may reshape its rows."""
+
+    name: str
+    sql: str
+    max_rows: int | None = None
+    timeout_s: float | None = None
+    # A raw-row view runs its SQL on this source; empty for a view over the stored datasets.
+    source: str = ""
+    max_per_minute: int = DEFAULT_MAX_PER_MINUTE
+    # build(rows, params) -> rows
+    build: Callable[[list[dict], dict], list[dict]] | None = None
+    description: str = ""
+    # The filter this view lists the options of; empty for any other view.
+    options_for: str = ""
+
+
+@dataclass(frozen=True)
+class FilterDecl:
+    """One filter of the standard filter bar, declared under `filters:` in dashboard.yml."""
+
+    name: str
+    type: str
+    multiple: bool = False
+    # The bound type: int, float, string or date; None takes it from the options view, else string.
+    value: str | None = None
+    values: tuple | None = None
+    options_view: str = ""
+    default: Any = None
+    label: str = ""
+
+
+@dataclass(frozen=True)
 class Space:
     """A group of dashboards: a folder under dashboards/ whose subfolders are dashboards."""
 
@@ -111,6 +158,10 @@ class Dashboard:
     datasets: dict[str, Dataset] = field(default_factory=dict)
     space: str = DEFAULT_SPACE
     alerts: dict[str, Alert] = field(default_factory=dict)
+    # In declaration order: dashboard.yml's `views:` first, then the remaining views/*.sql by name.
+    views: dict[str, View] = field(default_factory=dict)
+    # In display order.
+    filters: dict[str, FilterDecl] = field(default_factory=dict)
 
     def downstream(self, names: set[str]) -> set[str]:
         """names plus every transform that reads them, directly or through other transforms."""
@@ -198,6 +249,9 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
     unknown_inputs = [i for i in inputs if i not in datasets]
     if unknown_inputs:
         raise DashboardError(f"{slug}: alert {name} reads unknown datasets: {unknown_inputs}")
+    for i in inputs:
+        if datasets[i].serve == "query":
+            raise DashboardError(f"{slug}: alert {name} reads serve: query dataset {i}; alerts read browser datasets")
     title = getattr(module, "TITLE", None)
     if title is None:
         title = name.replace("_", " ").capitalize()
@@ -245,6 +299,132 @@ def load_alerts(slug: str, folder: Path, entries: object, datasets: dict[str, Da
             + ", ".join(f"no alerts/{n}.py" for n in missing)
         )
     return alerts
+
+
+def _view_settings(slug: str, name: str, entry: object) -> dict:
+    if entry is None:
+        return {}
+    if not isinstance(entry, dict):
+        raise DashboardError(f"{slug}: views.{name} in dashboard.yml must be a mapping")
+    unknown = set(entry) - VIEW_KEYS
+    if unknown:
+        raise DashboardError(f"{slug}: unknown keys for view {name}: {sorted(unknown)} (allowed: {sorted(VIEW_KEYS)})")
+    out: dict = {}
+    for key in ("max_rows", "max_per_minute"):
+        if key in entry:
+            if isinstance(entry[key], bool) or not isinstance(entry[key], int) or entry[key] < 1:
+                raise DashboardError(f"{slug}: {key} of view {name} must be a positive integer")
+            out[key] = entry[key]
+    if "timeout" in entry:
+        t = entry["timeout"]
+        if isinstance(t, bool) or not isinstance(t, int | float) or t <= 0:
+            raise DashboardError(f"{slug}: timeout of view {name} must be a positive number of seconds")
+        out["timeout_s"] = float(t)
+    for key in ("description", "source"):
+        if key in entry:
+            if not isinstance(entry[key], str):
+                raise DashboardError(f"{slug}: {key} of view {name} must be a string")
+            out[key] = entry[key].strip()
+    return out
+
+
+def load_views(slug: str, folder: Path, entries: object) -> dict[str, View]:
+    """views/<name>.sql with its optional views/<name>.py and its `views:` settings in dashboard.yml. Files starting
+    with "_" are helpers the views import."""
+    entries = entries or {}
+    if not isinstance(entries, dict):
+        raise DashboardError(f"{slug}: 'views' must map view names to their settings")
+    view_dir = folder / "views"
+    sql_files = {p.stem: p for p in view_dir.glob("*.sql")} if view_dir.is_dir() else {}
+    py_files = {p.stem: p for p in view_dir.glob("*.py") if not p.name.startswith("_")} if view_dir.is_dir() else {}
+    for name in sorted(py_files):
+        if name not in sql_files:
+            raise DashboardError(f"{slug}: views/{name}.py has no views/{name}.sql")
+    for name in entries:
+        if name not in sql_files:
+            raise DashboardError(f"{slug}: views.{name} in dashboard.yml has no views/{name}.sql")
+    views: dict[str, View] = {}
+    for name in [*entries, *sorted(set(sql_files) - set(entries))]:
+        path = sql_files[name]
+        if not DATASET_RE.match(name):
+            raise DashboardError(f"{slug}: views/{path.name} must be named like snake_case.sql")
+        sql = path.read_text().strip().rstrip(";").strip()
+        if not sql:
+            raise DashboardError(f"{slug}: views/{path.name} is empty")
+        build = None
+        if name in py_files:
+            module = _import(slug, py_files[name], "dashsmith_views_" + slug.replace("-", "_"))
+            build = getattr(module, "build", None)
+            if not callable(build):
+                raise DashboardError(f"{slug}: views/{name}.py needs a build(rows, params) function")
+        views[name] = View(name=name, sql=sql, build=build, **_view_settings(slug, name, entries.get(name)))
+    return views
+
+
+def load_filters(slug: str, entries: object, views: dict[str, View]) -> dict[str, FilterDecl]:
+    """The `filters:` of dashboard.yml, in display order."""
+    entries = entries or {}
+    if not isinstance(entries, dict):
+        raise DashboardError(f"{slug}: 'filters' must map filter names to their declarations")
+    filters: dict[str, FilterDecl] = {}
+    for name, entry in entries.items():
+        if isinstance(name, str) and name.startswith("__"):
+            raise DashboardError(f"{slug}: filter name {name} starts with '__', which is kept for internal bind names")
+        if not isinstance(name, str) or not DATASET_RE.match(name):
+            raise DashboardError(f"{slug}: filter name {name!r} must be snake_case")
+        if not isinstance(entry, dict):
+            raise DashboardError(f"{slug}: filter {name} in dashboard.yml must be a mapping with 'type'")
+        unknown = set(entry) - FILTER_KEYS
+        if unknown:
+            raise DashboardError(
+                f"{slug}: unknown keys for filter {name}: {sorted(unknown)} (allowed: {sorted(FILTER_KEYS)})"
+            )
+        kind = entry.get("type")
+        if kind not in FILTER_TYPES:
+            raise DashboardError(f"{slug}: type of filter {name} must be one of {list(FILTER_TYPES)}")
+        multiple = entry.get("multiple", False)
+        if not isinstance(multiple, bool):
+            raise DashboardError(f"{slug}: multiple of filter {name} must be true or false")
+        value = entry.get("value")
+        if value is not None and value not in FILTER_VALUE_TYPES:
+            raise DashboardError(f"{slug}: value of filter {name} must be one of {list(FILTER_VALUE_TYPES)}")
+        values = entry.get("values")
+        if values is not None and (not isinstance(values, list) or not values):
+            raise DashboardError(f"{slug}: values of filter {name} must be a non-empty list")
+        options = entry.get("options")
+        options_view = ""
+        if options is not None:
+            if not isinstance(options, dict) or set(options) != {"view"} or not isinstance(options["view"], str):
+                raise DashboardError(f"{slug}: options of filter {name} must be {{view: <view name>}}")
+            options_view = options["view"]
+            if options_view not in views:
+                raise DashboardError(
+                    f"{slug}: filter {name}: options view {options_view} has no views/{options_view}.sql"
+                )
+        if kind == "select" and values is None and not options_view:
+            raise DashboardError(f"{slug}: filter {name} is a select and needs 'values' or 'options'")
+        label = entry.get("label", "")
+        if not isinstance(label, str):
+            raise DashboardError(f"{slug}: label of filter {name} must be a string")
+        filters[name] = FilterDecl(
+            name=name,
+            type=kind,
+            multiple=multiple,
+            value=value,
+            values=tuple(values) if values is not None else None,
+            options_view=options_view,
+            default=entry.get("default"),
+            label=label.strip(),
+        )
+    ranges = {n for n, f in filters.items() if f.type == "date-range"}
+    for name in filters:
+        for r in sorted(ranges):
+            if name in (f"{r}_from", f"{r}_to"):
+                raise DashboardError(
+                    f"{slug}: filter {name} collides with the bind names of date-range '{r}' "
+                    f"({r}_from, {r}_to); rename it"
+                )
+    return filters
 
 
 def run_order(slug: str, datasets: dict[str, Dataset]) -> dict[str, Dataset]:
@@ -372,9 +552,16 @@ def load_dashboard(
         if not DATASET_RE.match(name):
             raise DashboardError(f"{slug}: {path.parent.name}/{path.name} must be named like snake_case{path.suffix}")
         described.add(name)
+        serve = extra.get("serve", "browser")
+        if serve not in SERVE_MODES:
+            raise DashboardError(f"{slug}: serve of dataset {name} must be browser or query, not {serve!r}")
+        if serve == "query" and kind == "python":
+            raise DashboardError(f"{slug}: transform {name} cannot be serve: query; transforms run in the browser path")
         for target, _ in targets:
             if not DATASET_RE.match(target):
                 raise DashboardError(f"{slug}: dataset {target} of {path.name} is not snake_case: rename the source")
+            if target.endswith(STAGING_SUFFIX):
+                raise DashboardError(f"{slug}: dataset {target} must not end in {STAGING_SUFFIX}; the name is reserved")
             if target in datasets:
                 raise DashboardError(f"{slug}: two files make dataset {target}")
         inputs: tuple[str, ...] = ()
@@ -415,11 +602,21 @@ def load_dashboard(
                 source_name=source_name,
                 timezone=timezone,
                 store=store,
+                serve=serve,
             )
     missing = set(overrides) - described
     if missing:
         raise DashboardError(f"{slug}: dashboard.yml describes datasets with no query or transform: {sorted(missing)}")
     datasets = run_order(slug, datasets)
+    for dataset in datasets.values():
+        for i in dataset.inputs:
+            if datasets[i].serve == "query":
+                raise DashboardError(f"{slug}: transform {dataset.name} reads serve: query dataset {i}")
+    views = load_views(slug, folder, meta.get("views"))
+    filters = load_filters(slug, meta.get("filters"), views)
+    for f in filters.values():
+        if f.options_view:
+            views[f.options_view] = replace(views[f.options_view], options_for=f.name)
     alerts = load_alerts(slug, folder, meta.get("alerts"), datasets)
 
     return Dashboard(
@@ -433,6 +630,8 @@ def load_dashboard(
         timezone=timezone,
         space=space,
         alerts=alerts,
+        views=views,
+        filters=filters,
     )
 
 

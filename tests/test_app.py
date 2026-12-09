@@ -490,3 +490,39 @@ def test_a_failed_start_closes_the_stores_and_sources(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="engine setup failed"), make_client(tmp_path, fake):
         pass
     assert sorted(closed) == ["source", "store"]
+
+
+def views_dashboard(tmp_path):
+    folder = write_dashboard(
+        tmp_path / "dashboards",
+        queries={"small": "SELECT 1 AS x", "big": "SELECT 2 AS x"},
+        datasets={"big": {"serve": "query"}},
+        filters={
+            "state": {"type": "select", "multiple": True, "options": {"view": "states"}},
+            "when": {"type": "date-range"},
+        },
+    )
+    (folder / "views").mkdir()
+    for name in ("trend", "states", "unused"):
+        (folder / "views" / f"{name}.sql").write_text("SELECT 1")
+    (folder / "index.html").write_text("<script>dash.view('trend'); dash.data('small'); dash.view(\"trend\")</script>")
+
+
+def test_manifest_has_views_and_filters_but_no_query_datasets(tmp_path):
+    views_dashboard(tmp_path)
+    with make_client(tmp_path, FakeSource()) as c:
+        html = c.get("/d/demo/").text
+    manifest = json.loads(re.search(r'<script[^>]*id="dash-manifest"[^>]*>(.*?)</script>', html, re.S).group(1))
+    assert manifest["datasets"] == ["small"]
+    assert manifest["views"] == ["trend"]
+    assert manifest["filters"] == [
+        {"name": "state", "type": "select", "multiple": True},
+        {"name": "when", "type": "date-range", "multiple": False},
+    ]
+
+
+def test_query_dataset_endpoint_is_404(tmp_path):
+    views_dashboard(tmp_path)
+    with make_client(tmp_path, FakeSource()) as c:
+        assert c.get("/api/dashboards/demo/datasets/big").status_code == 404
+        assert c.get("/api/dashboards/demo/datasets/small").status_code == 200

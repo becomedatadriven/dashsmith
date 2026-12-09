@@ -136,3 +136,31 @@ def test_export_while_the_store_is_in_use_fails_cleanly(tmp_path, monkeypatch, c
     assert err.startswith("dashsmith: ") and "in use" in err
     assert "Traceback" not in err
     assert not (tmp_path / "site").exists()
+
+
+def test_export_leaves_out_dashboards_with_views_or_filters(tmp_path, capsys):
+    roots = tmp_path / "dashboards"
+    write_dashboard(roots, "plain")
+    explorer = write_dashboard(roots, "explorer")
+    (explorer / "views").mkdir()
+    (explorer / "views" / "trend.sql").write_text("SELECT 1")
+    write_dashboard(roots, "pick", filters={"q": {"type": "text"}})
+    code, out = run(tmp_path, FakeSource())
+    text = capsys.readouterr().out
+    assert code == 0
+    assert "left out explorer: it uses views or filters, which a static host cannot run" in text
+    assert "left out pick: it uses views or filters, which a static host cannot run" in text
+    assert (out / "d" / "plain" / "index.html").is_file()
+    assert not (out / "d" / "explorer").exists() and not (out / "d" / "pick").exists()
+    assert "exported 1 dashboards" in text
+
+
+def test_export_skips_query_datasets(tmp_path):
+    roots = tmp_path / "dashboards"
+    write_dashboard(
+        roots, "plain", queries={"small": "SELECT 1", "big": "SELECT 2"}, datasets={"big": {"serve": "query"}}
+    )
+    code, out = run(tmp_path, FakeSource())
+    assert code == 0
+    assert (out / "api" / "dashboards" / "plain" / "datasets" / "small.json").is_file()
+    assert not (out / "api" / "dashboards" / "plain" / "datasets" / "big.json").exists()

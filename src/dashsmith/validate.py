@@ -14,7 +14,7 @@ from dashsmith.alerting.files import MemoryStateStore
 from dashsmith.alerting.lifecycle import FIRING
 from dashsmith.config import Settings
 from dashsmith.notifiers import Message, Notifier, NotifierConfigError, available
-from dashsmith.registry import Dashboard, DashboardError, dashboard_spaces, load_all, load_spaces
+from dashsmith.registry import VIEW_REF, Dashboard, DashboardError, dashboard_spaces, load_all, load_spaces
 from dashsmith.sources import QueryError, build_sources
 from dashsmith.stores import effective_stores
 
@@ -24,8 +24,21 @@ CALC_DEF = re.compile(r"""dash\.calc\(\s*['"]([A-Za-z0-9_]+)['"]""")
 
 def page_problems(dashboard: Dashboard) -> list[str]:
     known = set(dashboard.datasets) | set(CALC_DEF.findall(dashboard.page))
-    unknown = sorted(set(DATA_REF.findall(dashboard.page)) - known)
-    return [f"{dashboard.slug}: index.html reads dash.data('{n}'), which is no dataset or dash.calc" for n in unknown]
+    refs = set(DATA_REF.findall(dashboard.page))
+    problems = [
+        f"{dashboard.slug}: index.html reads dash.data('{n}'), which is no dataset or dash.calc"
+        for n in sorted(refs - known)
+    ]
+    problems += [
+        f"{dashboard.slug}: index.html reads dash.data('{n}'), which is serve: query; read it through a view"
+        for n in sorted(refs)
+        if n in dashboard.datasets and dashboard.datasets[n].serve == "query"
+    ]
+    problems += [
+        f"{dashboard.slug}: index.html reads dash.view('{n}'), which is no view"
+        for n in sorted(set(VIEW_REF.findall(dashboard.page)) - set(dashboard.views))
+    ]
+    return problems
 
 
 def alert_problems(settings: Settings, dashboards: dict[str, Dashboard]) -> list[str]:

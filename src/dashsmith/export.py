@@ -2,7 +2,8 @@
 
 The copy holds the home page, one page per dashboard, each dataset as a JSON file and the static assets. Datasets
 that are outdated run first, as at `dashsmith serve` start-up; the rest come from the cache. Dashboards in a space
-that access.yml restricts are left out: a static host has no login. Alerts are not evaluated and nothing is sent.
+that access.yml restricts are left out: a static host has no login. Dashboards with views or filters are left
+out too: a static host cannot run them. Alerts are not evaluated and nothing is sent.
 """
 
 from __future__ import annotations
@@ -114,7 +115,9 @@ async def _render(settings: Settings, out: Path, base: str, sources_factory: Sou
         for slug, dashboard in app.state.dashboards.items():
             await save(f"/d/{slug}/", out / "d" / slug / "index.html")
             await save(f"/api/dashboards/{slug}", out / "api" / "dashboards" / f"{slug}.json")
-            for name in dashboard.datasets:
+            for name, dataset in dashboard.datasets.items():
+                if dataset.serve == "query":
+                    continue
                 body = await save(
                     f"/api/dashboards/{slug}/datasets/{name}",
                     out / "api" / "dashboards" / slug / "datasets" / f"{name}.json",
@@ -137,6 +140,11 @@ def export(settings: Settings, out: Path, base: str = "/", sources_factory: Sour
     public = {slug for slug, d in every.items() if d.space not in restricted}
     for slug in sorted(set(every) - public):
         print(f"  left out {slug}: its space {every[slug].space} is restricted in access.yml")
+    # Views and filters run on the server; a static host cannot.
+    dynamic = {slug for slug in public if every[slug].views or every[slug].filters}
+    for slug in sorted(dynamic):
+        print(f"  left out {slug}: it uses views or filters, which a static host cannot run")
+    public -= dynamic
     if not public:
         print("dashsmith: no dashboard to export", file=sys.stderr)
         return 1

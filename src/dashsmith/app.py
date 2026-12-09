@@ -28,7 +28,7 @@ from dashsmith.auth import Auth
 from dashsmith.config import Settings
 from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, now_utc
-from dashsmith.registry import DEFAULT_SPACE, Dashboard, Space, load_all, load_spaces
+from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
 from dashsmith.stores import DatasetMeta, effective_stores, open_stores
 
@@ -381,7 +381,15 @@ def create_app(
             if exc.status_code != 404:
                 raise
             return not_found_page(request)
-        manifest = {"slug": slug, "title": dashboard.title, "datasets": list(dashboard.datasets)}
+        used_views = set(VIEW_REF.findall(dashboard.page))
+        manifest = {
+            "slug": slug,
+            "title": dashboard.title,
+            "datasets": [n for n, d in dashboard.datasets.items() if d.serve != "query"],
+            # Only the views the page names: options views and views the page never reads are not fetched.
+            "views": [n for n in dashboard.views if n in used_views],
+            "filters": [{"name": f.name, "type": f.type, "multiple": f.multiple} for f in dashboard.filters.values()],
+        }
         groups, show_spaces, index = dashboard_index(request)
         return templates.TemplateResponse(
             request,
@@ -410,11 +418,12 @@ def create_app(
     @app.get("/api/dashboards/{slug}/datasets/{name}")
     def get_dataset(request: Request, slug: str, name: str):
         dashboard = get_dashboard(request, slug)
-        if name not in dashboard.datasets:
+        if name not in dashboard.datasets or dashboard.datasets[name].serve == "query":
             raise HTTPException(404, f"{slug} has no dataset named {name}")
-        store = request.app.state.refresher.store
-        meta = store.meta(slug, name)
-        rows = store.rows(slug, name) if meta is not None and meta.loaded else None
+        # One snapshot: the metadata and the rows describe the same load.
+        entry = request.app.state.refresher.store.read(slug, name)
+        meta = DatasetMeta.from_entry(entry) if entry is not None else None
+        rows = entry.get("rows") if entry is not None else None
         if rows is None:
             # 200, so the browser does not log a failed request for a dataset that never loaded.
             error = meta.error if meta else None
