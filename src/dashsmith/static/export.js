@@ -170,7 +170,17 @@
     return null;
   }
 
-  window.dashExport = {columns, csv, xlsx, fileName, menuIndex};
+  // The dialog's line about the rows a download would save: their count, and for a view that stopped at its
+  // max_rows (`truncated`), that the file holds only the first rows.
+  function rowCount(result) {
+    if (result.status === 'loading') return 'The data is still loading.';
+    if (result.status !== 'ok') return `Not available: ${result.error}`;
+    const n = (result.data || []).length;
+    const text = n === 1 ? '1 row' : `${n.toLocaleString('en-US')} rows`;
+    return result.truncated ? `${text}: the first only, at the view's row cap` : text;
+  }
+
+  window.dashExport = {columns, csv, xlsx, fileName, menuIndex, rowCount};
 
   const dash = window.dash;
   if (typeof document === 'undefined' || !dash) return;
@@ -265,14 +275,8 @@
     const choice = () => ({format: form.format.value, rows: form.rows.value});
     const update = () => {
       const result = rowsOf(choice().rows === 'all' && all ? all : name);
-      if (result.status === 'ok') {
-        const n = (result.data || []).length;
-        count.textContent = n === 1 ? '1 row' : `${n.toLocaleString()} rows`;
-        go.disabled = n === 0;
-      } else {
-        count.textContent = result.status === 'loading' ? 'The data is still loading.' : `Not available: ${result.error}`;
-        go.disabled = true;
-      }
+      count.textContent = rowCount(result);
+      go.disabled = result.status !== 'ok' || !(result.data || []).length;
     };
     form.addEventListener('change', update);
     dialog.querySelector('[value="cancel"]').addEventListener('click', () => dialog.close());

@@ -275,14 +275,17 @@ def test_download_saves_the_rows_of_a_view():
         TREND
         + f"""
       const saved = [];
+      let blob = null;
       document.body = {{append() {{}}}}; document.documentElement.hasAttribute = () => false;
       document.createElement = () => ({{click() {{ saved.push(this.download); }}, remove() {{}}}});
-      URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {{}};
+      URL.createObjectURL = (b) => {{ blob = b; return 'blob:x'; }}; URL.revokeObjectURL = () => {{}};
       load(); loadScript({json.dumps(str(EXPORT_JS))}); fireDOMContentLoaded();
-      resolve(0, {{status: 'ok', rows: [{{carrier: 'AA', flights: 3}}], truncated: false}});
+      const rows = [{{carrier: 'AA', flights: 3}}, {{carrier: 'HA', flights: 1}}];
+      resolve(0, {{status: 'ok', rows, truncated: false}});
       await tick();
       dash.download('trend', {{label: 'By carrier'}});
-      return saved.map((n) => n.slice(0, -'-2026-12-09.csv'.length));
+      const csv = Buffer.from(await blob.arrayBuffer()).toString('utf8');
+      return {{files: saved.map((n) => n.slice(0, -'-2026-12-09.csv'.length)), csv}};
     """
     )
-    assert out == ["x-by-carrier"]
+    assert out == {"files": ["x-by-carrier"], "csv": "\ufeffcarrier,flights\r\nAA,3\r\nHA,1\r\n"}

@@ -94,7 +94,8 @@ with the right characters), XLSX is one sheet with the column names on the first
 is lowercased, and keeps a-z and 0-9 with `-` between words; a name with no such characters left gives `data`.
 The ⋯ menu works from the keyboard (arrow keys, Home, End, Escape) and the dialog returns focus to the button
 when it closes. The dialog shows the row count; Download is off while the data loads,
-on an error and with no rows.
+on an error and with no rows. A view that stopped at its `max_rows` saves only the rows it returned, and the
+dialog says so: `100 rows: the first only, at the view's row cap`.
 
 To make "Shown" match the screen when the page filters, filter in a `dash.calc` and point `data-export` at the
 calc, not at the dataset a draw function filters inside itself. A space with `export: false` in `access.yml` shows

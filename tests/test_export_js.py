@@ -172,3 +172,20 @@ def test_source_has_no_invisible_characters():
 )
 def test_menu_keys_move_focus(key, index, count, expected):
     assert call(f"dashExport.menuIndex({json.dumps(key)}, {index}, {count})") == expected
+
+
+@pytest.mark.parametrize(
+    ("result", "text"),
+    [
+        ({"status": "ok", "data": [{"a": 1}]}, "1 row"),
+        ({"status": "ok", "data": [{"a": 1}] * 1200}, "1,200 rows"),
+        (
+            {"status": "ok", "data": [{"a": 1}] * 100, "truncated": True},
+            "100 rows: the first only, at the view's row cap",
+        ),
+        ({"status": "loading", "data": None}, "The data is still loading."),
+        ({"status": "error", "data": None, "error": "boom"}, "Not available: boom"),
+    ],
+)
+def test_row_count_says_when_a_view_stopped_at_its_cap(result, text):
+    assert call(f"dashExport.rowCount({json.dumps(result)})") == text
