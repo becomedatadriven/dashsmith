@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -9,6 +10,8 @@ from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
+
+from dashsmith.sql.compose import Shadow, compose
 
 if TYPE_CHECKING:
     from dashsmith.sql.dialects import Dialect
@@ -21,6 +24,10 @@ MAX_IDENTIFIER_BYTES = 63
 STAGING_SUFFIX = "__staging"
 MAX_TABLE_NAME_BYTES = MAX_IDENTIFIER_BYTES - len(STAGING_SUFFIX)
 META_TABLE = "_dashsmith_datasets"
+#: The slug prefix of the tables `validate --run` writes into a warehouse store.
+VALIDATE_PREFIX = "dashsmith_validate__"
+#: The slug of the tables check_shadowing writes. Dashboard slugs never start with `_`, so it is no dashboard's.
+SHADOWING_PROBE_SLUG = VALIDATE_PREFIX + "_probe"
 #: A hidden column of every stored table: the row's position in the result, which reads order by.
 ROW_ORDINAL = "_dashsmith_row"
 
@@ -110,6 +117,36 @@ def table_name(slug: str, dataset: str) -> str:
     return f"{_trim_bytes(slug[:24], part)}__{_trim_bytes(dataset[:24], part)}__{digest}"
 
 
+def probe_shadowing(store: Store, slug: str) -> str | None:
+    """Write two tables under `slug`, each with x = 1 and x = 2, and run each of store.shadowing_probes as a view
+    would run: composed with a CTE named after the first table that reads the second where x is 1. None when every
+    probe counts 1 row; else the reason, naming the first probe that read the table instead of the CTE or failed."""
+    for dataset in ("shadowed", "rows"):
+        store.replace(
+            slug,
+            dataset,
+            [[{"x": 1}, {"x": 2}]],
+            attempted_at="1970-01-01T00:00:00+00:00",
+            source_hash="",
+            started=time.monotonic(),
+        )
+    name = store.stored_table(slug, "shadowed")
+    dialect = store.dialect
+    types: dict[str, tuple[ValueType, bool]] = {"__row_x": ("int", True)}
+    shadow = Shadow(name, dialect.quote(store.stored_table(slug, "rows")), ("x",), (("x", "__row_x"),))
+    params = dialect.bind({"__row_x": [1]}, types)
+    for view in store.shadowing_probes(name):
+        sql = compose(view, [shadow], dialect, types)
+        try:
+            result = store.run_view(sql, params, max_rows=1, timeout_s=30, label="shadowing probe")
+        except StoreError as exc:
+            return f"the shadowing probe {view!r} failed: {exc}"
+        counted = list(result.rows[0].values())[0] if result.rows else None
+        if counted != 1:
+            return f"a CTE does not hide the table it is named after: {view!r} counted {counted} rows, not 1"
+    return None
+
+
 class Store(ABC):
     """Where datasets are stored, one table each, with a metadata table beside them.
 
@@ -195,8 +232,31 @@ class Store(ABC):
     def drop(self, slug: str, dataset: str) -> None:
         """Remove the dataset's table and metadata. `validate --run` writes the datasets of a store that implements
         this under the slug `dashsmith_validate__<slug>` and drops them at the end; it validates the datasets of any
-        other store in memory."""
+        other store in memory. check_shadowing probes only a store that implements this."""
         raise NotImplementedError
+
+    def shadowing_probes(self, name: str) -> list[str]:
+        """The views check_shadowing runs, each reading the table `name` (which a CTE then shadows) and selecting
+        one count."""
+        return [
+            f"SELECT count(*) AS n FROM {name}",
+            f"WITH seen AS (SELECT x FROM {name}) SELECT count(*) AS n FROM seen",
+        ]
+
+    def check_shadowing(self) -> str | None:
+        """None when a CTE named like a table hides that table in this store's views, as row filters need; else
+        the reason it does not. See probe_shadowing: the probe tables are written under the slug
+        SHADOWING_PROBE_SLUG and dropped before it returns; a failed drop raises StoreError. A store that does not
+        implement drop is not probed and returns None."""
+        if type(self).drop is Store.drop:
+            return None
+        try:
+            return probe_shadowing(self, SHADOWING_PROBE_SLUG)
+        except StoreError as exc:
+            return f"the shadowing probe could not be written: {exc}"
+        finally:
+            for dataset in ("shadowed", "rows"):
+                self.drop(SHADOWING_PROBE_SLUG, dataset)
 
     def read(self, slug: str, dataset: str) -> dict[str, Any] | None:
         """The dataset as an entry: its metadata keys, plus "rows" once it has rows."""

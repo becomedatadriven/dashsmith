@@ -25,6 +25,7 @@ from dashsmith.stores.base import (
     StoreError,
     ViewRows,
     ViewTimeoutError,
+    probe_shadowing,
     table_name,
 )
 from dashsmith.stores.values import columns_of, decode
@@ -295,6 +296,15 @@ class DuckDBStore(Store):
         ]
         types = tuple(_value_type(d[1]) for d in description)
         return ViewRows(rows, len(records) > max_rows, types)  # type: ignore[arg-type]
+
+    def check_shadowing(self) -> str | None:
+        """The probe of probe_shadowing, run on a fresh in-memory database: DuckDB resolves names the same way
+        in every database, and the store's own file is never written or opened again."""
+        probe = DuckDBStore.open(None, name=f"{self.name}-shadowing-probe")
+        try:
+            return probe_shadowing(probe, "probe")
+        finally:
+            probe.close()
 
     # Writes
 

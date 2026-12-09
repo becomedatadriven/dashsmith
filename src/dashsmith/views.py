@@ -31,9 +31,10 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from dashsmith.filters import FilterValues, Option, OptionList, SoFar, resolve, value_type
-from dashsmith.sql.compose import Shadow, compose, dataset_refs
+from dashsmith.sql.compose import Shadow, compose, dataset_refs, direct_tables
 from dashsmith.sql.params import ParamError, ValueType, lex, translate
-from dashsmith.stores import Store, Stores, ViewTimeoutError
+from dashsmith.stores import Store, Stores, ViewTimeoutError, table_name
+from dashsmith.stores.base import META_TABLE
 from dashsmith.stores.values import to_json
 
 if TYPE_CHECKING:
@@ -131,6 +132,30 @@ def stores_read(dashboard: Dashboard, refs: set[str], store_of: Callable[[str], 
         if name in refs:
             placed[store_of(name)] = None
     return list(placed)
+
+
+def stored_tables(datasets: Iterable[tuple[str, str]], *stored_table: Callable[[str, str], str]) -> dict[str, str]:
+    """The table names no view may name, each with the dataset whose rows it holds: the stored table of each
+    (slug, dataset) by table_name and by each of `stored_table`, and the metadata table, which maps to ""."""
+    tables = {META_TABLE: ""}
+    for slug, dataset in datasets:
+        for name_of in (table_name, *stored_table):
+            tables[name_of(slug, dataset)] = dataset
+    return tables
+
+
+def named_stored_table(dashboard: Dashboard, view: View, tables: dict[str, str]) -> str | None:
+    """Why the view may not run when its SQL names one of `tables` (see stored_tables): no CTE hides a stored
+    table, so a row filter would not hold. A name that is also one of the dashboard's datasets is read as that
+    dataset. None when it names none."""
+    own = {name.lower() for name in dashboard.datasets}
+    named = direct_tables(view.sql, frozenset(t for t in tables if t.lower() not in own))
+    if not named:
+        return None
+    table = named[0]
+    if table == META_TABLE:
+        return f"view {view.name} names the metadata table {table}; views read datasets by their names"
+    return f"view {view.name} names the stored table {table}; use the dataset name {tables[table]}"
 
 
 def view_store(stores: Stores, dashboard: Dashboard, view: View) -> tuple[Store, set[str]]:
@@ -451,6 +476,11 @@ class ViewRunner:
     ) -> _Job | _Outcome:
         """The job that runs the view, or its outcome when it needs no run (it reads a dataset stored with no
         columns). Raises ViewError when the view cannot run."""
+        placed = [*self.stores.placement, *((dashboard.slug, name) for name in dashboard.datasets)]
+        tables = stored_tables(placed, lambda slug, name: self.stores.of(slug, name).stored_table(slug, name))
+        refused = named_stored_table(dashboard, view, tables)
+        if refused is not None:
+            raise ViewError(refused)
         if view.source:
             return self._prepare_raw(dashboard, view, binds, types, values_key, identity, build_params)
         max_rows = view.max_rows or self.max_rows

@@ -29,13 +29,10 @@ from dashsmith.sql.dialects import Dialect, DuckDBDialect
 from dashsmith.sql.params import ParamError, ValueType, scan, translate
 from dashsmith.stores import DatasetMeta, Store, StoreConfigError, StoreError, Stores, build_stores, effective_stores
 from dashsmith.stores import available as store_classes
-from dashsmith.stores.base import ViewRows
+from dashsmith.stores.base import VALIDATE_PREFIX, ViewRows
 from dashsmith.stores.duckdb import DuckDBStore
 from dashsmith.stores.values import normalise_rows
-from dashsmith.views import ViewRunner, join_names, statement_count, stores_read
-
-#: The slug prefix of the datasets `validate --run` writes into a warehouse store.
-VALIDATE_PREFIX = "dashsmith_validate__"
+from dashsmith.views import ViewRunner, join_names, named_stored_table, statement_count, stored_tables, stores_read
 
 DATA_REF = re.compile(r"""dash\.data\(\s*['"]([A-Za-z0-9_]+)['"]""")
 CALC_DEF = re.compile(r"""dash\.calc\(\s*['"]([A-Za-z0-9_]+)['"]""")
@@ -133,11 +130,13 @@ def view_problems(
     store_config: dict[str, dict],
     default_store: str,
     source_config: dict[str, dict] | None = None,
+    tables: dict[str, str] | None = None,
 ) -> list[str]:
-    """Views whose SQL cannot run: more than one statement, datasets in different stores, a parameter that is no
-    declared filter or is written in a form its filter does not allow (a multi-select outside `IN`, a single value
-    after `IN`, a date range used whole), and a single select or date range used with no default. A raw-row view
-    must also run on a source that runs views and read none of the dashboard's datasets."""
+    """Views whose SQL cannot run: one that names a stored table or the metadata table (`tables`, see
+    stored_tables; by default those of the dashboard's own datasets), more than one statement, datasets in different
+    stores, a parameter that is no declared filter or is written in a form its filter does not allow (a multi-select
+    outside `IN`, a single value after `IN`, a date range used whole), and a single select or date range used with no
+    default. A raw-row view must also run on a source that runs views and read none of the dashboard's datasets."""
     try:
         store_types = store_classes()
     except StoreConfigError:
@@ -152,8 +151,14 @@ def view_problems(
     for name, decl in dashboard.filters.items():
         if decl.type == "date-range":
             bind_owner[f"{name}_from"] = bind_owner[f"{name}_to"] = name
+    if tables is None:
+        tables = stored_tables((slug, name) for name in dashboard.datasets)
     problems = []
     for view in dashboard.views.values():
+        refused = named_stored_table(dashboard, view, tables)
+        if refused is not None:
+            problems.append(f"{slug}: {refused}")
+            continue
         dialect: Dialect
         if view.source:
             raw_dialect, raw_problems = raw_view_dialect(dashboard, view, source_config or {}, source_types)
@@ -192,6 +197,37 @@ def view_problems(
             if single and decl.default is None and owner not in reported:
                 reported.add(owner)
                 problems.append(f"{slug}: view {view.name} uses :{bound}, but filter {owner} has no default")
+    return problems
+
+
+def row_filtered(access: Access, dashboards: dict[str, Dashboard]) -> list[tuple[Dashboard, str]]:
+    """Each (dashboard, dataset) a row filter lists, in the order access.yml lists them."""
+    out = []
+    for row_filter in access.row_filters:
+        for listed in row_filter.datasets:
+            out += [
+                (d, name) for d in dashboards.values() for name in d.datasets if listed in (name, f"{d.slug}/{name}")
+            ]
+    return out
+
+
+def shadowing_problems(access: Access, dashboards: dict[str, Dashboard], stores: Stores) -> list[str]:
+    """Each store backing a row-filtered dataset on which a CTE does not hide the table it is named after (see
+    Store.check_shadowing): row filters are unsupported there. A store `validate --run` opened is probed itself,
+    every other one through the in-memory DuckDB that stands in for it."""
+    names = {d.datasets[name].store: None for d, name in row_filtered(access, dashboards)}
+    problems = []
+    for name in names:
+        store = stores.stores.get(name)
+        if store is None:
+            continue
+        probed = store.store if isinstance(store, ValidationStore) else store
+        try:
+            reason = probed.check_shadowing()
+        except StoreError as exc:
+            reason = str(exc)
+        if reason is not None:
+            problems.append(f"row_filters are unsupported on store {name}: {reason}")
     return problems
 
 
@@ -467,8 +503,9 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
         return 1
 
     problems = [p for d in dashboards.values() for p in page_problems(d)]
+    tables = stored_tables((d.slug, name) for d in dashboards.values() for name in d.datasets)
     problems += [
-        p for d in dashboards.values() for p in view_problems(d, store_config, default_store, settings.sources)
+        p for d in dashboards.values() for p in view_problems(d, store_config, default_store, settings.sources, tables)
     ]
     problems += row_filter_problems(access, dashboards, store_config, not slugs)
     problems += alert_problems(settings, dashboards)
@@ -489,6 +526,9 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
                 max_rows=settings.view_max_rows,
                 timeout_s=settings.view_timeout_s,
             )
+            for problem in shadowing_problems(access, dashboards, stores):
+                print(problem, file=sys.stderr)
+                ok = False
         for d in dashboards.values():
             alerts = f", {len(d.alerts)} alerts" if d.alerts else ""
             print(f"{d.slug}: {len(d.datasets)} datasets{alerts}, refresh '{d.refresh}' {d.timezone}")

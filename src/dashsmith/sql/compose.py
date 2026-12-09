@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 from dashsmith.sql.dialects import Dialect, Types
 from dashsmith.sql.params import ParamError, lex
@@ -43,16 +44,23 @@ def dataset_refs(sql: str, names: set[str], dialect: Dialect | None = None) -> s
     return found
 
 
-def direct_tables(sql: str, tables: set[str]) -> list[str]:
+@lru_cache(maxsize=64)
+def _names_pattern(tables: frozenset[str]) -> re.Pattern[str]:
+    names = sorted(tables, key=len, reverse=True)
+    return re.compile(rf"(?<![\w$])(?:{'|'.join(map(re.escape, names))})(?![\w$])", re.IGNORECASE)
+
+
+def direct_tables(sql: str, tables: set[str] | frozenset[str]) -> list[str]:
     """The names in `tables` that appear in `sql`, in order of first appearance: plain, quoted or after a schema,
     in any case. The whole text is searched, literals and comments included, since a table function can read a
     table named in a string."""
-    first: dict[str, int] = {}
-    for table in tables:
-        match = re.search(rf"(?<![\w$]){re.escape(table)}(?![\w$])", sql, re.IGNORECASE)
-        if match:
-            first[table] = match.start()
-    return sorted(first, key=first.__getitem__)
+    if not tables:
+        return []
+    by_key = {table.lower(): table for table in sorted(tables)}
+    found: dict[str, None] = {}
+    for match in _names_pattern(frozenset(tables)).finditer(sql):
+        found[by_key[match.group().lower()]] = None
+    return list(found)
 
 
 def _shadow(shadow: Shadow, dialect: Dialect, types: Types) -> str:

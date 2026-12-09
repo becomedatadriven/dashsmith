@@ -277,7 +277,7 @@ def test_view_over_an_empty_dataset_returns_no_rows(tmp_path):
 
 
 def test_a_view_with_two_statements_is_refused(tmp_path):
-    sql = {**VIEWS, "by_row": "SELECT 1; DROP TABLE explorer__big"}
+    sql = {**VIEWS, "by_row": "SELECT 1; DROP TABLE big"}
     with explorer_client(tmp_path, sql=sql) as c:
         drain(c.app.state.refresher)
         body = c.get("/api/dashboards/explorer/views/by_row").json()

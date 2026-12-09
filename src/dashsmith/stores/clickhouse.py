@@ -413,6 +413,14 @@ class ClickHouseStore(Store):
             entry["rows"] = rows
         return entry
 
+    def shadowing_probes(self, name: str) -> list[str]:
+        """The common probes, and WITH lists that mix ClickHouse's expression aliases with the shadowing CTE."""
+        return [
+            *super().shadowing_probes(name),
+            f"WITH (SELECT 1) AS one SELECT count(*) AS n FROM {name} WHERE x >= one",
+            f"WITH (SELECT count(*) FROM {name}) AS c SELECT c AS n",
+        ]
+
     def run_view(self, sql: str, params: Any, *, max_rows: int, timeout_s: float, label: str) -> ViewRows:
         """The view with readonly=2, its `param_<name>` values, max_execution_time=`timeout_s` and at most
         `max_rows + 1` rows read (the server stops there too, with result_overflow_mode=break). The server holds the
