@@ -12,8 +12,8 @@ from dashsmith.sql.params import ParamError, lex
 
 @dataclass(frozen=True)
 class Shadow:
-    """A CTE named `name` over `table` (already quoted for the dialect), listing `columns`. Each predicate is
-    (column, internal param name): the column must be one of the bound list's values."""
+    """A CTE named `name` (quoted for the dialect when composed) over `table` (already quoted), listing `columns`.
+    Each predicate is (column, internal param name): the column must be one of the bound list's values."""
 
     name: str
     table: str
@@ -111,7 +111,9 @@ def _shadow(shadow: Shadow, dialect: Dialect, types: Types) -> str:
             raise ParamError(f"row filter parameter :{param} has no type")
         predicates.append(dialect.in_values_strict(dialect.quote(column), param, types[param][0]))
     where = f" WHERE {' AND '.join(predicates)}" if predicates else ""
-    return f"{shadow.name} AS (SELECT {columns} FROM {shadow.table}{where})"
+    # Quoted, so a dataset named with a reserved word (`order`, `user`) still names a CTE. Dataset names are
+    # lowercase, so the quoted name also matches the view's unquoted references.
+    return f"{dialect.quote(shadow.name)} AS (SELECT {columns} FROM {shadow.table}{where})"
 
 
 def compose(view_sql: str, shadows: list[Shadow], dialect: Dialect, types: Types | None = None) -> str:

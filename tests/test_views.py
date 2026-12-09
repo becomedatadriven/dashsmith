@@ -267,6 +267,25 @@ def test_view_over_a_dataset_not_loaded_is_an_error(tmp_path):
     assert body["status"] == "error" and body["error"] == "dataset big has not loaded yet"
 
 
+@pytest.mark.parametrize("name", ["order", "user"])
+def test_a_dataset_named_with_a_reserved_word_runs_its_views(tmp_path, name):
+    folder = write_dashboard(
+        tmp_path / "dashboards",
+        "explorer",
+        queries={name: "SELECT big"},
+        datasets={name: {"serve": "query"}},
+    )
+    (folder / "views").mkdir()
+    (folder / "views" / "quoted.sql").write_text(f'SELECT count(*) AS n FROM "{name}"')
+    (folder / "views" / "upper.sql").write_text(f'SELECT count(*) AS n FROM "{name}" AS o WHERE o.amount > 1')
+    with make_client(tmp_path, FakeSource({"SELECT big": ROWS})) as c:
+        drain(c.app.state.refresher)
+        quoted = c.get("/api/dashboards/explorer/views/quoted").json()
+        upper = c.get("/api/dashboards/explorer/views/upper").json()
+    assert quoted["status"] == "ok" and quoted["rows"] == [{"n": 5}], quoted
+    assert upper["status"] == "ok" and upper["rows"] == [{"n": 4}], upper
+
+
 def test_view_over_an_empty_dataset_returns_no_rows(tmp_path):
     explorer(tmp_path)
     with make_client(tmp_path, FakeSource({"SELECT big": []})) as c:

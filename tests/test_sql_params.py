@@ -67,9 +67,28 @@ def test_compose_shadows_into_the_views_own_with():
     shadows = [Shadow("deliveries", '"demo__deliveries"', ("route", "amount"), ())]
     out = compose("-- note\nWITH x AS (SELECT 1) SELECT * FROM deliveries, x", shadows, DuckDBDialect())
     assert out == (
-        '-- note\nWITH deliveries AS (SELECT "route", "amount" FROM "demo__deliveries"), '
+        '-- note\nWITH "deliveries" AS (SELECT "route", "amount" FROM "demo__deliveries"), '
         "x AS (SELECT 1) SELECT * FROM deliveries, x"
     )
+
+
+@pytest.mark.parametrize("name", ["order", "user", "select"])
+def test_a_dataset_named_with_a_reserved_word_composes_to_valid_duckdb_sql(name):
+    shadows = [Shadow(name, "(SELECT 1 AS n UNION ALL SELECT 2) AS s", ("n",), ())]
+    sql = compose(f'SELECT count(*) FROM "{name}"', shadows, DuckDBDialect())
+    assert duckdb.connect().execute(sql).fetchone() == (2,)
+
+
+@pytest.mark.parametrize("name", ["order", "user", "select"])
+def test_a_dataset_named_with_a_reserved_word_composes_to_valid_postgres_sql(name):
+    dsn = os.environ.get("DASHSMITH_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("DASHSMITH_TEST_POSTGRES_DSN is not set")
+    psycopg = pytest.importorskip("psycopg")
+    shadows = [Shadow(name, "(SELECT 1 AS n UNION ALL SELECT 2) AS s", ("n",), ())]
+    sql = compose(f'SELECT count(*) FROM "{name}"', shadows, PostgresDialect())
+    with psycopg.connect(dsn) as conn:
+        assert conn.execute(sql).fetchone() == (2,)
 
 
 def test_direct_table_reference_is_found():
@@ -89,7 +108,7 @@ def test_with_recursive_is_merged():
     shadows = [Shadow("deliveries", '"demo__deliveries"', ("route",), ())]
     sql = "/* a */ with recursive n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT * FROM n"
     assert compose(sql, shadows, DuckDBDialect()) == (
-        '/* a */ with recursive deliveries AS (SELECT "route" FROM "demo__deliveries"), '
+        '/* a */ with recursive "deliveries" AS (SELECT "route" FROM "demo__deliveries"), '
         "n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT * FROM n"
     )
 
@@ -100,8 +119,8 @@ def test_compose_without_a_with_prefixes_one_after_leading_comments():
         Shadow("prices", '"demo__prices"', ("p",), ()),
     ]
     assert compose("-- v\nSELECT 1", shadows, DuckDBDialect()) == (
-        '-- v\nWITH deliveries AS (SELECT "route" FROM "demo__deliveries"), '
-        'prices AS (SELECT "p" FROM "demo__prices") SELECT 1'
+        '-- v\nWITH "deliveries" AS (SELECT "route" FROM "demo__deliveries"), '
+        '"prices" AS (SELECT "p" FROM "demo__prices") SELECT 1'
     )
     assert compose("SELECT 1", [], DuckDBDialect()) == "SELECT 1"
 
@@ -110,15 +129,15 @@ def test_compose_renders_strict_predicates_per_dialect():
     types = {"__row_route": ("string", True), "__row_year": ("int", True)}
     shadows = [Shadow("deliveries", "T", ("route",), (("route", "__row_route"), ("year", "__row_year")))]
     assert compose("SELECT 1", shadows, DuckDBDialect(), types) == (
-        'WITH deliveries AS (SELECT "route" FROM T WHERE "route" IN (SELECT unnest(CAST($__row_route AS VARCHAR[]))) '
+        'WITH "deliveries" AS (SELECT "route" FROM T WHERE "route" IN (SELECT unnest(CAST($__row_route AS VARCHAR[]))) '
         'AND "year" IN (SELECT unnest(CAST($__row_year AS BIGINT[])))) SELECT 1'
     )
     assert compose("SELECT 1", shadows, ClickHouseDialect(), types) == (
-        "WITH deliveries AS (SELECT `route` FROM T WHERE has({__row_route:Array(String)}, `route`) "
+        "WITH `deliveries` AS (SELECT `route` FROM T WHERE has({__row_route:Array(String)}, `route`) "
         "AND has({__row_year:Array(Int64)}, `year`)) SELECT 1"
     )
     assert compose("SELECT 1", shadows, PostgresDialect(), types) == (
-        'WITH deliveries AS (SELECT "route" FROM T WHERE "route" = ANY(CAST(%(__row_route)s AS text[])) '
+        'WITH "deliveries" AS (SELECT "route" FROM T WHERE "route" = ANY(CAST(%(__row_route)s AS text[])) '
         'AND "year" = ANY(CAST(%(__row_year)s AS bigint[]))) SELECT 1'
     )
 
@@ -133,7 +152,7 @@ def test_postgres_quoted_names_are_percent_escaped_in_compose():
     pg = PostgresDialect()
     assert pg.quote('50% "off"') == '"50%% ""off"""'
     out = compose("SELECT 1", [Shadow("d", pg.quote("demo__d"), ("50% off",), ())], pg)
-    assert out == 'WITH d AS (SELECT "50%% off" FROM "demo__d") SELECT 1'
+    assert out == 'WITH "d" AS (SELECT "50%% off" FROM "demo__d") SELECT 1'
 
 
 def test_dialect_type_names_and_scalars():
