@@ -113,3 +113,128 @@ def test_validate_run_fails_on_an_alert_error(tmp_path, monkeypatch, capsys):
     assert validate(project(tmp_path), [], run=True) == 1
     out = capsys.readouterr().out
     assert "  alert over_budget: error: check failed: KeyError: 'amount'" in out
+
+
+VALID_VIEWS = {
+    "by_state": "SELECT state, sum(amount) AS total FROM big WHERE state IN :state AND year = :year GROUP BY state",
+    "states": "SELECT DISTINCT state FROM big ORDER BY state",
+}
+
+
+def views_project(tmp_path, sql=None, filters=None, datasets=None, **settings) -> Settings:
+    from tests.test_views import FILTERS
+
+    folder = write_dashboard(
+        tmp_path / "dashboards",
+        "explorer",
+        queries={"big": "SELECT big", "small": "SELECT small"},
+        datasets=datasets or {"big": {"serve": "query"}},
+        filters=filters or FILTERS,
+    )
+    (folder / "index.html").write_text("<div></div>")
+    (folder / "views").mkdir()
+    for name, text in {**VALID_VIEWS, **(sql or {})}.items():
+        (folder / "views" / f"{name}.sql").write_text(text)
+    return Settings(
+        root=tmp_path,
+        dashboards_dir=tmp_path / "dashboards",
+        cache_dir=tmp_path / "cache",
+        default_source="warehouse",
+        sources={"warehouse": {"type": "fake"}},
+        **settings,
+    )
+
+
+def test_valid_views_pass(tmp_path, capsys):
+    assert validate(views_project(tmp_path), []) == 0, capsys.readouterr().err
+
+
+def test_view_with_undeclared_param_fails(tmp_path, capsys):
+    assert validate(views_project(tmp_path, {"bad": "SELECT * FROM big WHERE x = :nope"}), []) == 1
+    assert "explorer: view bad: ':nope' is not a declared filter" in capsys.readouterr().err
+
+
+def test_view_with_a_date_range_alone_fails(tmp_path, capsys):
+    assert validate(views_project(tmp_path, {"bad": "SELECT * FROM big WHERE d = :period"}), []) == 1
+    assert "explorer: view bad: :period is a date range; use :period_from and :period_to" in capsys.readouterr().err
+
+
+def test_view_with_two_statements_fails(tmp_path, capsys):
+    assert validate(views_project(tmp_path, {"bad": "SELECT 1; SELECT 2"}), []) == 1
+    assert "explorer: view bad holds more than one statement" in capsys.readouterr().err
+
+
+def test_view_reading_two_stores_fails(tmp_path, capsys):
+    settings = views_project(
+        tmp_path,
+        {"trend": "SELECT * FROM big JOIN small USING (x)"},
+        datasets={"big": {"serve": "query"}, "small": {"store": "ch_cache"}},
+        stores={
+            "local": {"type": "duckdb", "path": str(tmp_path / "a.duckdb")},
+            "ch_cache": {"type": "duckdb", "path": str(tmp_path / "b.duckdb")},
+        },
+        default_store="local",
+    )
+    assert validate(settings, []) == 1
+    assert "explorer: view trend reads datasets in stores local and ch_cache" in capsys.readouterr().err
+
+
+def test_select_without_default_used_in_view_fails(tmp_path, capsys):
+    from tests.test_views import FILTERS
+
+    filters = {**FILTERS, "kind": {"type": "select", "values": ["a", "b"]}}
+    settings = views_project(tmp_path, {"bad": "SELECT * FROM big WHERE k = :kind"}, filters=filters)
+    assert validate(settings, []) == 1
+    assert "explorer: view bad uses :kind, but filter kind has no default" in capsys.readouterr().err
+
+
+def test_date_range_without_default_used_in_view_fails(tmp_path, capsys):
+    from tests.test_views import FILTERS
+
+    filters = {**FILTERS, "period": {"type": "date-range"}}
+    sql = {"bad": "SELECT * FROM big WHERE d BETWEEN :period_from AND :period_to"}
+    assert validate(views_project(tmp_path, sql, filters=filters), []) == 1
+    assert "explorer: view bad uses :period_from, but filter period has no default" in capsys.readouterr().err
+
+
+def test_validate_run_runs_views_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    from tests.test_views import ROWS
+
+    fake = FakeSource({"SELECT big": ROWS, "SELECT small": [{"x": 1}]})
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    assert validate(views_project(tmp_path), [], run=True) == 0
+    out = capsys.readouterr().out
+    assert "  ok   view states: 3 rows in " in out
+    assert "  ok   view by_state: 3 rows in " in out
+    assert not (tmp_path / "cache" / "dashsmith.duckdb").exists()
+
+
+def test_validate_run_reads_browser_datasets_in_views(tmp_path, monkeypatch, capsys):
+    fake = FakeSource({"SELECT big": [], "SELECT small": [{"x": 1}, {"x": 2}]})
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    settings = views_project(tmp_path, {"by_x": "SELECT x FROM small"})
+    assert validate(settings, [], run=True) == 0
+    assert "  ok   view by_x: 2 rows in " in capsys.readouterr().out
+
+
+def test_validate_run_fails_a_view_that_fails(tmp_path, monkeypatch, capsys):
+    from tests.test_views import ROWS
+
+    fake = FakeSource({"SELECT big": ROWS, "SELECT small": [{"x": 1}]})
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    assert validate(views_project(tmp_path, {"bad": "SELECT nope FROM big"}), [], run=True) == 1
+    assert "  FAIL view bad: " in capsys.readouterr().out
+
+
+def test_validate_run_fails_an_options_view_of_another_type(tmp_path, monkeypatch, capsys):
+    from tests.test_views import FILTERS, ROWS
+
+    fake = FakeSource({"SELECT big": ROWS, "SELECT small": [{"x": 1}]})
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    filters = {
+        **FILTERS,
+        "year": {"type": "select", "value": "string", "options": {"view": "years"}, "default": "latest"},
+    }
+    settings = views_project(tmp_path, {"years": "SELECT DISTINCT year FROM big"}, filters=filters)
+    assert validate(settings, [], run=True) == 1
+    assert "  FAIL view years: lists int values, but filter year declares value: string" in capsys.readouterr().out

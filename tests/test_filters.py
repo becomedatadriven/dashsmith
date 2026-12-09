@@ -251,3 +251,19 @@ def test_unicode_text_is_accepted_as_given():
 def test_a_multi_select_with_only_invalid_values_falls_back():
     decls = {"s": FilterDecl("s", "select", multiple=True, values=("a", "b"), default=["b"])}
     assert resolve(decls, [("s", "x"), ("s", "y")], NO_OPTIONS, TODAY).values == {"s": ["b"]}
+
+
+def test_options_get_the_types_of_the_earlier_binds():
+    seen = []
+
+    def opts(name, so_far):
+        seen.append(so_far.types)
+        return OptionList([], "int")
+
+    decls = {
+        "period": FilterDecl("period", "date-range", default="last_7_days"),
+        "year": FilterDecl("year", "select", options_view="years"),
+        "unit": FilterDecl("unit", "select", multiple=True, options_view="units"),
+    }
+    resolve(decls, [], opts, TODAY)
+    assert seen[1] == {"period_from": ("date", False), "period_to": ("date", False), "year": ("int", False)}

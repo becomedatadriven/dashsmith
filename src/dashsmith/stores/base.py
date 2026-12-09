@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 if TYPE_CHECKING:
     from dashsmith.sql.dialects import Dialect
+    from dashsmith.sql.params import ValueType
 
 ColumnType = Literal["bool", "int", "float", "string", "date", "json"]
 
@@ -82,8 +83,12 @@ class DatasetMeta:
 
 @dataclass
 class ViewRows:
+    """What a view returned: at most `max_rows` rows, `truncated` when more were there, and the type of each result
+    column in order (None for a type no filter binds as: bool, json, timestamps and the like)."""
+
     rows: list[dict]
     truncated: bool
+    types: tuple[ValueType | None, ...] = ()
 
 
 def _trim_bytes(text: str, size: int) -> str:
@@ -172,6 +177,12 @@ class Store(ABC):
     def restore(self, slug: str, dataset: str, meta: DatasetMeta, rows: list[dict] | None) -> None:
         """Write exactly this metadata, with the version bumped, and, when rows is not None, these rows; row_count
         and columns then describe the rows written."""
+
+    @abstractmethod
+    def run_view(self, sql: str, params: Any, *, max_rows: int, timeout_s: float, label: str) -> ViewRows:
+        """Run one read-only SELECT with `params` bound in the store's dialect: at most `max_rows` rows, cancelled
+        after `timeout_s` seconds. `label` names the query in the store's logs. Raises StoreError, with the message
+        "view timed out after <timeout_s> s" on a timeout."""
 
     def read(self, slug: str, dataset: str) -> dict[str, Any] | None:
         """The dataset as an entry: its metadata keys, plus "rows" once it has rows."""

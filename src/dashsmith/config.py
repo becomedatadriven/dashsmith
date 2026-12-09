@@ -31,6 +31,7 @@ TOP_KEYS = {
     "store",
     "views",
 }
+VIEW_SETTINGS = {"max_rows", "timeout", "workers", "cache_entries"}
 AUTH_MODES = {"none", "proxy", "oidc"}
 THEMES = {"auto", "light", "dark"}
 
@@ -119,6 +120,34 @@ def resolve_store_paths(options: dict, root: Path) -> dict:
         return options
     resolved = Path(raw).expanduser()
     return {**options, "path": str(resolved if resolved.is_absolute() else root / resolved)}
+
+
+def view_settings(raw: Any, path: Path) -> dict[str, Any]:
+    """The Settings fields of the `views:` mapping of dashsmith.yml."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: views must be a mapping of {sorted(VIEW_SETTINGS)}")
+    unknown = set(raw) - VIEW_SETTINGS
+    if unknown:
+        raise ConfigError(f"{path}: unknown keys under views: {sorted(unknown)} (allowed: {sorted(VIEW_SETTINGS)})")
+    out: dict[str, Any] = {}
+    for key, field_name in (
+        ("max_rows", "view_max_rows"),
+        ("workers", "view_workers"),
+        ("cache_entries", "view_cache_entries"),
+    ):
+        if key in raw:
+            value = raw[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ConfigError(f"{path}: views.{key} must be a positive integer")
+            out[field_name] = value
+    if "timeout" in raw:
+        value = raw["timeout"]
+        if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            raise ConfigError(f"{path}: views.timeout must be a positive number of seconds")
+        out["view_timeout_s"] = float(value)
+    return out
 
 
 def load_settings(
@@ -211,4 +240,5 @@ def load_settings(
         default_store=default_store,
         scheduler=bool(sched) if not isinstance(sched, str) else sched.lower() not in ("0", "false", "no"),
         only=frozenset(only or ()),
+        **view_settings(raw.get("views"), path),
     )

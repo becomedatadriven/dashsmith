@@ -1,0 +1,416 @@
+"""Views: named SQL over a dashboard's stored datasets, run per request with the filter values bound.
+
+Each view runs on the store of the datasets it reads, in the runner's own thread pool. Results are cached by
+(dashboard, view, filter values, row-access key, data versions), and identical requests in flight share one
+execution.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
+
+from dashsmith.filters import FilterValues, Option, OptionList, SoFar, resolve, value_type
+from dashsmith.sql.compose import Shadow, compose, dataset_refs
+from dashsmith.sql.params import ParamError, ValueType, lex, translate
+from dashsmith.stores import Store, StoreError, Stores, table_name
+from dashsmith.stores.values import to_json
+
+if TYPE_CHECKING:
+    from dashsmith.access import Access
+    from dashsmith.registry import Dashboard, View
+    from dashsmith.sources import Source
+
+log = logging.getLogger("dashsmith.views")
+
+Types = dict[str, tuple[ValueType, bool]]
+
+
+@dataclass
+class ViewResult:
+    rows: list[dict]
+    truncated: bool
+    error: str | None
+    max_rows: int
+
+
+@dataclass
+class _Outcome:
+    result: ViewResult
+    # The type of each result column, as the store reports it.
+    types: tuple[ValueType | None, ...] = ()
+
+
+@dataclass
+class _Job:
+    """A view ready to run: its composed SQL and driver params on one store, and its cache key."""
+
+    key: tuple
+    view: View
+    store: Store
+    sql: str
+    params: Any
+    max_rows: int
+    timeout_s: float
+    label: str
+    build_params: dict = field(default_factory=dict)
+
+
+class ViewError(Exception):
+    """A view that cannot run; the message is the error the response carries."""
+
+
+def statement_count(sql: str, dialect=None) -> int:
+    """The statements in `sql`: one plus each `;` outside literals and comments that has code after it."""
+    code = [t for t in lex(sql, dialect) if t.kind not in ("ws", "comment")]
+    count = 1
+    for i, token in enumerate(code):
+        if token.kind == "punct" and token.text == ";" and i + 1 < len(code):
+            count += 1
+    return count
+
+
+def join_names(names: Iterable[str]) -> str:
+    """`a`, `a and b`, `a, b and c`, in the order given."""
+    items = list(names)
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def stores_read(dashboard: Dashboard, refs: set[str], store_of: Callable[[str], str]) -> list[str]:
+    """The stores holding the datasets `refs`, each once, in the order of the dashboard's datasets."""
+    placed: dict[str, None] = {}
+    for name in dashboard.datasets:
+        if name in refs:
+            placed[store_of(name)] = None
+    return list(placed)
+
+
+def view_store(stores: Stores, dashboard: Dashboard, view: View) -> tuple[Store, set[str]]:
+    """The store a view runs on and the datasets it reads: the store of those datasets, or the default store when
+    it reads none. Raises ViewError when they sit in different stores."""
+    names = set(dashboard.datasets)
+    refs = dataset_refs(view.sql, names)
+    for _ in range(2):
+        placed = stores_read(dashboard, refs, lambda name: stores.of(dashboard.slug, name).name)
+        if len(placed) > 1:
+            raise ViewError(f"view {view.name} reads datasets in stores {join_names(placed)}")
+        store = stores.of(dashboard.slug, next(iter(refs))) if refs else stores.stores[stores.default]
+        if store.dialect.lexer == "standard":
+            return store, refs
+        dialect_refs = dataset_refs(view.sql, names, store.dialect)
+        if dialect_refs == refs:
+            return store, refs
+        refs = dialect_refs
+    raise ViewError(f"view {view.name} reads datasets in stores that lex its SQL differently")
+
+
+def _canonical(binds: dict[str, Any]) -> str:
+    flat = {name: sorted(value) if isinstance(value, list) else value for name, value in binds.items()}
+    return json.dumps(flat, sort_keys=True, default=str, separators=(",", ":"))
+
+
+def _guess_type(value: Any) -> ValueType:
+    if isinstance(value, list):
+        return _guess_type(value[0]) if value else "string"
+    if isinstance(value, date):
+        return "date"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return "string"
+    return "int" if isinstance(value, int) else "float"
+
+
+def _done(outcome: _Outcome) -> Future:
+    future: Future = Future()
+    future.set_result(outcome)
+    return future
+
+
+def _settle(future: Future, outcome: _Outcome) -> None:
+    """Give the future its outcome unless it has one already."""
+    with contextlib.suppress(InvalidStateError):
+        future.set_result(outcome)
+
+
+def _failed(error: str, max_rows: int) -> _Outcome:
+    return _Outcome(ViewResult([], False, error, max_rows))
+
+
+class ViewRunner:
+    """Runs a dashboard's views on its stores, in a pool of `workers` threads separate from the refresher, keeping
+    the last `cache_entries` results. A view returns at most `max_rows` rows and runs at most `timeout_s` seconds
+    unless its own settings say otherwise."""
+
+    def __init__(
+        self,
+        stores: Stores,
+        sources: dict[str, Source],
+        access: Access,
+        *,
+        workers: int,
+        cache_entries: int,
+        max_rows: int,
+        timeout_s: float,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.stores = stores
+        self.sources = sources
+        self.access = access
+        self.cache_entries = cache_entries
+        self.max_rows = max_rows
+        self.timeout_s = timeout_s
+        self.clock = clock
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dashsmith-view")
+        self._lock = threading.Lock()
+        self._cache: OrderedDict[tuple, _Outcome] = OrderedDict()
+        self._inflight: dict[tuple, Future] = {}
+        # The keys whose view is running now.
+        self._running: set[tuple] = set()
+
+    # Filter values
+
+    def today(self, dashboard: Dashboard) -> date:
+        """Today in the dashboard's time zone: the day date-range presets count from."""
+        return datetime.now(ZoneInfo(dashboard.timezone)).date()
+
+    def resolve(
+        self, dashboard: Dashboard, query: Iterable[tuple[str, str]], identity: str | None, today: date | None = None
+    ) -> FilterValues:
+        """The dashboard's filter values from a URL query, with each select's options from its options view."""
+        return resolve(
+            dashboard.filters,
+            list(query),
+            lambda name, so_far: self.options(dashboard, name, so_far, identity),
+            today or self.today(dashboard),
+        )
+
+    # Running views
+
+    async def run(self, dashboard: Dashboard, view_name: str, values: FilterValues, identity: str | None) -> ViewResult:
+        """The view's rows for these values, run on the runner's pool."""
+        future = await asyncio.to_thread(self._start_view, dashboard, view_name, values, identity, False)
+        outcome = await asyncio.shield(asyncio.wrap_future(future))
+        return outcome.result
+
+    def run_sync(self, dashboard: Dashboard, view_name: str, values: FilterValues, identity: str | None) -> ViewResult:
+        """As run, on the calling thread."""
+        return self._start_view(dashboard, view_name, values, identity, True).result().result
+
+    def options(
+        self, dashboard: Dashboard, filter_name: str, so_far: dict, identity: str | None
+    ) -> list[Option] | None:
+        """The options of a select from its options view, run on the runner's pool, given the values of the filters
+        before it; None when the view fails."""
+        return self.run_options(dashboard, filter_name, so_far, identity)[1]
+
+    def run_options(
+        self, dashboard: Dashboard, filter_name: str, so_far: dict, identity: str | None, *, inline: bool = False
+    ) -> tuple[ViewResult, OptionList | None]:
+        """The options view's result and the options it lists (None when it failed). The first column is the value,
+        an optional second one the label; the first column's type types the list."""
+        view = dashboard.views[dashboard.filters[filter_name].options_view]
+        binds = dict(so_far)
+        types = so_far.types if isinstance(so_far, SoFar) else self._types_of(dashboard, binds)
+        outcome = self._start(dashboard, view, binds, types, None, identity, binds, inline).result()
+        result = outcome.result
+        if result.error is not None:
+            log.warning("%s: options view %s failed: %s", dashboard.slug, view.name, result.error)
+            return result, None
+        options = OptionList(value_type=outcome.types[0] if outcome.types else None)
+        for row in result.rows:
+            cells = list(row.values())
+            if not cells or cells[0] is None:
+                continue
+            label = cells[1] if len(cells) > 1 and cells[1] is not None else cells[0]
+            options.append(Option(cells[0], str(label)))
+        return result, options
+
+    def close(self) -> None:
+        """Take no more views and drop the queued ones, whose waiters get an error, then wait for the ones running,
+        which each end within their timeout."""
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        with self._lock:
+            queued = [future for key, future in self._inflight.items() if key not in self._running]
+        for future in queued:
+            _settle(future, _failed("the app is stopping", self.max_rows))
+        self._pool.shutdown(wait=True)
+
+    # Internals
+
+    def _types_of(self, dashboard: Dashboard, binds: dict[str, Any]) -> Types:
+        """The types of filter binds given without them: the filter's declared type, else the value's own."""
+        types: Types = {}
+        for name, decl in dashboard.filters.items():
+            if decl.type == "date-range":
+                types[f"{name}_from"] = types[f"{name}_to"] = ("date", False)
+            elif name in binds:
+                declared = decl.type != "select" or decl.value is not None
+                vtype = value_type(decl) if declared else _guess_type(binds[name])
+                types[name] = (vtype, decl.multiple)
+        return types
+
+    def _start_view(
+        self, dashboard: Dashboard, view_name: str, values: FilterValues, identity: str | None, inline: bool
+    ) -> Future:
+        view = dashboard.views.get(view_name)
+        if view is None:
+            return _done(_failed(f"no view named {view_name}", self.max_rows))
+        return self._start(dashboard, view, values.binds, values.types, values.key(), identity, values.values, inline)
+
+    def _start(
+        self,
+        dashboard: Dashboard,
+        view: View,
+        binds: dict[str, Any],
+        types: Types,
+        values_key: str | None,
+        identity: str | None,
+        build_params: dict,
+        inline: bool,
+    ) -> Future:
+        """A future of the view's outcome: a cached one, the one in flight for the same key, or a new run, on the
+        calling thread when `inline`, else on the pool."""
+        max_rows = view.max_rows or self.max_rows
+        try:
+            job = self._prepare(dashboard, view, binds, types, values_key, identity, build_params)
+        except ViewError as exc:
+            return _done(_failed(str(exc), max_rows))
+        except Exception as exc:
+            log.exception("%s: view %s could not be prepared", dashboard.slug, view.name)
+            return _done(_failed(f"{type(exc).__name__}: {exc}", max_rows))
+        if isinstance(job, _Outcome):
+            return _done(job)
+        with self._lock:
+            cached = self._cache.get(job.key)
+            if cached is not None:
+                self._cache.move_to_end(job.key)
+                return _done(cached)
+            future = self._inflight.get(job.key)
+            if future is not None:
+                return future
+            future = Future()
+            # Running from the start, so no waiter can cancel what other requests share.
+            future.set_running_or_notify_cancel()
+            self._inflight[job.key] = future
+        if inline:
+            self._execute(job, future)
+        else:
+            try:
+                self._pool.submit(self._execute, job, future)
+            except RuntimeError:
+                self._finish(job, future, _failed("the app is stopping", job.max_rows))
+        return future
+
+    def _prepare(
+        self,
+        dashboard: Dashboard,
+        view: View,
+        binds: dict[str, Any],
+        types: Types,
+        values_key: str | None,
+        identity: str | None,
+        build_params: dict,
+    ) -> _Job | _Outcome:
+        """The job that runs the view, or its outcome when it needs no run (it reads a dataset stored with no
+        columns). Raises ViewError when the view cannot run."""
+        max_rows = view.max_rows or self.max_rows
+        store, refs = view_store(self.stores, dashboard, view)
+        dialect = store.dialect
+        if statement_count(view.sql, dialect) > 1:
+            raise ViewError(f"view {view.name} holds more than one statement")
+        metas = {}
+        for ref in sorted(refs):
+            meta = store.meta(dashboard.slug, ref)
+            if meta is None or not meta.loaded:
+                raise ViewError(f"dataset {ref} has not loaded yet")
+            metas[ref] = meta
+        if any(not meta.columns for meta in metas.values()):
+            return _Outcome(ViewResult([], False, None, max_rows))
+        try:
+            translated = translate(view.sql, types, dialect)
+        except ParamError as exc:
+            raise ViewError(f"view {view.name}: {exc}") from exc
+        shadows = [
+            Shadow(
+                name=ref,
+                table=dialect.quote(table_name(dashboard.slug, ref)),
+                columns=tuple(c.name for c in meta.columns),
+                predicates=(),
+            )
+            for ref, meta in metas.items()
+        ]
+        sql = compose(translated.sql, shadows, dialect, types)
+        used = {name: binds.get(name) for name in translated.names}
+        params = dialect.bind(used, types)
+        if values_key is None:
+            values_key = _canonical(used)
+        row_scope_key = ""
+        versions = tuple((ref, meta.version) for ref, meta in metas.items())
+        return _Job(
+            key=(dashboard.slug, view.name, values_key, row_scope_key, versions),
+            view=view,
+            store=store,
+            sql=sql,
+            params=params,
+            max_rows=max_rows,
+            timeout_s=view.timeout_s or self.timeout_s,
+            label=f"{dashboard.slug}/view:{view.name}",
+            build_params=build_params,
+        )
+
+    def _execute(self, job: _Job, future: Future) -> None:
+        with self._lock:
+            self._running.add(job.key)
+        try:
+            outcome = self._compute(job)
+        except BaseException as exc:
+            self._finish(job, future, _failed(f"{type(exc).__name__}: {exc}", job.max_rows))
+            raise
+        self._finish(job, future, outcome)
+
+    def _finish(self, job: _Job, future: Future, outcome: _Outcome) -> None:
+        """Hand the outcome to every waiter; a result without an error is cached."""
+        with self._lock:
+            if outcome.result.error is None:
+                self._cache[job.key] = outcome
+                self._cache.move_to_end(job.key)
+                while len(self._cache) > self.cache_entries:
+                    self._cache.popitem(last=False)
+            self._inflight.pop(job.key, None)
+            self._running.discard(job.key)
+        _settle(future, outcome)
+
+    def _compute(self, job: _Job) -> _Outcome:
+        started = self.clock()
+        try:
+            rows = job.store.run_view(
+                job.sql, job.params, max_rows=job.max_rows, timeout_s=job.timeout_s, label=job.label
+            )
+        except StoreError as exc:
+            log.warning("%s failed: %s", job.label, exc)
+            return _failed(str(exc), job.max_rows)
+        except Exception as exc:
+            log.exception("%s failed", job.label)
+            return _failed(f"{type(exc).__name__}: {exc}", job.max_rows)
+        out = [{str(k): to_json(v) for k, v in row.items()} for row in rows.rows]
+        if job.view.build is not None:
+            try:
+                built = job.view.build(out, job.build_params)
+            except Exception as exc:
+                log.exception("%s: transform failed", job.label)
+                return _failed(f"view transform failed: {type(exc).__name__}: {exc}", job.max_rows)
+            if not isinstance(built, list) or not all(isinstance(r, dict) for r in built):
+                return _failed(f"view transform returned {type(built).__name__}, not a list of dicts", job.max_rows)
+            out = [{str(k): to_json(v) for k, v in row.items()} for row in built]
+        log.info("%s: %d rows in %d ms", job.label, len(out), int((self.clock() - started) * 1000))
+        return _Outcome(ViewResult(out, rows.truncated, None, job.max_rows), rows.types)

@@ -1,5 +1,6 @@
-"""Checks a project's dashboards and their alerts; with run=True also runs their queries and transforms and
-evaluates their alerts, printing the messages a first evaluation would send. Nothing is sent or written."""
+"""Checks a project's dashboards, their views and their alerts; with run=True also runs their queries and
+transforms into an in-memory store, runs their views with the default filter values and evaluates their alerts,
+printing the messages a first evaluation would send. Nothing is sent or written."""
 
 from __future__ import annotations
 
@@ -13,10 +14,18 @@ from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import MemoryStateStore
 from dashsmith.alerting.lifecycle import FIRING
 from dashsmith.config import Settings
+from dashsmith.filters import resolve, value_type
 from dashsmith.notifiers import Message, Notifier, NotifierConfigError, available
 from dashsmith.registry import VIEW_REF, Dashboard, DashboardError, dashboard_spaces, load_all, load_spaces
 from dashsmith.sources import QueryError, build_sources
-from dashsmith.stores import effective_stores
+from dashsmith.sql.compose import dataset_refs
+from dashsmith.sql.dialects import Dialect, DuckDBDialect
+from dashsmith.sql.params import ParamError, ValueType, scan, translate
+from dashsmith.stores import StoreConfigError, StoreError, Stores, effective_stores
+from dashsmith.stores import available as store_classes
+from dashsmith.stores.duckdb import DuckDBStore
+from dashsmith.stores.values import normalise_rows
+from dashsmith.views import ViewRunner, join_names, statement_count, stores_read
 
 DATA_REF = re.compile(r"""dash\.data\(\s*['"]([A-Za-z0-9_]+)['"]""")
 CALC_DEF = re.compile(r"""dash\.calc\(\s*['"]([A-Za-z0-9_]+)['"]""")
@@ -71,6 +80,66 @@ def alert_problems(settings: Settings, dashboards: dict[str, Dashboard]) -> list
     return problems
 
 
+def _filter_types(dashboard: Dashboard) -> dict[str, tuple[ValueType, bool]]:
+    """The type of every name a view may bind, as far as the declarations tell it."""
+    types: dict[str, tuple[ValueType, bool]] = {}
+    for name, decl in dashboard.filters.items():
+        if decl.type == "date-range":
+            types[f"{name}_from"] = types[f"{name}_to"] = ("date", False)
+        else:
+            types[name] = (value_type(decl), decl.multiple)
+    return types
+
+
+def view_problems(dashboard: Dashboard, store_config: dict[str, dict], default_store: str) -> list[str]:
+    """Views whose SQL cannot run: more than one statement, datasets in different stores, a parameter that is no
+    declared filter or is written in a form its filter does not allow (a multi-select outside `IN`, a single value
+    after `IN`, a date range used whole), and a single select or date range used with no default."""
+    try:
+        store_types = store_classes()
+    except StoreConfigError:
+        store_types = {}
+    slug = dashboard.slug
+    types = _filter_types(dashboard)
+    bind_owner = {name: name for name in dashboard.filters}
+    for name, decl in dashboard.filters.items():
+        if decl.type == "date-range":
+            bind_owner[f"{name}_from"] = bind_owner[f"{name}_to"] = name
+    problems = []
+    for view in dashboard.views.values():
+        if view.source:
+            continue
+        refs = dataset_refs(view.sql, set(dashboard.datasets))
+        placed = stores_read(dashboard, refs, lambda n: dashboard.datasets[n].store)
+        if len(placed) > 1:
+            problems.append(f"{slug}: view {view.name} reads datasets in stores {join_names(placed)}")
+            continue
+        kind = store_config.get(placed[0] if placed else default_store, {}).get("type")
+        dialect: Dialect = getattr(store_types.get(kind), "dialect", None) or DuckDBDialect()
+        if statement_count(view.sql, dialect) > 1:
+            problems.append(f"{slug}: view {view.name} holds more than one statement")
+            continue
+        try:
+            uses = scan(view.sql, dialect)
+            whole = [u.name for u in uses if dashboard.filters.get(u.name) and u.name not in types]
+            if whole:
+                n = whole[0]
+                raise ParamError(f":{n} is a date range; use :{n}_from and :{n}_to")
+            translated = translate(view.sql, types, dialect)
+        except ParamError as exc:
+            problems.append(f"{slug}: view {view.name}: {exc}")
+            continue
+        reported = set()
+        for bound in translated.names:
+            owner = bind_owner[bound]
+            decl = dashboard.filters[owner]
+            single = decl.type == "date-range" or (decl.type == "select" and not decl.multiple)
+            if single and decl.default is None and owner not in reported:
+                reported.add(owner)
+                problems.append(f"{slug}: view {view.name} uses :{bound}, but filter {owner} has no default")
+    return problems
+
+
 class CapturingNotifier(Notifier):
     """Keeps every message it is given, as (notifier name, message); sends nothing."""
 
@@ -89,30 +158,15 @@ class CapturingNotifier(Notifier):
         return {"id": str(len(self.sent))}
 
 
-class RowsStore:
-    """The `read` of a store over rows computed in memory; a dataset that failed reads as in error."""
-
-    def __init__(self, results: dict[str, list[dict]], at: datetime):
-        self.results = results
-        self.at = at.isoformat()
-
-    def read(self, slug: str, dataset: str) -> dict | None:
-        if dataset not in self.results:
-            return {"error": "the dataset failed in this run"}
-        return {"rows": self.results[dataset], "refreshed_at": self.at, "error": None}
-
-
-def run_alerts(dashboard: Dashboard, results: dict[str, list[dict]], public_url: str) -> bool:
-    """Evaluate each alert on the rows of this run, with in-memory state and capturing notifiers; prints how many
+def run_alerts(dashboard: Dashboard, stores: Stores, public_url: str) -> bool:
+    """Evaluate each alert on the rows this run stored, with in-memory state and capturing notifiers; prints how many
     instances fire and the text of each message a first evaluation sends. False when an alert is in error."""
     ok = True
     for alert in dashboard.alerts.values():
         sent: list[tuple[str, Message]] = []
         notifiers = {name: CapturingNotifier(name, sent) for name in alert.notify}
         states = MemoryStateStore()
-        engine = AlertEngine(
-            {dashboard.slug: dashboard}, RowsStore(results, datetime.now(UTC)), states, notifiers, public_url
-        )
+        engine = AlertEngine({dashboard.slug: dashboard}, stores, states, notifiers, public_url)
         engine.evaluate(dashboard, alert)
         error = states.read_meta(dashboard.slug, alert.name)["error"]
         if error:
@@ -128,13 +182,14 @@ def run_alerts(dashboard: Dashboard, results: dict[str, list[dict]], public_url:
     return ok
 
 
-def run_dashboard(dashboard: Dashboard, sources, results: dict[str, list[dict]] | None = None) -> bool:
-    """Every query on its source and every transform on those results, in run order; prints one line each.
-    The rows of each dataset that computed are put in `results`."""
+def run_dashboard(dashboard: Dashboard, sources, stores: Stores, results: dict[str, list[dict]] | None = None) -> bool:
+    """Every query on its source and every transform on those results, in run order, each stored in `stores`;
+    prints one line each. The rows of each dataset that computed are put in `results`."""
     results = {} if results is None else results
     ok = True
     for name, dataset in dashboard.datasets.items():
         started = time.monotonic()
+        attempted_at = datetime.now(UTC).isoformat()
         try:
             if dataset.kind == "query":
                 source = sources.get(dataset.source_name)
@@ -148,8 +203,17 @@ def run_dashboard(dashboard: Dashboard, sources, results: dict[str, list[dict]] 
                 rows = dataset.build(**{i: results[i] for i in dataset.inputs})
                 if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
                     raise QueryError(f"transform returned {type(rows).__name__}, not a list of dicts")
+            stores.replace(
+                dashboard.slug,
+                name,
+                [normalise_rows(rows)],
+                attempted_at=attempted_at,
+                source_hash=dataset.source_hash,
+                started=started,
+            )
         except Exception as exc:
             print(f"  FAIL {name}: {type(exc).__name__}: {exc}")
+            stores.record_failure(dashboard.slug, name, attempted_at=attempted_at, error=str(exc))
             ok = False
             continue
         results[name] = rows
@@ -159,10 +223,45 @@ def run_dashboard(dashboard: Dashboard, sources, results: dict[str, list[dict]] 
     return ok
 
 
+def _view_line(name: str, error: str | None, rows: int, started: float) -> str:
+    if error is not None:
+        return f"  FAIL view {name}: {error}"
+    return f"  ok   view {name}: {rows} rows in {time.monotonic() - started:.1f}s"
+
+
+def run_views(dashboard: Dashboard, runner: ViewRunner) -> bool:
+    """Every options view, as the filter values resolve to their defaults, then every other view with those values;
+    prints one line each. An options view whose first column has another type than its filter's `value:` fails."""
+    ok = True
+
+    def options(name: str, so_far: dict):
+        nonlocal ok
+        decl = dashboard.filters[name]
+        started = time.monotonic()
+        result, listed = runner.run_options(dashboard, name, so_far, None, inline=True)
+        error = result.error
+        found = listed.value_type if listed is not None else None
+        if error is None and decl.value and found and found != decl.value:
+            error = f"lists {found} values, but filter {name} declares value: {decl.value}"
+        ok = ok and error is None
+        print(_view_line(decl.options_view, error, len(result.rows), started))
+        return listed
+
+    values = resolve(dashboard.filters, [], options, runner.today(dashboard))
+    for view in dashboard.views.values():
+        if view.options_for or view.source:
+            continue
+        started = time.monotonic()
+        result = runner.run_sync(dashboard, view.name, values, None)
+        ok = ok and result.error is None
+        print(_view_line(view.name, result.error, len(result.rows), started))
+    return ok
+
+
 def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
-    """0 when every dashboard (or the named ones) loads, its page reads only known datasets, access.yml is valid
-    and, with run, every dataset computes and every alert evaluates. Prints who sees each space when the project
-    has spaces or an access.yml."""
+    """0 when every dashboard (or the named ones) loads, its page reads only known datasets and views, its views
+    can run, access.yml is valid and, with run, every dataset computes, every view runs and every alert evaluates.
+    Prints who sees each space when the project has spaces or an access.yml."""
     store_config, default_store = effective_stores(settings)
     try:
         dashboards = load_all(
@@ -190,20 +289,43 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
         return 1
 
     problems = [p for d in dashboards.values() for p in page_problems(d)]
+    problems += [p for d in dashboards.values() for p in view_problems(d, store_config, default_store)]
     problems += alert_problems(settings, dashboards)
     for p in problems:
         print(p, file=sys.stderr)
     ok = not problems
     sources = build_sources(settings.sources, strict=False) if run else {}
+    stores = runner = None
     try:
+        if run:
+            # Every store is one in-memory DuckDB here, so the project's own store files stay untouched.
+            memory = DuckDBStore.open(None, name="validate")
+            stores = Stores.for_dashboards({name: memory for name in store_config}, dashboards, default_store)
+            runner = ViewRunner(
+                stores,
+                sources,
+                access,
+                workers=1,
+                cache_entries=settings.view_cache_entries,
+                max_rows=settings.view_max_rows,
+                timeout_s=settings.view_timeout_s,
+            )
         for d in dashboards.values():
             alerts = f", {len(d.alerts)} alerts" if d.alerts else ""
             print(f"{d.slug}: {len(d.datasets)} datasets{alerts}, refresh '{d.refresh}' {d.timezone}")
-            if run:
+            if stores is not None and runner is not None:
                 results: dict[str, list[dict]] = {}
-                ok = run_dashboard(d, sources, results) and ok
-                ok = run_alerts(d, results, settings.public_url) and ok
+                ok = run_dashboard(d, sources, stores, results) and ok
+                ok = run_views(d, runner) and ok
+                ok = run_alerts(d, stores, settings.public_url) and ok
+    except StoreError as exc:
+        print(exc, file=sys.stderr)
+        ok = False
     finally:
+        if runner is not None:
+            runner.close()
+        if stores is not None:
+            next(iter(stores.stores.values())).close()
         for source in sources.values():
             source.close()
     if len(spaces) > 1 or access_path.exists():

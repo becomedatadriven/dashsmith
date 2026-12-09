@@ -23,6 +23,7 @@ from dashsmith.stores.base import (
     Store,
     StoreConfigError,
     StoreError,
+    ViewRows,
     table_name,
 )
 from dashsmith.stores.values import columns_of, decode
@@ -45,6 +46,21 @@ SQL_TYPES: dict[ColumnType | None, str] = {
     "json": "JSON",
     None: "VARCHAR",
 }
+
+
+def _value_type(type_code: Any) -> str | None:
+    """The filter value type of a DuckDB result column type, or None."""
+    text = str(type_code).upper()
+    if text in ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT"):
+        return "int"
+    if text in ("FLOAT", "DOUBLE", "REAL") or text.startswith("DECIMAL"):
+        return "float"
+    if text == "DATE":
+        return "date"
+    if text == "VARCHAR":
+        return "string"
+    return None
+
 
 # One writer lock per database file, shared by every DuckDBStore open on it in this process.
 _writer_locks: dict[str, threading.Lock] = {}
@@ -244,6 +260,36 @@ class DuckDBStore(Store):
         if rows is not None:
             entry["rows"] = rows
         return entry
+
+    def run_view(self, sql: str, params: Any, *, max_rows: int, timeout_s: float, label: str) -> ViewRows:
+        """The SELECT on its own cursor, which a timer interrupts after `timeout_s`. JSON columns read back as
+        their values."""
+        cur = self.connection()
+        timer = threading.Timer(timeout_s, cur.interrupt)
+        timer.daemon = True
+        timer.start()
+        try:
+            result = cur.execute(sql, params or None)
+            records = result.fetchmany(max_rows + 1)
+            description = result.description or []
+        except duckdb.InterruptException as exc:
+            raise StoreError(f"view timed out after {timeout_s:g} s") from exc
+        except duckdb.Error as exc:
+            raise StoreError(str(exc)) from exc
+        finally:
+            timer.cancel()
+            cur.close()
+        names = [d[0] for d in description]
+        json_columns = {i for i, d in enumerate(description) if str(d[1]).upper() == "JSON"}
+        rows = [
+            {
+                name: json.loads(value) if i in json_columns and isinstance(value, str) else value
+                for i, (name, value) in enumerate(zip(names, record, strict=True))
+            }
+            for record in records[:max_rows]
+        ]
+        types = tuple(_value_type(d[1]) for d in description)
+        return ViewRows(rows, len(records) > max_rows, types)  # type: ignore[arg-type]
 
     # Writes
 

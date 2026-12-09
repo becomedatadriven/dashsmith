@@ -53,6 +53,15 @@ class OptionList(list):
         self.value_type = value_type
 
 
+class SoFar(dict):
+    """The values and binds of the filters before one, as its options view sees them; `types` maps each bound name to
+    (type, multiple)."""
+
+    def __init__(self, values: dict[str, Any], types: dict[str, tuple[ValueType, bool]]) -> None:
+        super().__init__(values)
+        self.types = types
+
+
 # (filter name, values so far) -> the options, or None when the options view failed.
 OptionsFn = Callable[[str, dict[str, Any]], list[Option] | None]
 
@@ -288,7 +297,11 @@ def resolve(
             types[f"{name}_from"] = types[f"{name}_to"] = ("date", False)
             continue
         if decl.type == "select":
-            opts = _static_options(decl) if decl.values is not None else options(name, {**values, **binds})
+            opts = (
+                _static_options(decl)
+                if decl.values is not None
+                else options(name, SoFar({**values, **binds}, dict(types)))
+            )
             option_lists[name] = opts
         else:
             opts = None

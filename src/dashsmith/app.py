@@ -31,6 +31,7 @@ from dashsmith.refresher import Refresher, now_utc
 from dashsmith.registry import DEFAULT_SPACE, VIEW_REF, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
 from dashsmith.stores import DatasetMeta, effective_stores, open_stores
+from dashsmith.views import ViewRunner
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 # The alerts page lists instances that are firing, and those whose last message is at most this old.
@@ -161,6 +162,7 @@ def create_app(
         app.state.access = access
         sources = sources_factory() if sources_factory else build_sources(settings.sources, strict=False)
         store = None
+        runner = None
         tasks = []
         try:
             store_config, default_store = effective_stores(settings)
@@ -174,6 +176,16 @@ def create_app(
             )
             store = open_stores(settings, dashboards)
             app.state.stores = store
+            runner = ViewRunner(
+                store,
+                sources,
+                access,
+                workers=settings.view_workers,
+                cache_entries=settings.view_cache_entries,
+                max_rows=settings.view_max_rows,
+                timeout_s=settings.view_timeout_s,
+            )
+            app.state.views = runner
             engine = None
             if static_base is None:
                 engine = AlertEngine(
@@ -198,6 +210,9 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            if runner is not None:
+                # Waits for the views running now, so the stores close under no query.
+                await asyncio.to_thread(runner.close)
             for source in sources.values():
                 source.close()
             if store is not None:
@@ -435,6 +450,32 @@ def create_app(
             }
         state = dataset_state(request, dashboard, name, meta)
         return {**state, "status": "ok", "rows": rows}
+
+    @app.get("/api/dashboards/{slug}/views/{view}")
+    async def get_view(request: Request, slug: str, view: str) -> dict:
+        dashboard = get_dashboard(request, slug)
+        if view not in dashboard.views:
+            raise HTTPException(404, f"{slug} has no view named {view}")
+        runner: ViewRunner = request.app.state.views
+        identity = viewer(request)
+        # Options views run while the values resolve: off the event loop.
+        values = await asyncio.to_thread(runner.resolve, dashboard, request.query_params.multi_items(), identity)
+        result = await runner.run(dashboard, view, values, identity)
+        return {
+            "name": view,
+            "status": "error" if result.error else "ok",
+            "rows": result.rows,
+            "truncated": result.truncated,
+            "max_rows": result.max_rows,
+            "error": result.error,
+        }
+
+    @app.get("/api/dashboards/{slug}/filters")
+    async def get_filters(request: Request, slug: str) -> list[dict]:
+        dashboard = get_dashboard(request, slug)
+        runner: ViewRunner = request.app.state.views
+        values = await asyncio.to_thread(runner.resolve, dashboard, request.query_params.multi_items(), viewer(request))
+        return values.public()
 
     @app.post("/api/dashboards/{slug}/refresh")
     def refresh(request: Request, slug: str) -> dict:

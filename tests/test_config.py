@@ -119,3 +119,23 @@ def test_notifiers_need_type(tmp_path):
 def test_several_stores_need_a_default(tmp_path):
     with pytest.raises(ConfigError, match="name the default one with `store:`"):
         load_settings(write(tmp_path, "stores:\n  a: {type: duckdb}\n  b: {type: duckdb}\n"))
+
+
+def test_views_settings_are_read(tmp_path):
+    s = load_settings(write(tmp_path, "views: {max_rows: 10, timeout: 2.5, workers: 2, cache_entries: 8}\n"))
+    assert (s.view_max_rows, s.view_timeout_s, s.view_workers, s.view_cache_entries) == (10, 2.5, 2, 8)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("views: [1]", "views must be a mapping"),
+        ("views: {rows: 1}", "unknown keys"),
+        ("views: {max_rows: 0}", "views.max_rows must be a positive integer"),
+        ("views: {workers: true}", "views.workers must be a positive integer"),
+        ("views: {timeout: -1}", "views.timeout must be a positive number of seconds"),
+    ],
+)
+def test_views_settings_are_checked(tmp_path, text, message):
+    with pytest.raises(ConfigError, match=message):
+        load_settings(write(tmp_path, text + "\n"))
