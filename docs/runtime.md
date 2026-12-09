@@ -94,9 +94,10 @@ with the right characters), XLSX is one sheet with the column names on the first
 `<dashboard>-<name>-<YYYY-MM-DD>.<ext>`: the name loses its accents (Țări și orașe gives `tari-si-orase`),
 is lowercased, and keeps a-z and 0-9 with `-` between words; a name with no such characters left gives `data`.
 The ⋯ menu works from the keyboard (arrow keys, Home, End, Escape) and the dialog returns focus to the button
-when it closes. The dialog shows the row count; Download is off while the data loads,
-on an error and with no rows. A view that stopped at its `max_rows` saves only the rows it returned, and the
-dialog says so: `100 rows: the first only, at the view's row cap`.
+when it closes. The dialog shows the row count; Download is off while the data loads, on an error and with no
+rows. A view that stopped at its `max_rows` saves only the rows it returned, and the dialog says so: `100 rows:
+the first only, at the view's row cap`. `dash.download` on such a view saves the same rows and gives no warning;
+a page that calls it from its own control and needs the warning reads `truncated` from `dash.view(name)`.
 
 To make "Shown" match the screen when the page filters, filter in a `dash.calc` and point `data-export` at the
 calc, not at the dataset a draw function filters inside itself. A space with `export: false` in `access.yml` shows
