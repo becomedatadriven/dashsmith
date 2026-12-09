@@ -235,3 +235,34 @@ def test_two_merge_sources_with_the_same_key_load(tmp_path):
 def test_unhashable_key_is_an_access_error(tmp_path):
     with pytest.raises(AccessError, match="unsupported mapping key"):
         load(tmp_path, "? [a]\n: 1\n")
+
+
+def _in(space: str) -> Dashboard:
+    return Dashboard(slug="b", title="B", description="", owner="", refresh="", page="", space=space)
+
+
+def test_export_defaults_to_allowed(tmp_path):
+    a = load(tmp_path, 'spaces: {fin: ["@x.com"]}\n')
+    assert a.can_export("a@x.com", _in("fin"))
+    assert a.can_export("a@x.com", _in("default"))
+    assert Access().can_export(None, _in("fin"))
+
+
+def test_space_rule_can_turn_export_off(tmp_path):
+    a = load(tmp_path, 'admins: [boss@x.com]\nspaces: {fin: {allow: ["@x.com"], export: false}}\n')
+    assert not a.can_export("a@x.com", _in("fin"))
+    assert a.can_export("boss@x.com", _in("fin"))
+    assert a.can_export("a@x.com", _in("default"))
+    assert a.visible_spaces("a@x.com", ALL) == ALL
+
+
+def test_export_must_be_boolean(tmp_path):
+    with pytest.raises(AccessError, match="spaces.fin.export: must be true or false"):
+        load(tmp_path, 'spaces: {fin: {allow: ["@x.com"], export: "no"}}\n')
+
+
+def test_rule_with_only_export_is_a_mapping_rule(tmp_path):
+    a = load(tmp_path, "spaces: {fin: {export: false}}\n")
+    assert a.restricted == []
+    assert a.visible_spaces("a@y.com", ALL) == ALL
+    assert not a.can_export("a@y.com", _in("fin"))

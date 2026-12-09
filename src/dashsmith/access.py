@@ -12,7 +12,7 @@ import yaml
 from .registry import Dashboard, Space
 
 TOP_KEYS = {"admins", "groups", "spaces"}
-RULE_KEYS = {"allow", "deny"}
+RULE_KEYS = {"allow", "deny", "export"}
 GROUP_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 EMAIL_RE = re.compile(r"^[^@\s*]+@[^@\s*]+\.[^@\s*]+$")
 DOMAIN_RE = re.compile(r"^@[^@\s*]+\.[^@\s*]+$")
@@ -71,6 +71,8 @@ class Access:
     admins: tuple[str, ...] = ()
     groups: dict[str, tuple[str, ...]] = field(default_factory=dict)
     spaces: dict[str, Rule] = field(default_factory=dict)
+    # Spaces whose dashboards show no "Download data" menu (`export: false` in their rule).
+    no_export: frozenset[str] = frozenset()
     _members: dict[str, frozenset[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -120,6 +122,13 @@ class Access:
     def can_open(self, identity: str | None, dashboard: Dashboard) -> bool:
         return dashboard.space in self.visible_spaces(identity, {dashboard.space})
 
+    def can_export(self, identity: str | None, dashboard: Dashboard) -> bool:
+        """Whether the page offers "Download data": off in a space whose rule says `export: false`, except for
+        admins. The rows are in the browser either way, so this hides a menu and protects nothing."""
+        if dashboard.space not in self.no_export:
+            return True
+        return identity is not None and self.is_admin(identity)
+
     def _show(self, entry: str, seen: tuple[str, ...] = ()) -> str:
         if entry not in self.groups or entry in seen:
             return entry
@@ -140,6 +149,8 @@ class Access:
                     lines.append(f"{pad}allow: " + ", ".join(self._show(e) for e in rule.allow))
                 if rule.deny:
                     lines.append(f"{pad}deny:  " + ", ".join(self._show(e) for e in rule.deny))
+            if name in self.no_export:
+                lines.append(f"{pad}export: off")
         if self.admins:
             lines.append("admins: " + ", ".join(self._show(e) for e in self.admins))
         return lines
@@ -201,6 +212,7 @@ def load_access(path: Path, space_names: set[str]) -> Access:
         admins = entries("admins", raw["admins"])
 
     spaces: dict[str, Rule] = {}
+    no_export: set[str] = set()
     raw_spaces = {} if raw.get("spaces") is None else raw["spaces"]
     if not isinstance(raw_spaces, dict):
         errors.append("spaces: must be a mapping of space name to rule")
@@ -212,11 +224,16 @@ def load_access(path: Path, space_names: set[str]) -> Access:
         if isinstance(value, list):
             value = {"allow": value}
         if not isinstance(value, dict) or not value:
-            errors.append(f"{where}: must be a non-empty list or a mapping with allow and/or deny")
+            errors.append(f"{where}: must be a non-empty list or a mapping with allow, deny and/or export")
             continue
+        if "export" in value:
+            if not isinstance(value["export"], bool):
+                errors.append(f"{where}.export: must be true or false")
+            elif value["export"] is False and name in space_names:
+                no_export.add(name)
         for key in value:
             if key not in RULE_KEYS:
-                errors.append(f"{where}: unknown key '{key}' (allowed: allow, deny)")
+                errors.append(f"{where}: unknown key '{key}' (allowed: allow, deny, export)")
         allow = entries(f"{where}.allow", value["allow"]) if "allow" in value else ()
         deny = entries(f"{where}.deny", value["deny"]) if "deny" in value else ()
         if name in space_names and (allow or deny):
@@ -242,4 +259,4 @@ def load_access(path: Path, space_names: set[str]) -> Access:
 
     if errors:
         raise AccessError("\n".join(errors))
-    return Access(admins=admins, groups=groups, spaces=spaces)
+    return Access(admins=admins, groups=groups, spaces=spaces, no_export=frozenset(no_export))

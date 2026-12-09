@@ -383,6 +383,7 @@ def create_app(
                 "manifest": script_json(manifest),
                 "user": user_email(request),
                 "firing": firing_count(request, dashboard) if dashboard.alerts else 0,
+                "export_allowed": request.app.state.access.can_export(viewer(request), dashboard),
             },
         )
 
