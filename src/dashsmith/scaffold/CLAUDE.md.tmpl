@@ -122,6 +122,9 @@ Whatever the design, every page:
 - **Lets the database do the work.** Aggregate in SQL and send only the rows the page draws.
 - **Says what the numbers are.** Units, the time zone (UTC) and the day the data runs to.
 - **Loads nothing from outside.** d3 and `dash` are already on the page.
+- **Lets people take the data.** Put `data-export="<dataset>"` on each table or chart whose rows someone may
+  want in a spreadsheet; it adds a Download data menu (CSV, XLSX). When the page filters, do the filtering in a
+  `dash.calc` and export the calc, so the file holds what the tile shows (docs/runtime.md, Download data).
 
 ## Run locally
 

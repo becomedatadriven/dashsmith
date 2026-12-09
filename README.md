@@ -123,7 +123,8 @@ access.yml               # who may open each space
 
 Also: spaces with access rules ([docs/spaces.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/spaces.md)), your login behind a proxy or with OIDC
 ([docs/auth.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/auth.md)), ClickHouse, BigQuery and Postgres built in with other sources as plugins
-([docs/sources.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/sources.md)), and a static copy for any static host ([docs/export.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/export.md)).
+([docs/sources.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/sources.md)), a static copy for any static host ([docs/export.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/export.md)),
+and Download data (CSV, XLSX) on any table or chart ([docs/runtime.md](https://github.com/becomedatadriven/dashsmith/blob/main/docs/runtime.md#download-data)).
 
 ## Alerts
 

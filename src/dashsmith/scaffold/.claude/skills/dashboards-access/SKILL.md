@@ -24,6 +24,8 @@ in `space.yml`, `dashboard.yml` or the page, and never hide a dashboard by leavi
 - `default` takes a rule like any space. When outside people are let in, put a `deny` on `default` and on
   every internal space, or they see the internal dashboards.
 - Keys starting with `x-` are ignored, so they hold YAML anchors for a rule reused by many spaces.
+- `export: false` in a rule hides Download data on the space's dashboards (admins keep it). It is not a
+  boundary: anyone who opens the dashboard can read its datasets.
 
 ```yaml
 admins: [data-engineers]
