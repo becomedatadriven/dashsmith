@@ -193,3 +193,61 @@ def test_public_lists_each_filter_with_its_value_and_options():
     }
     assert out[1]["value"] == "last_7_days" and out[1]["label"] == "p" and out[1]["options"] is None
     assert out[2]["value"] == "2026-01-02"
+
+
+def test_options_see_the_binds_of_an_earlier_date_range():
+    seen = []
+
+    def opts(name, so_far):
+        seen.append((name, dict(so_far)))
+        return [Option("x", "x")]
+
+    decls = {
+        "period": FilterDecl("period", "date-range", default="last_7_days"),
+        "unit": FilterDecl("unit", "select", options_view="units"),
+    }
+    resolve(decls, [("period", "2026-01-01..2026-03-31")], opts, TODAY)
+    assert seen == [
+        (
+            "unit",
+            {
+                "period": "2026-01-01..2026-03-31",
+                "period_from": date(2026, 1, 1),
+                "period_to": date(2026, 3, 31),
+            },
+        )
+    ]
+
+
+def test_many_repeats_with_no_valid_value_fall_back_to_the_default():
+    decls = {"s": FilterDecl("s", "select", multiple=True, values=("a",), default=["a"])}
+    assert resolve(decls, [("s", "zzz")] * 5000, NO_OPTIONS, TODAY).values == {"s": ["a"]}
+
+
+@pytest.mark.parametrize("text", ["nan", "inf", "-inf", "Infinity"])
+def test_non_finite_numbers_fall_back(text):
+    decls = {"n": FilterDecl("n", "number", default=1)}
+    assert resolve(decls, [("n", text)], NO_OPTIONS, TODAY).values == {"n": 1.0}
+
+
+def test_an_impossible_date_falls_back():
+    decls = {"d": FilterDecl("d", "date", default="2026-01-01")}
+    assert resolve(decls, [("d", "2026-02-30")], NO_OPTIONS, TODAY).values == {"d": date(2026, 1, 1)}
+
+
+def test_a_repeated_date_range_key_falls_back():
+    decls = {"p": FilterDecl("p", "date-range", default="last_7_days")}
+    v = resolve(decls, [("p", "this_year"), ("p", "last_year")], NO_OPTIONS, TODAY)
+    assert v.values == {"p": "last_7_days"}
+
+
+def test_unicode_text_is_accepted_as_given():
+    decls = {"q": FilterDecl("q", "text")}
+    assert resolve(decls, [("q", "Zürich ñ 東京 \U0001f600")], NO_OPTIONS, TODAY).values == {
+        "q": "Zürich ñ 東京 \U0001f600"
+    }
+
+
+def test_a_multi_select_with_only_invalid_values_falls_back():
+    decls = {"s": FilterDecl("s", "select", multiple=True, values=("a", "b"), default=["b"])}
+    assert resolve(decls, [("s", "x"), ("s", "y")], NO_OPTIONS, TODAY).values == {"s": ["b"]}
