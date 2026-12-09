@@ -1,0 +1,56 @@
+"""The CSV and XLSX writers in static/export.js, run under node."""
+
+import base64
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+EXPORT_JS = Path(__file__).parent.parent / "src" / "dashsmith" / "static" / "export.js"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+def call(expr: str):
+    """Load export.js with a bare `window`, evaluate `expr` and return its JSON-decoded value."""
+    script = (
+        "globalThis.window = globalThis;"
+        f"require(process.argv[1]);"
+        f"const out = (() => {expr})();"
+        "process.stdout.write(JSON.stringify(out));"
+    )
+    done = subprocess.run(["node", "-e", script, str(EXPORT_JS)], capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
+def test_csv_quotes_and_bom():
+    rows = [{"a": "x,y", "b": 'say "hi"', "c": None}, {"a": "line\nbreak", "b": 2, "c": {"k": 1}}]
+    out = call(f"dashExport.csv({json.dumps(rows)})")
+    assert out == '﻿a,b,c\r\n"x,y","say ""hi""",\r\n"line\nbreak",2,"{""k"":1}"\r\n'
+
+
+def test_csv_of_no_rows_is_the_bom_only():
+    assert call("dashExport.csv([])") == "﻿"
+
+
+def test_columns_append_late_keys():
+    assert call('dashExport.columns([{"a":1},{"b":2,"a":3}])') == ["a", "b"]
+
+
+def test_xlsx_reads_back(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    rows = [{"a": "x & <y>", "b": 1.5, "c": True}, {"a": None, "b": 3, "c": "\x01ok"}]
+    b64 = call(f"Buffer.from(dashExport.xlsx({json.dumps(rows)})).toString('base64')")
+    path = tmp_path / "f.xlsx"
+    path.write_bytes(base64.b64decode(b64))
+    sheet = openpyxl.load_workbook(path).active
+    values = [tuple(c.value for c in row) for row in sheet.iter_rows()]
+    assert values == [("a", "b", "c"), ("x & <y>", 1.5, True), (None, 3, "ok")]
+    assert isinstance(values[2][1], int | float)
+
+
+def test_file_name():
+    out = call('dashExport.fileName("sales", "Top Towns, 2025", "csv", new Date("2026-12-09T10:00:00Z"))')
+    assert out == "sales-top-towns-2025-2026-12-09.csv"
