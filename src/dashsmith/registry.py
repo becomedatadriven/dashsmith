@@ -23,7 +23,7 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 DATASET_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 ALERT_RE = DATASET_RE
 ALLOWED_KEYS = {"title", "description", "owner", "refresh", "timezone", "datasets", "alerts"}
-DATASET_KEYS = {"description", "stale_after_hours", "refresh", "sources"}
+DATASET_KEYS = {"description", "stale_after_hours", "refresh", "sources", "store"}
 ALERT_KEYS = {"notify", "owners", "remind_every"}
 DEFAULT_REMIND_EVERY = "24h"
 SPACE_KEYS = {"title", "description", "order"}
@@ -56,6 +56,8 @@ class Dataset:
     source_name: str = ""
     # The IANA time zone the cron is read in.
     timezone: str = "UTC"
+    # The name of the store in dashsmith.yml that holds the dataset's rows.
+    store: str = "local"
 
     @property
     def sql(self) -> str:
@@ -271,10 +273,16 @@ def run_order(slug: str, datasets: dict[str, Dataset]) -> dict[str, Dataset]:
 
 
 def load_dashboard(
-    folder: Path, sources: set[str] | None = None, default_source: str = "", space: str = DEFAULT_SPACE
+    folder: Path,
+    sources: set[str] | None = None,
+    default_source: str = "",
+    space: str = DEFAULT_SPACE,
+    stores: set[str] | None = None,
+    default_store: str = "local",
 ) -> Dashboard:
     """One dashboard folder. A query file names its source as queries/<name>.<source>.sql; a plain
-    queries/<name>.sql runs on default_source. With `sources` given, a query naming another source is an error."""
+    queries/<name>.sql runs on default_source. With `sources` given, a query naming another source is an error.
+    A dataset is stored on its `store`, else on default_store; with `stores` given, naming another is an error."""
     slug = folder.name
     if not SLUG_RE.match(slug):
         raise DashboardError(f"{slug}: folder name must be lowercase letters, digits and dashes")
@@ -383,6 +391,14 @@ def load_dashboard(
         unknown = set(extra) - DATASET_KEYS
         if unknown:
             raise DashboardError(f"{slug}: unknown keys for dataset {name}: {sorted(unknown)}")
+        store = extra.get("store", default_store)
+        if not isinstance(store, str) or not store:
+            raise DashboardError(f"{slug}: 'store' of dataset {name} must be the name of a store")
+        if stores is not None and store not in stores:
+            raise DashboardError(
+                f"{slug}: dataset {name} is on store '{store}', which dashsmith.yml does not define "
+                f"(stores: {sorted(stores)})"
+            )
         refresh = str(extra.get("refresh", meta["refresh"])).strip()
         if not croniter.is_valid(refresh):
             raise DashboardError(f"{slug}: refresh '{refresh}' of dataset {name} is not a 5-field cron expression")
@@ -398,6 +414,7 @@ def load_dashboard(
                 build=build,
                 source_name=source_name,
                 timezone=timezone,
+                store=store,
             )
     missing = set(overrides) - described
     if missing:
@@ -514,7 +531,12 @@ def dashboard_spaces(root: Path) -> dict[str, str]:
 
 
 def load_all(
-    root: Path, only: set[str] | None = None, sources: set[str] | None = None, default_source: str = ""
+    root: Path,
+    only: set[str] | None = None,
+    sources: set[str] | None = None,
+    default_source: str = "",
+    stores: set[str] | None = None,
+    default_store: str = "local",
 ) -> dict[str, Dashboard]:
     """Every dashboard under root (in its space), or the named slugs; any invalid folder fails the whole load."""
     found, _, errors = _discover(root)
@@ -523,7 +545,7 @@ def load_all(
         if only and folder.name not in only:
             continue
         try:
-            dashboards[folder.name] = load_dashboard(folder, sources, default_source, space)
+            dashboards[folder.name] = load_dashboard(folder, sources, default_source, space, stores, default_store)
         except DashboardError as exc:
             errors.append(str(exc))
     if errors:

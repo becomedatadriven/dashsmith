@@ -30,7 +30,7 @@ from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, now_utc
 from dashsmith.registry import DEFAULT_SPACE, Dashboard, Space, load_all, load_spaces
 from dashsmith.sources import Source, build_sources
-from dashsmith.store import Store
+from dashsmith.stores import DatasetMeta, effective_stores, open_stores
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 # The alerts page lists instances that are firing, and those whose last message is at most this old.
@@ -160,10 +160,17 @@ def create_app(
         app.state.spaces = spaces
         app.state.access = access
         sources = sources_factory() if sources_factory else build_sources(settings.sources, strict=False)
+        store_config, default_store = effective_stores(settings)
         dashboards = load_all(
-            settings.dashboards_dir, set(settings.only) or None, set(sources), settings.default_source
+            settings.dashboards_dir,
+            set(settings.only) or None,
+            set(sources),
+            settings.default_source,
+            set(store_config),
+            default_store,
         )
-        store = Store(settings.cache_dir)
+        store = open_stores(settings, dashboards)
+        app.state.stores = store
         engine = None
         if static_base is None:
             engine = AlertEngine(
@@ -192,6 +199,7 @@ def create_app(
                     await task
             for source in sources.values():
                 source.close()
+            store.close()
 
     def build_alert_notifiers():
         """The notifiers of dashsmith.yml; one that cannot be built is logged and left out, and alerts naming it skip
@@ -304,10 +312,12 @@ def create_app(
             raise HTTPException(404, f"no dashboard named {slug}")
         return dashboard
 
-    def dataset_state(request: Request, dashboard: Dashboard, name: str) -> dict:
+    def dataset_state(request: Request, dashboard: Dashboard, name: str, meta: DatasetMeta | None = None) -> dict:
+        """The dataset's refresh state; `meta` is its metadata when the caller has read it already."""
         refresher: Refresher = request.app.state.refresher
-        entry = refresher.store.read(dashboard.slug, name) or {}
-        refreshed_at = entry.get("refreshed_at")
+        if meta is None:
+            meta = refresher.store.meta(dashboard.slug, name) or DatasetMeta(attempted_at="")
+        refreshed_at = meta.refreshed_at
         stale_after = timedelta(hours=dashboard.datasets[name].stale_after_hours)
         stale = refreshed_at is None or now_utc() - datetime.fromisoformat(refreshed_at) > stale_after
         next_run = refresher.next_run(dashboard.slug, name)
@@ -317,9 +327,9 @@ def create_app(
             "refresh": dashboard.datasets[name].refresh,
             "next_run": next_run.isoformat() if next_run else None,
             "refreshed_at": refreshed_at,
-            "duration_ms": entry.get("duration_ms"),
-            "rows": len(entry["rows"]) if "rows" in entry else None,
-            "error": entry.get("error"),
+            "duration_ms": meta.duration_ms,
+            "rows": meta.row_count,
+            "error": meta.error,
             "stale": stale,
         }
 
@@ -400,18 +410,20 @@ def create_app(
         dashboard = get_dashboard(request, slug)
         if name not in dashboard.datasets:
             raise HTTPException(404, f"{slug} has no dataset named {name}")
-        entry = request.app.state.refresher.store.read(slug, name)
-        if not entry or "rows" not in entry:
+        store = request.app.state.refresher.store
+        meta = store.meta(slug, name)
+        rows = store.rows(slug, name) if meta is not None and meta.loaded else None
+        if rows is None:
             # 200, so the browser does not log a failed request for a dataset that never loaded.
-            error = (entry or {}).get("error")
+            error = meta.error if meta else None
             return {
                 "name": name,
                 "status": "error" if error else "pending",
                 "error": error or "not loaded yet",
                 "rows": [],
             }
-        state = dataset_state(request, dashboard, name)
-        return {**state, "status": "ok", "rows": entry["rows"]}
+        state = dataset_state(request, dashboard, name, meta)
+        return {**state, "status": "ok", "rows": rows}
 
     @app.post("/api/dashboards/{slug}/refresh")
     def refresh(request: Request, slug: str) -> dict:

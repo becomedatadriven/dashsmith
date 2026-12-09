@@ -18,7 +18,8 @@ from croniter import croniter
 
 from dashsmith.registry import Dashboard
 from dashsmith.sources import QueryError, Source
-from dashsmith.store import Store
+from dashsmith.stores import StoreError, Stores
+from dashsmith.stores.values import normalise_rows
 
 if TYPE_CHECKING:
     from dashsmith.alerting.engine import AlertEngine
@@ -44,7 +45,7 @@ class Refresher:
     def __init__(
         self,
         dashboards: dict[str, Dashboard],
-        store: Store,
+        store: Stores,
         sources: dict[str, Source],
         engine: AlertEngine | None = None,
     ):
@@ -66,14 +67,19 @@ class Refresher:
         """Datasets with no result, a result from other source, one older than their last scheduled run,
         or a transform older than one of its inputs."""
         names = []
-        entries = {name: self.store.read(dashboard.slug, name) for name in dashboard.datasets}
+        metas = {name: self.store.meta(dashboard.slug, name) for name in dashboard.datasets}
+
+        def refreshed_at(name: str) -> str:
+            meta = metas[name]
+            return (meta.refreshed_at if meta else None) or ""
+
         for name, dataset in dashboard.datasets.items():
-            entry = entries[name]
+            meta = metas[name]
             if (
-                entry is None
-                or entry.get("source_hash") != dataset.source_hash
-                or datetime.fromisoformat(entry["attempted_at"]) < previous_fire(dataset.refresh, at, dataset.timezone)
-                or any((entries[i] or {}).get("refreshed_at", "") > entry["attempted_at"] for i in dataset.inputs)
+                meta is None
+                or meta.source_hash != dataset.source_hash
+                or datetime.fromisoformat(meta.attempted_at) < previous_fire(dataset.refresh, at, dataset.timezone)
+                or any(refreshed_at(i) > meta.attempted_at for i in dataset.inputs)
             ):
                 names.append(name)
         return names
@@ -88,10 +94,10 @@ class Refresher:
             return source.query(dataset.sql, f"{dashboard.slug}/{name}")
         inputs = {}
         for i in dataset.inputs:
-            entry = self.store.read(dashboard.slug, i) or {}
-            if "rows" not in entry:
+            rows = self.store.rows(dashboard.slug, i)
+            if rows is None:
                 raise QueryError(f"input {i} has no rows yet")
-            inputs[i] = entry["rows"]
+            inputs[i] = rows
         try:
             rows = dataset.build(**inputs)
         except Exception as exc:
@@ -116,39 +122,24 @@ class Refresher:
 
     def run_dataset(self, dashboard: Dashboard, name: str) -> None:
         dataset = dashboard.datasets[name]
-        previous = self.store.read(dashboard.slug, name) or {}
         started = time.monotonic()
         attempted_at = now_utc().isoformat()
         try:
             rows = self.compute(dashboard, name)
-        except QueryError as exc:
-            log.error("%s/%s failed: %s", dashboard.slug, name, exc)
-            # Keep serving the last good rows, flagged with the error.
-            self.store.write(
+            meta = self.store.replace(
                 dashboard.slug,
                 name,
-                {
-                    **previous,
-                    "source_hash": previous.get("source_hash", ""),
-                    "attempted_at": attempted_at,
-                    "error": str(exc),
-                },
+                [normalise_rows(rows)],
+                attempted_at=attempted_at,
+                source_hash=dataset.source_hash,
+                started=started,
             )
+        except (QueryError, StoreError) as exc:
+            log.error("%s/%s failed: %s", dashboard.slug, name, exc)
+            # Keep serving the last good rows, flagged with the error.
+            self.store.record_failure(dashboard.slug, name, attempted_at=attempted_at, error=str(exc))
             return
-        duration_ms = int((time.monotonic() - started) * 1000)
-        self.store.write(
-            dashboard.slug,
-            name,
-            {
-                "rows": rows,
-                "refreshed_at": attempted_at,
-                "attempted_at": attempted_at,
-                "duration_ms": duration_ms,
-                "source_hash": dataset.source_hash,
-                "error": None,
-            },
-        )
-        log.info("%s/%s: %d rows in %d ms", dashboard.slug, name, len(rows), duration_ms)
+        log.info("%s/%s: %d rows in %d ms", dashboard.slug, name, meta.row_count, meta.duration_ms)
 
     async def worker(self) -> None:
         while True:

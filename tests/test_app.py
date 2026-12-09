@@ -55,6 +55,29 @@ def test_startup_loads_missing_datasets(client):
     assert client.fake.calls[0][1] == "demo/rows"
 
 
+ROWS = [{"i": 1, "f": 0.5, "s": "a", "b": True, "n": None, "d": "2026-01-02", "l": [1, {"k": "v"}]}]
+
+
+def test_dataset_body_keeps_its_shape_and_values(tmp_path):
+    write_dashboard(tmp_path / "dashboards", queries={"rows": "SELECT rows"})
+    with make_client(tmp_path, FakeSource({"SELECT rows": ROWS})) as c:
+        body = wait_loaded(c)
+    assert list(body) == [
+        "name",
+        "description",
+        "refresh",
+        "next_run",
+        "refreshed_at",
+        "duration_ms",
+        "rows",
+        "error",
+        "stale",
+        "status",
+    ]
+    assert json.dumps(body["rows"]) == json.dumps(ROWS)
+    assert (body["status"], body["error"], body["stale"]) == ("ok", None, False)
+
+
 def test_page_embeds_dashboard_and_manifest(client):
     html = client.get("/d/demo/").text
     assert 'data-draw="n"' in html
@@ -220,7 +243,8 @@ def test_refused_dataset_never_reads_store(tmp_path):
     with proxy_client(project_with_spaces(tmp_path)) as c:
         drain(c.app.state.refresher)
         calls = []
-        c.app.state.refresher.store.read = lambda *a: calls.append(a)
+        store = c.app.state.refresher.store
+        store.meta = store.rows = store.read = lambda *a: calls.append(a)
         assert c.get("/api/dashboards/budget/datasets/rows", headers=X).status_code == 404
         assert c.get("/api/dashboards/budget", headers=X).status_code == 404
         assert c.get("/d/budget/", headers=X).status_code == 404

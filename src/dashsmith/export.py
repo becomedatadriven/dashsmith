@@ -21,7 +21,7 @@ from dashsmith.config import AuthConfig, Settings
 from dashsmith.refresher import Refresher, now_utc
 from dashsmith.registry import load_all, load_spaces
 from dashsmith.sources import Source, build_sources
-from dashsmith.store import Store
+from dashsmith.stores import effective_stores, open_stores
 
 
 def normalise_base(base: str) -> str:
@@ -34,17 +34,25 @@ SourcesFactory = Callable[[], dict[str, Source]]
 
 
 def refresh_outdated(settings: Settings, slugs: set[str], sources_factory: SourcesFactory | None = None) -> None:
-    """Run the outdated datasets of these dashboards, and every transform downstream of them, in order."""
+    """Run the outdated datasets of these dashboards, and every transform downstream of them, in order. The
+    stores are opened for the run and closed after it, before the pages render."""
     sources = sources_factory() if sources_factory else build_sources(settings.sources)
     try:
-        dashboards = load_all(settings.dashboards_dir, slugs, set(sources), settings.default_source)
-        refresher = Refresher(dashboards, Store(settings.cache_dir), sources)
-        at = now_utc()
-        for dashboard in dashboards.values():
-            names = dashboard.downstream(set(refresher.outdated(dashboard, at)))
-            for name in dashboard.datasets:
-                if name in names:
-                    refresher.run_dataset(dashboard, name)
+        store_config, default_store = effective_stores(settings)
+        dashboards = load_all(
+            settings.dashboards_dir, slugs, set(sources), settings.default_source, set(store_config), default_store
+        )
+        stores = open_stores(settings, dashboards)
+        try:
+            refresher = Refresher(dashboards, stores, sources)
+            at = now_utc()
+            for dashboard in dashboards.values():
+                names = dashboard.downstream(set(refresher.outdated(dashboard, at)))
+                for name in dashboard.datasets:
+                    if name in names:
+                        refresher.run_dataset(dashboard, name)
+        finally:
+            stores.close()
     finally:
         for source in sources.values():
             source.close()

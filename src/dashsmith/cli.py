@@ -1,4 +1,4 @@
-"""The dashsmith command: serve, validate, export, init, sources, version."""
+"""The dashsmith command: serve, validate, export, init, sources, stores, version."""
 
 from __future__ import annotations
 
@@ -78,10 +78,9 @@ def cmd_init(args) -> int:
     return 0
 
 
-def cmd_sources(args) -> int:
-    from dashsmith.sources import available
-
-    for kind, cls in sorted(available().items()):
+def _list_types(types: dict) -> int:
+    """One line per installed type: its class and the first line of its docstring, or the extra it needs."""
+    for kind, cls in sorted(types.items()):
         missing = cls.missing_extra()
         if missing:
             doc = f'not installed: pip install "dashsmith[{missing}]"'
@@ -89,6 +88,18 @@ def cmd_sources(args) -> int:
             doc = (cls.__doc__ or "").strip().split("\n")[0]
         print(f"{kind:12} {cls.__module__}.{cls.__name__}  {doc}")
     return 0
+
+
+def cmd_sources(args) -> int:
+    from dashsmith.sources import available
+
+    return _list_types(available())
+
+
+def cmd_stores(args) -> int:
+    from dashsmith.stores import available
+
+    return _list_types(available())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -127,14 +138,18 @@ def main(argv: list[str] | None = None) -> int:
     sources = sub.add_parser("sources", help="list the installed data source types, plugins included")
     sources.set_defaults(func=cmd_sources)
 
+    stores = sub.add_parser("stores", help="list the installed store types, plugins included")
+    stores.set_defaults(func=cmd_stores)
+
     args = parser.parse_args(argv)
     try:
         return args.func(args)
     except Exception as exc:  # a clean message, not a traceback, for configuration errors
         from dashsmith.config import ConfigError
         from dashsmith.sources import SourceConfigError
+        from dashsmith.stores import StoreConfigError, StoreError
 
-        if isinstance(exc, ConfigError | SourceConfigError):
+        if isinstance(exc, ConfigError | SourceConfigError | StoreConfigError | StoreError):
             print(f"dashsmith: {exc}", file=sys.stderr)
             return 2
         raise

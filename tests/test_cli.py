@@ -149,3 +149,9 @@ def test_validate_flat_project_with_access_prints_spaces(tmp_path, monkeypatch, 
     assert main(["validate"]) == 0
     out = capsys.readouterr().out
     assert "spaces:" in out and "admins: a@x.com" in out
+
+
+def test_stores_lists_builtins(capsys):
+    assert main(["stores"]) == 0
+    out = capsys.readouterr().out
+    assert "duckdb" in out and "dashsmith.stores.duckdb.DuckDBStore" in out

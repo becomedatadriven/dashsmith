@@ -344,4 +344,6 @@ class DuckDBStore(Store):
         self._write(slug, dataset, None if rows is None else [rows], finish)
 
     def close(self) -> None:
-        self._conn.close()
+        """Close the connection once a write in progress has finished."""
+        with self._lock:
+            self._conn.close()

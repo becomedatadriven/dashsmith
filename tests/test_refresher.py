@@ -1,16 +1,16 @@
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 from dashsmith.refresher import Refresher
 from dashsmith.sources import QueryError
-from dashsmith.store import Store
-from tests.conftest import FakeSource, load_root, write_dashboard
+from tests.conftest import FakeSource, load_root, make_stores, write_dashboard
 
 
 def make(tmp_path, fake, **kw):
     write_dashboard(tmp_path / "dashboards", queries={"a": "SELECT 1", "b": "SELECT 2"}, **kw)
     dashboards = load_root(tmp_path / "dashboards")
-    return Refresher(dashboards, Store(tmp_path / "cache"), {"warehouse": fake}), dashboards["demo"]
+    return Refresher(dashboards, make_stores(tmp_path), {"warehouse": fake}), dashboards["demo"]
 
 
 def test_run_stores_rows(tmp_path):
@@ -33,6 +33,28 @@ def test_failure_keeps_last_good_rows(tmp_path):
     entry = r.store.read("demo", "a")
     assert entry["rows"] == [{"x": 1}]
     assert "MEMORY_LIMIT_EXCEEDED" in entry["error"]
+
+
+def test_rows_are_stored_as_json_values(tmp_path):
+    fake = FakeSource({"SELECT 1": [{"day": date(2026, 1, 2), "amount": Decimal("1.50"), "pair": (1, 2)}]})
+    r, d = make(tmp_path, fake)
+    r.run_dataset(d, "a")
+    assert r.store.rows("demo", "a") == [{"day": "2026-01-02", "amount": "1.50", "pair": [1, 2]}]
+    types = {c.name: c.type for c in r.store.meta("demo", "a").columns}
+    assert types == {"day": "date", "amount": "string", "pair": "json"}
+
+
+def test_rows_the_store_refuses_fail_the_refresh_and_keep_last_good_rows(tmp_path):
+    fake = FakeSource({"SELECT 1": [{"x": 1}]})
+    r, d = make(tmp_path, fake)
+    r.run_dataset(d, "a")
+    version = r.store.meta("demo", "a").version
+    fake.results["SELECT 1"] = [{"x": 1, "X": 2}]
+    r.run_dataset(d, "a")
+    meta = r.store.meta("demo", "a")
+    assert "differ only in case" in meta.error
+    assert meta.version == version
+    assert r.store.rows("demo", "a") == [{"x": 1}]
 
 
 def test_outdated_after_sql_change_or_missed_schedule(tmp_path):
@@ -73,7 +95,7 @@ def test_schedule_queues_only_due_datasets(tmp_path):
     (folder / "demo" / "dashboard.yml").write_text(
         "title: x\nowner: y\nrefresh: '15 8 * * *'\ndatasets:\n  monthly:\n    refresh: '0 9 2 * *'\n"
     )
-    r = Refresher(load_root(folder), Store(tmp_path / "cache"), {"warehouse": FakeSource()})
+    r = Refresher(load_root(folder), make_stores(tmp_path), {"warehouse": FakeSource()})
     r.schedule(datetime(2026, 12, 3, 7, 0, tzinfo=UTC))
     assert r.queued == set()
     r.schedule(datetime(2026, 12, 3, 8, 16, tzinfo=UTC))
@@ -98,7 +120,7 @@ def test_enqueue_merges_into_pending_run(tmp_path):
 def test_cron_in_a_time_zone_follows_daylight_saving(tmp_path):
     folder = tmp_path / "dashboards"
     write_dashboard(folder, refresh="0 5,12 * * *", timezone="America/Los_Angeles")
-    r = Refresher(load_root(folder), Store(tmp_path / "cache"), {"warehouse": FakeSource()})
+    r = Refresher(load_root(folder), make_stores(tmp_path), {"warehouse": FakeSource()})
     # Winter (PST, UTC-8): 05:00 and 12:00 in Los Angeles are 13:00 and 20:00 UTC.
     r.schedule(datetime(2026, 12, 4, 12, 0, tzinfo=UTC))
     assert r.next_run("demo") == datetime(2026, 12, 4, 13, 0, tzinfo=UTC)
@@ -106,7 +128,7 @@ def test_cron_in_a_time_zone_follows_daylight_saving(tmp_path):
     assert r._pending == {"demo": {"rows"}}
     assert r.next_run("demo") == datetime(2026, 12, 4, 20, 0, tzinfo=UTC)
     # Summer (PDT, UTC-7): 12:00 and 19:00 UTC.
-    r2 = Refresher(load_root(folder), Store(tmp_path / "cache2"), {"warehouse": FakeSource()})
+    r2 = Refresher(load_root(folder), make_stores(tmp_path / "second"), {"warehouse": FakeSource()})
     r2.schedule(datetime(2027, 7, 1, 11, 0, tzinfo=UTC))
     assert r2.next_run("demo") == datetime(2027, 7, 1, 12, 0, tzinfo=UTC)
 

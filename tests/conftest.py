@@ -5,6 +5,8 @@ from pathlib import Path
 
 from dashsmith.registry import load_all, load_dashboard
 from dashsmith.sources import Source
+from dashsmith.stores import Stores
+from dashsmith.stores.duckdb import DuckDBStore
 
 # The source names test projects define; queries/<name>.sql runs on DEFAULT.
 SOURCES = {"warehouse", "bq"}
@@ -31,6 +33,11 @@ class FakeSource(Source):
         if isinstance(result, Exception):
             raise result
         return result
+
+
+def make_stores(tmp_path: Path) -> Stores:
+    """Every dataset on one DuckDB file, tmp_path/cache/dashsmith.duckdb."""
+    return Stores.single(DuckDBStore.open(tmp_path / "cache" / "dashsmith.duckdb"))
 
 
 def load(folder: Path):

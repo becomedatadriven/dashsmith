@@ -16,6 +16,7 @@ from dashsmith.config import Settings
 from dashsmith.notifiers import Message, Notifier, NotifierConfigError, available
 from dashsmith.registry import Dashboard, DashboardError, dashboard_spaces, load_all, load_spaces
 from dashsmith.sources import QueryError, build_sources
+from dashsmith.stores import effective_stores
 
 DATA_REF = re.compile(r"""dash\.data\(\s*['"]([A-Za-z0-9_]+)['"]""")
 CALC_DEF = re.compile(r"""dash\.calc\(\s*['"]([A-Za-z0-9_]+)['"]""")
@@ -76,7 +77,7 @@ class CapturingNotifier(Notifier):
 
 
 class RowsStore:
-    """The `read` of a Store over rows computed in memory; a dataset that failed reads as in error."""
+    """The `read` of a store over rows computed in memory; a dataset that failed reads as in error."""
 
     def __init__(self, results: dict[str, list[dict]], at: datetime):
         self.results = results
@@ -149,9 +150,15 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
     """0 when every dashboard (or the named ones) loads, its page reads only known datasets, access.yml is valid
     and, with run, every dataset computes and every alert evaluates. Prints who sees each space when the project
     has spaces or an access.yml."""
+    store_config, default_store = effective_stores(settings)
     try:
         dashboards = load_all(
-            settings.dashboards_dir, set(slugs) or None, set(settings.sources), settings.default_source
+            settings.dashboards_dir,
+            set(slugs) or None,
+            set(settings.sources),
+            settings.default_source,
+            set(store_config),
+            default_store,
         )
     except DashboardError as exc:
         print(exc, file=sys.stderr)

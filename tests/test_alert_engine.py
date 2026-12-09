@@ -11,8 +11,7 @@ from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import FileStateStore
 from dashsmith.notifiers import Notifier, NotifyError
 from dashsmith.refresher import Refresher
-from dashsmith.store import Store
-from tests.conftest import FakeSource, load_root, write_alert, write_dashboard
+from tests.conftest import FakeSource, load_root, make_stores, write_alert, write_dashboard
 
 NOW = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
 SLUG = "cloud-costs"
@@ -102,7 +101,7 @@ class Harness:
         self.dashboard = self.dashboards[SLUG]
         self.alert = self.dashboard.alerts["over_budget"]
         self.clock = Clock()
-        self.store = Store(tmp_path / "cache")
+        self.store = make_stores(tmp_path)
         self.states = FileStateStore(tmp_path / "cache", clock=self.clock)
         self.notifiers = notifiers or {name: Recorder(name) for name in notify}
         self.engine = AlertEngine(self.dashboards, self.store, self.states, self.notifiers, URL, clock=self.clock)
@@ -519,7 +518,7 @@ def test_refresh_triggers_alert_evaluation(tmp_path):
     (folder / "transforms" / "totals.py").write_text(textwrap.dedent(TOTALS))
     write_alert(folder, "big", WATCH_TOTAL)
     dashboards = load_root(tmp_path / "dashboards")
-    store = Store(tmp_path / "cache")
+    store = make_stores(tmp_path)
     a = Recorder("a")
     engine = AlertEngine(dashboards, store, FileStateStore(tmp_path / "cache"), {"a": a}, URL)
     r = Refresher(dashboards, store, {"warehouse": FakeSource({"SELECT 1 AS x": [{"x": 2}, {"x": 5}]})}, engine=engine)
@@ -558,7 +557,7 @@ def test_upstream_failure_is_an_error(tmp_path):
     (folder / "transforms" / "budget.py").write_text(textwrap.dedent(BUDGET))
     write_alert(folder, "over", OVER_BUDGET_TRANSFORM)
     d = load_root(tmp_path / "dashboards")["alert-upstream"]
-    store = Store(tmp_path / "cache")
+    store = make_stores(tmp_path)
     states = FileStateStore(tmp_path / "cache")
     a = Recorder("a")
     engine = AlertEngine({d.slug: d}, store, states, {"a": a}, URL)

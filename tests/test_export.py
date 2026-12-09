@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 from dashsmith.config import AuthConfig, Settings
 from dashsmith.export import export, normalise_base
@@ -118,3 +120,35 @@ def test_cli_export(tmp_path, monkeypatch):
     monkeypatch.setattr("dashsmith.export.build_sources", lambda *a, **k: {"warehouse": FakeSource(name="warehouse")})
     assert main(["export", "site", "--base", "/demo/"]) == 0
     assert 'data-base="/demo/"' in (tmp_path / "site" / "index.html").read_text()
+
+
+def test_export_while_the_store_is_in_use_fails_cleanly(tmp_path, monkeypatch, capsys):
+    from dashsmith.cli import main
+
+    write_dashboard(tmp_path / "dashboards")
+    (tmp_path / "dashsmith.yml").write_text("sources:\n  warehouse: {type: clickhouse, host: ch.example.com}\n")
+    path = tmp_path / ".cache" / "dashsmith.duckdb"
+    path.parent.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DASHSMITH_CONFIG", raising=False)
+    monkeypatch.delenv("DASHSMITH_CACHE_DIR", raising=False)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import duckdb, sys, time; db = duckdb.connect(sys.argv[1]); print('ready', flush=True); time.sleep(30)",
+            str(path),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        assert main(["export", "site"]) == 2
+    finally:
+        holder.kill()
+        holder.wait()
+    err = capsys.readouterr().err
+    assert err.startswith("dashsmith: ") and "in use" in err
+    assert "Traceback" not in err
+    assert not (tmp_path / "site").exists()

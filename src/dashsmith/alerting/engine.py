@@ -131,7 +131,8 @@ class AlertEngine:
         clock: Callable[[], datetime] = now_utc,
     ):
         self.dashboards = dashboards
-        # Anything with `read(slug, dataset) -> entry | None`, as `Store`.
+        # Anything with `read(slug, dataset) -> entry | None`, as `Stores`: the entry's metadata keys, and "rows"
+        # once the dataset has rows.
         self.store = store
         self.states = states
         self.notifiers = notifiers

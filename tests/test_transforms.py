@@ -6,8 +6,7 @@ import pytest
 from dashsmith.refresher import Refresher
 from dashsmith.registry import DashboardError
 from dashsmith.sources import QueryError
-from dashsmith.store import Store
-from tests.conftest import FakeSource, load, load_root, write_dashboard
+from tests.conftest import FakeSource, load, load_root, make_stores, write_dashboard
 
 
 def write_transform(folder, name, body):
@@ -81,7 +80,7 @@ def make(tmp_path, fake):
     folder = write_dashboard(tmp_path / "dashboards", "transforms-run", queries={"rows": "SELECT 1 AS x"})
     write_transform(folder, "totals", TOTALS)
     dashboards = load_root(tmp_path / "dashboards")
-    return Refresher(dashboards, Store(tmp_path / "cache"), {"warehouse": fake}), dashboards["transforms-run"]
+    return Refresher(dashboards, make_stores(tmp_path), {"warehouse": fake}), dashboards["transforms-run"]
 
 
 def run_rounds(r, slug, rounds):

@@ -27,6 +27,9 @@ TOP_KEYS = {
     "scheduler",
     "public_url",
     "notifiers",
+    "stores",
+    "store",
+    "views",
 }
 AUTH_MODES = {"none", "proxy", "oidc"}
 THEMES = {"auto", "light", "dark"}
@@ -97,8 +100,25 @@ class Settings:
     # The address people reach the app at, without a trailing slash; links in alerts start with it.
     public_url: str = ""
     notifiers: dict[str, dict] = field(default_factory=dict)
+    # Where datasets are stored; empty is one DuckDB file in cache_dir (see dashsmith.stores.effective_stores).
+    stores: dict[str, dict] = field(default_factory=dict)
+    default_store: str = ""
+    # Views: the most rows one returns, how long it may run, the threads that run them, the results kept.
+    view_max_rows: int = 50_000
+    view_timeout_s: float = 30
+    view_workers: int = 4
+    view_cache_entries: int = 512
     # Restricts the app to these dashboards (folder names); empty is all.
     only: frozenset[str] = frozenset()
+
+
+def resolve_store_paths(options: dict, root: Path) -> dict:
+    """A store's options with a duckdb `path` made absolute, relative to the project folder."""
+    raw = options.get("path")
+    if options.get("type") != "duckdb" or not isinstance(raw, str) or not raw:
+        return options
+    resolved = Path(raw).expanduser()
+    return {**options, "path": str(resolved if resolved.is_absolute() else root / resolved)}
 
 
 def load_settings(
@@ -130,6 +150,16 @@ def load_settings(
     default_source = str(raw.get("default_source") or (next(iter(sources)) if len(sources) == 1 else ""))
     if default_source and default_source not in sources:
         raise ConfigError(f"{path}: default_source '{default_source}' is not one of the sources {sorted(sources)}")
+
+    stores = raw.get("stores") or {}
+    if not isinstance(stores, dict) or not all(isinstance(v, dict) and v.get("type") for v in stores.values()):
+        raise ConfigError(f"{path}: stores must map a name to a mapping with a 'type'")
+    stores = {name: resolve_store_paths(options, root) for name, options in stores.items()}
+    default_store = str(raw.get("store") or (next(iter(stores)) if len(stores) == 1 else ""))
+    if default_store and default_store not in stores:
+        raise ConfigError(f"{path}: store '{default_store}' is not one of the stores {sorted(stores)}")
+    if len(stores) > 1 and not default_store:
+        raise ConfigError(f"{path}: several stores are defined; name the default one with `store:`")
 
     auth_raw = raw.get("auth") or {"mode": "none"}
     mode = str(auth_raw.get("mode", "none"))
@@ -177,6 +207,8 @@ def load_settings(
         auth=auth,
         public_url=str(raw.get("public_url") or "").strip().rstrip("/"),
         notifiers=notifiers,
+        stores=stores,
+        default_store=default_store,
         scheduler=bool(sched) if not isinstance(sched, str) else sched.lower() not in ("0", "false", "no"),
         only=frozenset(only or ()),
     )
