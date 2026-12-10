@@ -2,7 +2,8 @@
 
 A query runs on its data source; a Python transform runs here on the stored rows of its inputs, after them.
 After a pass, the alerts that read a dataset of the pass are evaluated; every scheduler tick lets the alert
-engine retry deliveries and send due reminders.
+engine retry deliveries and send due reminders. With the scheduler on, once the start-up refresh is done, the
+alerts never evaluated before are evaluated on the stored rows.
 """
 
 from __future__ import annotations
@@ -16,9 +17,9 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from croniter import croniter
+from croniter import CroniterBadDateError, croniter
 
-from dashsmith.registry import Dashboard
+from dashsmith.registry import Alert, Dashboard
 from dashsmith.sources import QueryError, Source
 from dashsmith.stores import StoreError, Stores
 from dashsmith.stores.values import normalise_rows
@@ -43,6 +44,27 @@ def next_fire(cron: str, at: datetime, timezone: str = "UTC") -> datetime:
     return croniter(cron, at.astimezone(ZoneInfo(timezone))).get_next(datetime).astimezone(UTC)
 
 
+def alert_due(dashboard: Dashboard, alert: Alert, at: datetime) -> datetime | None:
+    """The latest fire, at or before `at`, of the crons that lead to the alert's evaluation: those of its inputs
+    and of every dataset they are built from, since a refresh of one runs the transforms that read it and then
+    the alert. None when none of those crons has a fire at or before `at`."""
+    fires = []
+    seen: set[str] = set()
+    todo = list(alert.inputs)
+    while todo:
+        name = todo.pop()
+        dataset = dashboard.datasets.get(name)
+        if name in seen or dataset is None:
+            continue
+        seen.add(name)
+        todo.extend(dataset.inputs)
+        try:
+            fires.append(previous_fire(dataset.refresh, at, dataset.timezone))
+        except CroniterBadDateError:
+            continue
+    return max(fires, default=None)
+
+
 class Refresher:
     def __init__(
         self,
@@ -63,6 +85,8 @@ class Refresher:
         self._pending: dict[str, set[str]] = {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._next: dict[tuple[str, str], datetime] = {}
+        #: True once `first_evaluations` has evaluated the alerts never evaluated before.
+        self.first_evaluations_done = False
         # Refreshes and alert work run on these threads, which nothing else uses: a request waiting on a view can
         # never hold the thread a refresh needs.
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dashsmith-refresh")
@@ -201,6 +225,15 @@ class Refresher:
             stale = self.outdated(dashboard, at)
             if stale:
                 self.enqueue(slug, stale, reason="startup")
+
+    async def first_evaluations(self) -> None:
+        """Once the queue is empty (the start-up refresh has run), evaluate the alerts that have never been
+        evaluated, on their inputs' stored rows: an alert whose inputs were fresh at start-up is not left waiting
+        for their next scheduled refresh."""
+        await self._queue.join()
+        if self.engine is not None:
+            await self._in_thread(self.engine.evaluate_unevaluated)
+        self.first_evaluations_done = True
 
     async def scheduler(self, tick_seconds: float = 30) -> None:
         """Runs each dataset on its cron, from now on, and ticks the alert engine."""

@@ -150,3 +150,12 @@ def test_guide_says_filters_alone_stay_in_the_browser():
     assert "Filters on their own do not call for `serve: query`." in doc
     for text in (guide, skill, doc):
         assert "30,000 rows" in text and "100,000" in text
+
+
+def test_alerts_page_documents_the_health_check():
+    text = (DOCS / "alerts.md").read_text()
+    section = text.split("## Health check", 1)[1].split("\n## ", 1)[0]
+    for fact in ("/health/alerts", "late_after", "200", "503", "curl --fail", "HttpOperator"):
+        assert fact in section, fact
+    for status in ("ok", "unscheduled", "late", "never", "delivery_failing", "error"):
+        assert f"| `{status}` |" in section, status

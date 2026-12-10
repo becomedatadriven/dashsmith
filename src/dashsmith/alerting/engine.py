@@ -30,7 +30,7 @@ its deliveries stay pending with that error, so an outage costs one failed call 
 instance. Any other failure fails only that message. A pending delivery records the last error (at most
 MAX_ERROR_LENGTH characters) of each notifier that has not accepted it.
 
-`evaluate_affected` and `tick` never raise: every failure is logged.
+`evaluate_affected`, `evaluate_unevaluated` and `tick` never raise: every failure is logged.
 """
 
 from __future__ import annotations
@@ -177,6 +177,16 @@ class AlertEngine:
             if refreshed.intersection(alert.inputs):
                 try:
                     self.evaluate(dashboard, alert)
+                except Exception:
+                    log.exception("%s/%s: evaluation failed", dashboard.slug, alert.name)
+
+    def evaluate_unevaluated(self) -> None:
+        """Evaluate, on their inputs' stored rows, the alerts that have never been evaluated."""
+        for dashboard in self.dashboards.values():
+            for alert in dashboard.alerts.values():
+                try:
+                    if self.states.read_meta(dashboard.slug, alert.name)["last_evaluated_at"] is None:
+                        self.evaluate(dashboard, alert)
                 except Exception:
                     log.exception("%s/%s: evaluation failed", dashboard.slug, alert.name)
 
