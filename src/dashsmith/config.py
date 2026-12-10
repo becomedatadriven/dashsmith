@@ -33,6 +33,7 @@ TOP_KEYS = {
     "stores",
     "store",
     "views",
+    "agent",
 }
 VIEW_SETTINGS = {"max_rows", "timeout", "workers", "cache_entries", "cache_rows"}
 AUTH_MODES = {"none", "proxy", "oidc"}
@@ -120,6 +121,8 @@ class Settings:
     view_cache_rows: int = 500_000
     # Restricts the app to these dashboards (folder names); empty is all.
     only: frozenset[str] = frozenset()
+    # The `agent:` block (type and harness options), None when the project has no agent.
+    agent: dict | None = None
 
     def source_url(self, file: Path | None, line: int | None) -> str:
         """The page showing `file` (at `line`, when given) in the project's repository, in GitHub's URL shape
@@ -254,6 +257,10 @@ def load_settings(
     if bool(auth.cloudflare_team_domain) != bool(auth.cloudflare_audience):
         raise ConfigError(f"{path}: auth.proxy.cloudflare needs both team_domain and audience")
 
+    agent = raw.get("agent")
+    if agent is not None and not (isinstance(agent, dict) and agent.get("type")):
+        raise ConfigError(f"{path}: agent must be a mapping with a 'type'")
+
     theme = str(raw.get("theme") or Settings.theme).strip().lower()
     if theme not in THEMES:
         raise ConfigError(f"{path}: theme must be one of {sorted(THEMES)}")
@@ -279,5 +286,6 @@ def load_settings(
         default_store=default_store,
         scheduler=bool(sched) if not isinstance(sched, str) else sched.lower() not in ("0", "false", "no"),
         only=frozenset(only or ()),
+        agent=agent,
         **view_settings(raw.get("views"), path),
     )

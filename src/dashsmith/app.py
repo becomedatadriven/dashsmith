@@ -412,7 +412,7 @@ def create_app(
         next_run = refresher.next_run(dashboard.slug, name)
         # A person a row filter covers learns neither the dataset's row count nor its error text, which can quote
         # values; the refresher logs the full error.
-        row_filtered = request.app.state.access.row_scope(viewer(request), dashboard.slug, name) is not None
+        row_filtered = request.app.state.access.row_filtered_for(viewer(request), dashboard.slug, name)
         return {
             "name": name,
             "description": dashboard.datasets[name].description,
@@ -515,7 +515,7 @@ def create_app(
         if name not in dashboard.datasets or dashboard.datasets[name].serve == "query":
             raise HTTPException(404, f"{slug} has no dataset named {name}")
         # A browser dataset goes out whole, so a person a row filter covers on it gets none of it.
-        if request.app.state.access.row_scope(viewer(request), slug, name) is not None:
+        if request.app.state.access.row_filtered_for(viewer(request), slug, name):
             raise HTTPException(403, f"{name} is row-filtered; read it through a view")
         # One snapshot: the metadata and the rows describe the same load.
         try:

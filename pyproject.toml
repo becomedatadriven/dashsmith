@@ -32,13 +32,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+agent = ["claude-agent-sdk>=0.2"]
 bigquery = ["google-auth>=2.30", "httpx>=0.28", "requests>=2.32"]
 clickhouse = ["httpx>=0.28"]
 oidc = ["authlib>=1.3", "itsdangerous>=2.2"]
 postgres = ["psycopg[binary]>=3.2"]
 # Slack needs nothing beyond the standard library; the extra stays so `dashsmith[slack]` installs.
 slack = []
-all = ["dashsmith[bigquery,clickhouse,oidc,postgres,slack]"]
+all = ["dashsmith[agent,bigquery,clickhouse,oidc,postgres,slack]"]
 
 [project.scripts]
 dashsmith = "dashsmith.cli:main"
