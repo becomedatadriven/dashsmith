@@ -78,7 +78,25 @@ _QUERY_STARTS = frozenset({"SELECT", "WITH", "FROM", "TABLE", "VALUES"})
 _TABLE_MODIFIERS = frozenset({"LATERAL", "ONLY"})
 _WRITES = frozenset("INTO INSERT UPDATE DELETE MERGE CREATE DROP ALTER TRUNCATE COPY GRANT".split())
 _STATEMENTS = frozenset(
-    "PIVOT UNPIVOT SUMMARIZE DESCRIBE SHOW PRAGMA CALL EXPORT IMPORT LOAD INSTALL ATTACH DETACH USE".split()
+    "PIVOT PIVOT_WIDER UNPIVOT PIVOT_LONGER SUMMARIZE DESCRIBE SHOW PRAGMA CALL EXPORT IMPORT LOAD INSTALL ATTACH "
+    "DETACH USE".split()
+)
+_SET_OPS = frozenset({"UNION", "INTERSECT", "EXCEPT"})
+#: Words after which a `(` always opens a query.
+_QUERY_BEFORE = frozenset({"EXISTS", "ARRAY", "LATERAL"})
+#: Words after which a `(` opens either a query or an expression: a list, a scalar subquery or a grouping.
+_EITHER_BEFORE = frozenset(
+    "IN ANY ALL SOME FROM JOIN SELECT WHERE HAVING QUALIFY PREWHERE AND OR NOT THEN WHEN ELSE CASE ON BY DISTINCT "
+    "RETURNING LIMIT OFFSET IS LIKE ILIKE GLOB SIMILAR TO BETWEEN INTERVAL ESCAPE".split()
+)
+#: Words that start an expression and may be followed by a name or a string: `(NOT a)`, `(DATE '2026-01-01')`.
+_EXPRESSION_STARTS = frozenset(
+    "CASE CAST TRY_CAST NOT INTERVAL DATE TIME TIMESTAMP TIMESTAMPTZ LAMBDA EXISTS ARRAY ROW".split()
+)
+#: Words that may follow an expression's first name: `(a AND b)`, `(x IS NULL)`.
+_OPERATORS = frozenset(
+    "AND OR IS ISNULL NOTNULL NOT IN GLOBAL LIKE ILIKE GLOB SIMILAR REGEXP RLIKE BETWEEN COLLATE AT ESCAPE MOD DIV "
+    "XOR OVERLAPS".split()
 )
 
 
@@ -97,6 +115,7 @@ class _Scope:
     in_from: bool = False
     expect: bool = False
     ctes: set[str] = field(default_factory=set)
+    query: bool = False  # this scope's `(` is in a query position
 
 
 def _code(sql: str, dialect: Dialect | None) -> list[Token]:
@@ -139,10 +158,74 @@ def _is_subquery_start(code: list[Token], i: int) -> bool:
     return nxt is not None and (_punct(nxt, "(") or (nxt.kind == "word" and nxt.text.upper() in _QUERY_STARTS))
 
 
-def _table_refs(code: list[Token]) -> list[_TableRef]:
+def _after_set_op(code: list[Token], i: int) -> bool:
+    """`code[i]` directly follows UNION, INTERSECT or EXCEPT, with ALL or DISTINCT and BY NAME between."""
+    j = i - 1
+    if j >= 1 and _is(code[j], "NAME") and _is(code[j - 1], "BY"):
+        j -= 2
+    if j >= 0 and (_is(code[j], "ALL") or _is(code[j], "DISTINCT")):
+        j -= 1
+    return j >= 0 and code[j].kind == "word" and code[j].text.upper() in _SET_OPS
+
+
+def _opens_cte_body(code: list[Token], i: int) -> bool:
+    """`code[i]` is the `(` after a CTE head's AS [NOT] [MATERIALIZED]."""
+    j = i - 1
+    if j >= 0 and _is(code[j], "MATERIALIZED"):
+        j -= 1
+        if j >= 0 and _is(code[j], "NOT"):
+            j -= 1
+    return j >= 0 and _is(code[j], "AS") and _declares_cte(code, j)
+
+
+def _paren_position(code: list[Token], i: int, scope: _Scope) -> str:
+    """Where the `(` at `code[i]` stands: "query" where only a query may follow, "either" where a query or an
+    expression may, "call" after a function name, type or other word that takes arguments."""
+    prev = code[i - 1] if i else None
+    if prev is None:
+        return "query"
+    if _punct(prev, "("):
+        return "query" if scope.query else "either"
+    if _opens_cte_body(code, i) or _after_set_op(code, i):
+        return "query"
+    if _punct(prev, ",") and scope.active and scope.in_from:
+        return "query"
+    if prev.kind == "word":
+        upper = prev.text.upper()
+        if upper in _QUERY_BEFORE:
+            return "query"
+        if upper in ("FROM", "JOIN") and scope.active and not (i >= 2 and _is(code[i - 2], "DISTINCT")):
+            return "query"
+        return "either" if upper in _EITHER_BEFORE else "call"
+    if prev.kind == "ident" or (prev.kind == "punct" and prev.text in (")", "]", ".")):
+        return "call"
+    return "either"
+
+
+def _holds_query(code: list[Token], i: int) -> bool:
+    """The `(` at `code[i]` is followed by SELECT, WITH, FROM, TABLE, VALUES or another `(`."""
+    return _is_subquery_start(code, i)
+
+
+def _holds_statement(code: list[Token], i: int) -> bool:
+    """The `(` at `code[i]` starts with a word that is not a query keyword, followed by a name or a string, the shape
+    of a statement such as `DESC orders`, which no expression has."""
+    first = code[i + 1] if i + 1 < len(code) else None
+    second = code[i + 2] if i + 2 < len(code) else None
+    if first is None or second is None or first.kind != "word" or _holds_query(code, i):
+        return False
+    if first.text.upper() in _EXPRESSION_STARTS or second.kind not in ("word", "ident", "string"):
+        return False
+    return not (second.kind == "word" and second.text.upper() in _OPERATORS)
+
+
+def _read(code: list[Token]) -> tuple[list[_TableRef], bool]:
     """The names read as tables: after FROM, JOIN, TABLE, IN or a `,` in a FROM list, each with whether a `(`
-    follows. A string where a table is expected is a literal ref."""
+    follows. A string where a table is expected is a literal ref. Also whether a `(` where a query belongs holds
+    something else: a `(` in a query position must open a query, and a `(` that may open a query or an expression
+    must not start like a statement."""
     refs: list[_TableRef] = []
+    not_query = False
     scopes = [_Scope(active=True)]
     declared = _cte_declarations(code)
     i = 0
@@ -152,10 +235,15 @@ def _table_refs(code: list[Token]) -> list[_TableRef]:
         token = code[i]
         nxt = code[i + 1] if i + 1 < len(code) else None
         if _punct(token, "("):
+            position = _paren_position(code, i, scope)
+            if (position == "query" and not _holds_query(code, i)) or (
+                position == "either" and _holds_statement(code, i)
+            ):
+                not_query = True
             subquery = _is_subquery_start(code, i)
             table_context = scope.expect
             scope.expect = False
-            scopes.append(_Scope(active=subquery or table_context, ctes=set(scope.ctes)))
+            scopes.append(_Scope(active=subquery or table_context, ctes=set(scope.ctes), query=position == "query"))
             scopes[-1].in_from = scopes[-1].expect = table_context and not subquery
         elif _punct(token, ")"):
             if len(scopes) > 1:
@@ -185,7 +273,7 @@ def _table_refs(code: list[Token]) -> list[_TableRef]:
             scope.expect = False
             refs.append(_TableRef(token.text, False, literal=True))
         i += 1
-    return refs
+    return refs, not_query
 
 
 def _take_name(code: list[Token], i: int, scope: _Scope, refs: list[_TableRef]) -> int:
@@ -247,16 +335,6 @@ def _cte_declarations(code: list[Token]) -> dict[int, list[str]]:
     return visible
 
 
-def _cte_body_not_query(code: list[Token]) -> bool:
-    """A CTE body does not start with a query keyword or a `(`."""
-    for i, token in enumerate(code):
-        if _is(token, "AS") and i + 1 < len(code) and _punct(code[i + 1], "(") and _declares_cte(code, i):
-            body = code[i + 2] if i + 2 < len(code) else None
-            if body is None or not (_punct(body, "(") or (body.kind == "word" and body.text.upper() in _QUERY_STARTS)):
-                return True
-    return False
-
-
 def _declares_cte(code: list[Token], as_index: int) -> bool:
     """The `AS` at `as_index` closes a CTE head: a name, or a name and column list, right after WITH, RECURSIVE or
     the `,` that ends the previous CTE."""
@@ -312,13 +390,14 @@ def source_sql_problem(sql: str, dialect: str) -> str | None:
         return f"source SQL must only read, and it contains {word}"
     if (word := _statement_keyword(code)) is not None:
         return f"source SQL uses {word}, which is not allowed here"
-    if _cte_body_not_query(code):
-        return "source SQL must be one SELECT statement"
+    refs, not_query = _read(code)
+    if not_query:
+        return "source SQL has a subquery that is not a SELECT"
     outside = TABLE_FUNCTIONS.get(dialect, frozenset())
     for i, token in enumerate(code):
         if _is_name(token) and _part(token).lower() in outside and i + 1 < len(code) and _punct(code[i + 1], "("):
             return f"{_part(token)}(...) is a table function that reaches outside the warehouse"
-    for ref in _table_refs(code):
+    for ref in refs:
         if ref.literal or (dialect == "duckdb" and ref.file_like):
             return f"{ref.name} is read as a file, which reaches outside the warehouse"
     return None
@@ -334,10 +413,11 @@ def view_sql_problem(sql: str, datasets: set[str], dialect: Dialect | None = Non
         return f"view SQL must only read, and it contains {word}"
     if (word := _statement_keyword(code)) is not None:
         return f"view SQL uses {word}, which is not allowed here"
-    if _cte_body_not_query(code):
-        return "view SQL must be one SELECT statement"
+    refs, not_query = _read(code)
+    if not_query:
+        return "view SQL has a subquery that is not a SELECT"
     allowed = {name.lower() for name in datasets}
-    for ref in _table_refs(code):
+    for ref in refs:
         if ref.call:
             return f"view calls the table function {ref.name}"
         if "." in ref.name:

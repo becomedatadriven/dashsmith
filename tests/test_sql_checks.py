@@ -165,3 +165,73 @@ def test_duckdb_statement_keywords_are_refused_anywhere():
     for word in "SHOW PRAGMA CALL EXPORT IMPORT LOAD INSTALL ATTACH DETACH USE DESCRIBE UNPIVOT".split():
         assert word in view_sql_problem(f"SELECT 1 WHERE EXISTS ({word} orders)", {"orders"}), word
     assert view_sql_problem("SELECT 'pivot' AS a FROM orders", {"orders"}) is None
+
+
+def test_subquery_positions_hold_queries():
+    ds = {"deliveries", "orders"}
+    views = [
+        "SELECT k FROM deliveries UNION ALL (PIVOT_WIDER orders ON k USING sum(v))",
+        "WITH x AS MATERIALIZED (PIVOT_LONGER orders ON v) SELECT * FROM x",
+        "SELECT k, 0 AS a, 0 AS b FROM deliveries UNION ALL (PIVOT_LONGER orders ON v)",
+        "WITH x AS MATERIALIZED (DESC orders) SELECT * FROM x",
+        "SELECT * FROM deliveries WHERE EXISTS (DESC orders)",
+        "SELECT * FROM deliveries WHERE EXISTS ((DESC orders))",
+        "SELECT k FROM deliveries UNION BY NAME (DESC orders)",
+        "SELECT * FROM (DESC orders)",
+        "SELECT * FROM deliveries, (DESC orders)",
+        "SELECT * FROM deliveries JOIN (DESC orders) ON true",
+        "SELECT * FROM deliveries, LATERAL (DESC orders)",
+        "SELECT ARRAY(DESC orders)",
+        "SELECT * FROM deliveries WHERE k IN (DESC orders)",
+        "SELECT * FROM deliveries WHERE k = ANY (DESC orders)",
+        "SELECT (DESC orders) FROM deliveries",
+        "SELECT coalesce((DESC orders), 1) FROM deliveries",
+        "WITH x AS (1) SELECT * FROM x",
+    ]
+    for sql in views:
+        problem = view_sql_problem(sql, ds)
+        assert problem is not None, sql
+        assert "PIVOT_" in sql or "subquery that is not a SELECT" in problem, sql
+    sources = [
+        'SELECT a FROM t UNION ALL (pivot_wider "p/x.csv" ON a USING count(*))',
+        'SELECT 1 WHERE EXISTS (DESC "p/x.csv")',
+        "SELECT 1 WHERE EXISTS (DESC 'p/x.csv')",
+    ]
+    for sql in sources:
+        problem = source_sql_problem(sql, "duckdb")
+        assert problem is not None, sql
+        assert "pivot_" in sql or "source SQL has a subquery that is not a SELECT" in problem, sql
+
+
+def test_pivot_aliases_are_refused():
+    for word in ("PIVOT_WIDER", "PIVOT_LONGER"):
+        assert word in view_sql_problem(f"SELECT 1 WHERE EXISTS ({word} orders ON v)", {"orders"})
+        assert word in source_sql_problem(f"SELECT * FROM t WHERE {word} = 1", "duckdb")
+
+
+def test_expressions_in_parentheses_still_pass():
+    ds = {"deliveries", "units"}
+    views = [
+        "SELECT * FROM deliveries WHERE k IN (1, 2)",
+        "SELECT * FROM deliveries WHERE k IN ('a', 'b')",
+        "SELECT * FROM deliveries WHERE k IN (:region)",
+        "SELECT * FROM deliveries WHERE k = ANY(ARRAY[1, 2])",
+        "SELECT * FROM deliveries WHERE k NOT IN (SELECT k FROM units)",
+        "SELECT * FROM deliveries WHERE EXISTS (SELECT 1)",
+        "SELECT * FROM deliveries WHERE EXISTS ((SELECT 1))",
+        "SELECT * FROM (SELECT * FROM units) x",
+        "SELECT * FROM deliveries, (FROM units) u",
+        "SELECT * FROM deliveries WHERE k = ALL (VALUES (1))",
+        "SELECT ARRAY(SELECT k FROM units)",
+        "SELECT (a + b) * 2 FROM deliveries ORDER BY k DESC",
+        "SELECT CASE WHEN (a IS NULL) THEN (b) ELSE (NOT c) END FROM deliveries",
+        "SELECT (CASE WHEN a THEN 1 END), (DATE '2026-01-01'), (INTERVAL 1 DAY) FROM deliveries",
+        "SELECT count(DISTINCT k), extract(year FROM (d)), sum(v) FILTER (WHERE (a AND b)) FROM deliveries",
+        "SELECT row_number() OVER (PARTITION BY k ORDER BY d DESC) FROM deliveries",
+        "SELECT * FROM deliveries WHERE (a, b) IN ((1, 2), (3, 4))",
+        "SELECT k FROM deliveries UNION ALL (SELECT k FROM units)",
+        "WITH x AS MATERIALIZED ((SELECT 1)) SELECT * FROM x",
+    ]
+    for sql in views:
+        assert view_sql_problem(sql, ds) is None, sql
+    assert source_sql_problem("SELECT * FROM t WHERE k IN (1, 2) ORDER BY k DESC", "duckdb") is None
