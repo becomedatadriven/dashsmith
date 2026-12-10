@@ -77,6 +77,9 @@ _FROM_ENDS = frozenset(
 _QUERY_STARTS = frozenset({"SELECT", "WITH", "FROM", "TABLE", "VALUES"})
 _TABLE_MODIFIERS = frozenset({"LATERAL", "ONLY"})
 _WRITES = frozenset("INTO INSERT UPDATE DELETE MERGE CREATE DROP ALTER TRUNCATE COPY GRANT".split())
+_STATEMENTS = frozenset(
+    "PIVOT UNPIVOT SUMMARIZE DESCRIBE SHOW PRAGMA CALL EXPORT IMPORT LOAD INSTALL ATTACH DETACH USE".split()
+)
 
 
 @dataclass
@@ -271,6 +274,14 @@ def _declares_cte(code: list[Token], as_index: int) -> bool:
     return j >= 0 and (_is(code[j], "WITH") or _is(code[j], "RECURSIVE") or _punct(code[j], ","))
 
 
+def _statement_keyword(code: list[Token]) -> str | None:
+    """The first token that is a statement keyword other than SELECT, which no query may contain."""
+    for token in code:
+        if token.kind == "word" and token.text.upper() in _STATEMENTS:
+            return token.text.upper()
+    return None
+
+
 def _writes(code: list[Token]) -> str | None:
     """The first token that writes: INTO or a data-changing statement keyword."""
     for token in code:
@@ -299,6 +310,8 @@ def source_sql_problem(sql: str, dialect: str) -> str | None:
         return "source SQL must be one SELECT statement"
     if (word := _writes(code)) is not None:
         return f"source SQL must only read, and it contains {word}"
+    if (word := _statement_keyword(code)) is not None:
+        return f"source SQL uses {word}, which is not allowed here"
     if _cte_body_not_query(code):
         return "source SQL must be one SELECT statement"
     outside = TABLE_FUNCTIONS.get(dialect, frozenset())
@@ -319,6 +332,8 @@ def view_sql_problem(sql: str, datasets: set[str], dialect: Dialect | None = Non
         return "view SQL must be one SELECT statement"
     if (word := _writes(code)) is not None:
         return f"view SQL must only read, and it contains {word}"
+    if (word := _statement_keyword(code)) is not None:
+        return f"view SQL uses {word}, which is not allowed here"
     if _cte_body_not_query(code):
         return "view SQL must be one SELECT statement"
     allowed = {name.lower() for name in datasets}

@@ -129,8 +129,8 @@ def test_duckdb_quoted_names_that_look_like_files_are_not_tables():
 def test_cte_bodies_are_queries():
     for body in ("PIVOT orders ON k USING sum(v)", "SUMMARIZE orders", "DESCRIBE orders"):
         sql = f"WITH x AS ({body}) SELECT * FROM x"
-        assert "one SELECT" in view_sql_problem(sql, {"orders"})
-        assert "one SELECT" in source_sql_problem(sql, "duckdb")
+        assert "not allowed here" in view_sql_problem(sql, {"orders"})
+        assert "not allowed here" in source_sql_problem(sql, "duckdb")
     assert view_sql_problem("WITH x AS (FROM orders) SELECT * FROM x", {"orders"}) is None
 
 
@@ -141,3 +141,27 @@ def test_cte_names_are_scoped_to_their_query():
     assert view_sql_problem(nested, {"deliveries"}) is None
     later = "WITH a AS (SELECT * FROM orders), orders AS (SELECT 1) SELECT * FROM a"
     assert "orders" in view_sql_problem(later, {"deliveries"})
+
+
+def test_duckdb_statement_keywords_are_refused_anywhere():
+    views = [
+        "WITH x AS MATERIALIZED (PIVOT orders ON k USING sum(v)) SELECT * FROM x",
+        "WITH x AS NOT MATERIALIZED (UNPIVOT orders ON v) SELECT * FROM x",
+        "WITH x AS NOT MATERIALIZED (SUMMARIZE orders) SELECT * FROM x",
+        "WITH x AS ((PIVOT orders ON k USING sum(v))) SELECT * FROM x",
+        "WITH x AS ((SUMMARIZE orders)) SELECT * FROM x",
+        "SELECT k FROM deliveries UNION ALL (PIVOT orders ON k USING sum(v))",
+        "SELECT k FROM deliveries WHERE EXISTS (SUMMARIZE orders)",
+    ]
+    for sql in views:
+        assert "not allowed here" in view_sql_problem(sql, {"deliveries", "orders"}), sql
+    sources = [
+        'SELECT a FROM t UNION ALL (PIVOT "p/x.csv" ON a USING count(*))',
+        'WITH x AS MATERIALIZED (SUMMARIZE "p/x.csv") SELECT * FROM x',
+        'SELECT 1 WHERE EXISTS (SUMMARIZE "p")',
+    ]
+    for sql in sources:
+        assert "not allowed here" in source_sql_problem(sql, "duckdb"), sql
+    for word in "SHOW PRAGMA CALL EXPORT IMPORT LOAD INSTALL ATTACH DETACH USE DESCRIBE UNPIVOT".split():
+        assert word in view_sql_problem(f"SELECT 1 WHERE EXISTS ({word} orders)", {"orders"}), word
+    assert view_sql_problem("SELECT 'pivot' AS a FROM orders", {"orders"}) is None
