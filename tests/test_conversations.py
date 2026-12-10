@@ -178,3 +178,74 @@ def test_closing_the_stream_early_releases_the_lock_and_saves_only_the_user_mess
     asyncio.run(run())
     roles = [m.role for m in convs.get("c1").messages]
     assert roles == ["user", "user", "assistant"]
+
+
+class Scripted(Agent):
+    type = "scripted"
+
+    def __init__(self, *items):
+        self.items = items
+
+    @classmethod
+    def from_config(cls, options, *, root, docs):
+        return cls()
+
+    async def run(self, turn: Turn):
+        for item in self.items:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+
+def test_stream_without_a_terminal_event_ends_with_failed(convs):
+    conv = new_conversation()
+    events = drain(convs, Scripted(TextDelta("x")), conv)
+    assert events[-1] == Failed("the agent ended without a reply")
+    assert [m.role for m in convs.get(conv.id).messages] == ["user"]
+
+
+def test_exception_after_finished_adds_no_second_terminal_event(convs):
+    conv = new_conversation()
+    events = drain(convs, Scripted(Finished("ok", {"s": 1}), RuntimeError("late")), conv)
+    assert [type(e) for e in events] == [Finished]
+    assert [m.role for m in convs.get(conv.id).messages] == ["user", "assistant"]
+
+
+def test_events_after_a_terminal_event_are_ignored(convs):
+    conv = new_conversation()
+    events = drain(convs, Scripted(Finished("a", {}), TextDelta("x"), Failed("y")), conv)
+    assert [type(e) for e in events] == [Finished]
+
+
+def test_failing_first_save_yields_failed_and_releases_the_lock(convs, monkeypatch):
+    conv = new_conversation()
+    agent = FakeAgent([Finished("ok", {})])
+    real_put = convs.store.put
+
+    def broken(*args):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(convs.store, "put", broken)
+    events = drain(convs, agent, conv)
+    assert len(events) == 1 and isinstance(events[0], Failed) and "disk full" in events[0].error
+    assert agent.turns == [] and conv.messages == []
+    monkeypatch.setattr(convs.store, "put", real_put)
+    assert isinstance(drain(convs, agent, conv)[-1], Finished)
+
+
+def test_failing_save_after_finished_yields_failed_and_keeps_the_user_message_only(convs, monkeypatch):
+    conv = new_conversation()
+    real_put = convs.store.put
+    calls = []
+
+    def flaky(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("disk full")
+        real_put(*args)
+
+    monkeypatch.setattr(convs.store, "put", flaky)
+    events = drain(convs, FakeAgent([Finished("ok", {"s": 1})]), conv)
+    assert [type(e) for e in events] == [Failed]
+    assert [m.role for m in conv.messages] == ["user"] and conv.state is None
+    assert [m.role for m in convs.get(conv.id).messages] == ["user"]

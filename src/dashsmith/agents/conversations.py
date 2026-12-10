@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -97,11 +97,18 @@ class Conversations:
             yield Failed("a reply is already being written")
             return
         try:
-            conversation.messages.append(Message("user", prompt, _now()))
-            conversation.updated_at = _now()
-            self.save(conversation)
+            user = Message("user", prompt, _now())
+            with_user = replace(conversation, messages=[*conversation.messages, user], updated_at=user.at)
+            try:
+                self.save(with_user)
+            except Exception as exc:  # noqa: BLE001 - reported to the consumer as Failed
+                yield Failed(f"the message could not be saved: {exc}")
+                return
+            conversation.messages.append(user)
+            conversation.updated_at = user.at
             turn = Turn(system, prompt, images, tools, conversation.state, dict(options or {}))
             ran: list[dict[str, Any]] = []
+            ended = False
             try:
                 async with aclosing(agent.run(turn)) as events:
                     async for event in events:
@@ -113,14 +120,32 @@ class Conversations:
                                 pending["is_error"] = event.is_error
                                 pending["done"] = True
                         elif isinstance(event, Finished):
-                            for record in ran:
-                                record.pop("done", None)
-                            conversation.messages.append(Message("assistant", event.text, _now(), ran))
-                            conversation.state = event.state
-                            conversation.updated_at = _now()
-                            self.save(conversation)
+                            records = [{k: v for k, v in r.items() if k != "done"} for r in ran]
+                            reply = Message("assistant", event.text, _now(), records)
+                            done = replace(
+                                conversation,
+                                messages=[*conversation.messages, reply],
+                                state=event.state,
+                                updated_at=reply.at,
+                            )
+                            try:
+                                self.save(done)
+                            except Exception as exc:  # noqa: BLE001 - reported to the consumer as Failed
+                                event = Failed(f"the reply could not be saved: {exc}")
+                            else:
+                                conversation.messages.append(reply)
+                                conversation.state = event.state
+                                conversation.updated_at = reply.at
+                        if isinstance(event, (Finished, Failed)):
+                            ended = True
                         yield event
+                        if ended:
+                            break
             except Exception as exc:  # noqa: BLE001 - a harness failure is reported to the consumer as Failed
-                yield Failed(f"{type(exc).__name__}: {exc}")
+                if not ended:
+                    ended = True
+                    yield Failed(f"{type(exc).__name__}: {exc}")
+            if not ended:
+                yield Failed("the agent ended without a reply")
         finally:
             self._running.discard(conversation.id)
