@@ -9,7 +9,7 @@ from dashsmith import validate as validate_module
 from dashsmith.config import Settings
 from dashsmith.sql.compose import compose, direct_tables, qualified_tables
 from dashsmith.stores import base as store_base
-from dashsmith.stores.base import META_TABLE
+from dashsmith.stores.base import DOCS_TABLE, META_TABLE
 from dashsmith.stores.duckdb import DuckDBStore, quote
 from dashsmith.validate import validate
 from tests.conftest import FakeSource, held_by_another_process, write_dashboard
@@ -95,6 +95,28 @@ def test_view_naming_the_meta_table_is_refused(tmp_path, capsys):
     fake = stored_table_project(tmp_path, f"SELECT * FROM {META_TABLE}")
     assert validate(project_settings(tmp_path), []) == 1
     message = f"view x names the metadata table {META_TABLE}; views read datasets by their names"
+    assert f"demo: {message}" in capsys.readouterr().err
+    with make_client(tmp_path, fake) as c:
+        drain(c.app.state.refresher)
+        body = c.get("/api/dashboards/demo/views/x").json()
+    assert body["status"] == "error"
+    assert body["error"] == message
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"SELECT * FROM {DOCS_TABLE}",
+        f'SELECT * FROM "{DOCS_TABLE}"',
+        f"SELECT * FROM main.{DOCS_TABLE}",
+        f"WITH d AS (SELECT 1) SELECT * FROM d, {DOCS_TABLE}",
+    ],
+    ids=["plain", "quoted", "schema-qualified", "after-a-cte"],
+)
+def test_view_naming_the_docs_table_is_refused(tmp_path, capsys, sql):
+    fake = stored_table_project(tmp_path, sql)
+    assert validate(project_settings(tmp_path), []) == 1
+    message = f"view x names the dashsmith table {DOCS_TABLE}; views read datasets by their names"
     assert f"demo: {message}" in capsys.readouterr().err
     with make_client(tmp_path, fake) as c:
         drain(c.app.state.refresher)

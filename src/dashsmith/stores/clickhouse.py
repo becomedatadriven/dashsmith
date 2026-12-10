@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from dashsmith.sources.clickhouse import error_text
 from dashsmith.sql.dialects import ClickHouseDialect
 from dashsmith.stores.base import (
+    DOCS_TABLE,
     META_TABLE,
     ROW_ORDINAL,
     STAGING_PREFIX,
@@ -32,6 +33,7 @@ from dashsmith.stores.base import (
     StoreError,
     ViewRows,
     ViewTimeoutError,
+    docs_now,
     table_name,
 )
 from dashsmith.stores.values import columns_of, decode
@@ -209,6 +211,7 @@ class ClickHouseStore(Store):
     type = "clickhouse"
     requires = ("httpx", "clickhouse")
     dialect = ClickHouseDialect()
+    supports_docs = True
 
     def __init__(
         self,
@@ -238,6 +241,8 @@ class ClickHouseStore(Store):
         self._lock = threading.Lock()
         self._last_version = 0
         self._meta_table = self._qualified(META_TABLE)
+        self._docs_table = self._qualified(DOCS_TABLE)
+        self._docs_ready = False
         try:
             self._execute(
                 f"CREATE TABLE IF NOT EXISTS {self._meta_table} (slug String, dataset String, attempted_at String, "
@@ -616,6 +621,56 @@ class ClickHouseStore(Store):
             self._execute(
                 f"ALTER TABLE {self._meta_table} DELETE WHERE slug = {{slug:String}} AND dataset = {{dataset:String}}",
                 {"mutations_sync": "2", **_dialect.bind({"slug": slug, "dataset": dataset}, {})},
+            )
+
+    # Documents
+
+    def _docs_ensure(self) -> None:
+        """Create the documents table on first use. Called with the lock held."""
+        if not self._docs_ready:
+            self._execute(
+                f"CREATE TABLE IF NOT EXISTS {self._docs_table} (kind String, key String, "
+                "updated_at DateTime64(6, 'UTC'), body String) "
+                "ENGINE = ReplacingMergeTree(updated_at) ORDER BY (kind, key)"
+            )
+            self._docs_ready = True
+
+    def docs_put(self, kind: str, key: str, body: dict) -> None:
+        stamp = docs_now().replace("T", " ").removesuffix("+00:00")
+        row = {"kind": kind, "key": key, "updated_at": stamp, "body": json.dumps(body)}
+        with self._lock:
+            self._docs_ensure()
+            self._execute(
+                f"INSERT INTO {self._docs_table} (kind, key, updated_at, body) FORMAT JSONEachRow",
+                {"async_insert": "0"},
+                (json.dumps(row, ensure_ascii=False) + "\n").encode(),
+            )
+
+    def docs_get(self, kind: str, key: str) -> dict | None:
+        with self._lock:
+            self._docs_ensure()
+        found = self._query(
+            f"SELECT body FROM {self._docs_table} FINAL WHERE kind = {{kind:String}} AND key = {{key:String}}",
+            {"kind": kind, "key": key},
+        )
+        return json.loads(found[0]["body"]) if found else None
+
+    def docs_list(self, kind: str, prefix: str = "") -> list[tuple[str, str]]:
+        with self._lock:
+            self._docs_ensure()
+        found = self._query(
+            f"SELECT key, toString(updated_at) AS updated_at FROM {self._docs_table} FINAL "
+            "WHERE kind = {kind:String} AND startsWith(key, {prefix:String}) ORDER BY updated_at DESC, key DESC",
+            {"kind": kind, "prefix": prefix},
+        )
+        return [(row["key"], row["updated_at"].replace(" ", "T") + "+00:00") for row in found]
+
+    def docs_delete(self, kind: str, key: str) -> None:
+        with self._lock:
+            self._docs_ensure()
+            self._execute(
+                f"DELETE FROM {self._docs_table} WHERE kind = {{kind:String}} AND key = {{key:String}}",
+                {"mutations_sync": "2", **_dialect.bind({"kind": kind, "key": key}, {})},
             )
 
     def close(self) -> None:

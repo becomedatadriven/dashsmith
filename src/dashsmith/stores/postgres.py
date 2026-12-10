@@ -20,6 +20,7 @@ from dashsmith.sources.base import option
 from dashsmith.sources.postgres import connect, connection_options
 from dashsmith.sql.dialects import PostgresDialect
 from dashsmith.stores.base import (
+    DOCS_TABLE,
     META_TABLE,
     ROW_ORDINAL,
     STAGING_SUFFIX,
@@ -31,6 +32,7 @@ from dashsmith.stores.base import (
     StoreError,
     ViewRows,
     ViewTimeoutError,
+    docs_now,
     table_name,
 )
 from dashsmith.stores.values import columns_of, decode
@@ -192,6 +194,7 @@ class PostgresStore(Store):
     type = "postgres"
     requires = ("psycopg", "postgres")
     dialect = PostgresDialect()
+    supports_docs = True
 
     def __init__(self, name: str, conninfo: str, params: dict[str, Any], *, schema: str, statement_timeout: int):
         super().__init__(name)
@@ -211,6 +214,8 @@ class PostgresStore(Store):
         self._idle_lock = threading.Lock()
         self._writer: Any = None
         self._meta_table = self._qualified(META_TABLE)
+        self._docs_table = self._qualified(DOCS_TABLE)
+        self._docs_ready = False
         try:
             with self._lock:
                 self._transaction(
@@ -583,6 +588,94 @@ class PostgresStore(Store):
                 self._transaction(work)
             except self._psycopg.Error as exc:
                 raise StoreError(f"dataset '{slug}/{dataset}' could not be dropped: {str(exc).strip()}") from exc
+
+    # Documents
+
+    def _docs_ensure(self) -> None:
+        """Create the documents table on first use. Called with the writer lock held."""
+        if self._docs_ready:
+            return
+        try:
+            self._transaction(
+                lambda cur: cur.execute(
+                    f"CREATE TABLE IF NOT EXISTS {self._docs_table} (kind text, key text, "
+                    "updated_at text NOT NULL, body text NOT NULL, PRIMARY KEY (kind, key))",
+                    {},
+                )
+            )
+        except self._psycopg.errors.UniqueViolation:
+            pass  # another process created the table at the same moment
+        self._docs_ready = True
+
+    def _docs_write(self, work, what: str) -> None:
+        """`work(cursor)` in one transaction on the writer connection."""
+        try:
+            with self._lock:
+                self._docs_ensure()
+                self._transaction(work)
+        except self._psycopg.Error as exc:
+            raise StoreError(f"{what} could not be stored: {str(exc).strip()}") from exc
+
+    def _docs_read(self, sql: str, params: dict[str, Any], what: str) -> list[tuple]:
+        """The rows of one read of the documents table, on a reading connection."""
+        if not self._docs_ready:
+            try:
+                with self._lock:
+                    self._docs_ensure()
+            except self._psycopg.Error as exc:
+                raise StoreError(f"{what} could not be read: {str(exc).strip()}") from exc
+        for attempt in range(2):
+            conn = None
+            try:
+                with self._reader() as conn, conn.cursor() as cur:
+                    self._settings(cur, f"store/{self.name}", self.statement_timeout * 1000)
+                    cur.execute(sql, params)
+                    return cur.fetchall()
+            except self._psycopg.OperationalError as exc:
+                if attempt == 0 and conn is not None and conn.broken:
+                    self._drop_idle()
+                    continue
+                raise StoreError(f"{what} could not be read: {str(exc).strip()}") from exc
+            except self._psycopg.Error as exc:
+                raise StoreError(f"{what} could not be read: {str(exc).strip()}") from exc
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def docs_put(self, kind: str, key: str, body: dict) -> None:
+        row = {"kind": kind, "key": key, "updated_at": docs_now(), "body": json.dumps(body)}
+        self._docs_write(
+            lambda cur: cur.execute(
+                f"INSERT INTO {self._docs_table} (kind, key, updated_at, body) "
+                "VALUES (%(kind)s, %(key)s, %(updated_at)s, %(body)s) "
+                "ON CONFLICT (kind, key) DO UPDATE SET updated_at = EXCLUDED.updated_at, body = EXCLUDED.body",
+                row,
+            ),
+            f"document {kind}/{key}",
+        )
+
+    def docs_get(self, kind: str, key: str) -> dict | None:
+        rows = self._docs_read(
+            f"SELECT body FROM {self._docs_table} WHERE kind = %(kind)s AND key = %(key)s",
+            {"kind": kind, "key": key},
+            f"document {kind}/{key}",
+        )
+        return json.loads(rows[0][0]) if rows else None
+
+    def docs_list(self, kind: str, prefix: str = "") -> list[tuple[str, str]]:
+        rows = self._docs_read(
+            f"SELECT key, updated_at FROM {self._docs_table} "
+            "WHERE kind = %(kind)s AND starts_with(key, %(prefix)s) ORDER BY updated_at DESC, key DESC",
+            {"kind": kind, "prefix": prefix},
+            f"documents of {kind}",
+        )
+        return [(key, updated_at) for key, updated_at in rows]
+
+    def docs_delete(self, kind: str, key: str) -> None:
+        self._docs_write(
+            lambda cur: cur.execute(
+                f"DELETE FROM {self._docs_table} WHERE kind = %(kind)s AND key = %(key)s", {"kind": kind, "key": key}
+            ),
+            f"document {kind}/{key}",
+        )
 
     def _drop_idle(self) -> None:
         """Close every idle reading connection."""

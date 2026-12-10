@@ -35,7 +35,7 @@ from dashsmith.sql.checks import statement_count
 from dashsmith.sql.compose import Shadow, compose, dataset_refs, direct_tables, qualified_tables
 from dashsmith.sql.params import ParamError, ValueType, translate
 from dashsmith.stores import Store, Stores, ViewTimeoutError, table_name
-from dashsmith.stores.base import META_TABLE, STAGING_PREFIX, STAGING_SUFFIX
+from dashsmith.stores.base import DOCS_TABLE, META_TABLE, STAGING_PREFIX, STAGING_SUFFIX
 from dashsmith.stores.values import to_json
 
 if TYPE_CHECKING:
@@ -136,8 +136,8 @@ def stores_read(dashboard: Dashboard, refs: set[str], store_of: Callable[[str], 
 def stored_tables(datasets: Iterable[tuple[str, str]], *stored_table: Callable[[str, str], str]) -> dict[str, str]:
     """The table names no view may name, each with the dataset whose rows it holds: the stored table of each
     (slug, dataset) by table_name and by each of `stored_table`, the staging table beside each, and the metadata
-    table, which maps to ""."""
-    tables = {META_TABLE: ""}
+    and docs tables, which map to ""."""
+    tables = {META_TABLE: "", DOCS_TABLE: ""}
     for slug, dataset in datasets:
         for name_of in (table_name, *stored_table):
             name = name_of(slug, dataset)
@@ -161,6 +161,8 @@ def named_stored_table(dashboard: Dashboard, view: View, tables: dict[str, str])
     table = named[0]
     if table == META_TABLE:
         return f"view {view.name} names the metadata table {table}; views read datasets by their names"
+    if table == DOCS_TABLE:
+        return f"view {view.name} names the dashsmith table {table}; views read datasets by their names"
     return f"view {view.name} names the stored table {table}; use the dataset name {tables[table]}"
 
 
