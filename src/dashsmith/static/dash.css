@@ -359,6 +359,7 @@ kbd {
   scroll-margin-top: 64px;
 }
 .instance-firing { border-left-color: var(--color-bad); }
+.instance-breaching, .instance-recovering { border-left-color: var(--color-warn); }
 .instance:target { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 45%, transparent); }
 .instance-head h3 { margin: 0; font-size: var(--cds-font-size-body); font-weight: var(--cds-font-weight-medium); }
 .instance-summary { margin: 6px 0 0; }

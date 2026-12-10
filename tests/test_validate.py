@@ -14,13 +14,13 @@ ALERT = """
 """
 
 
-def project(tmp_path, notify=("data-alerts",), **settings) -> Settings:
+def project(tmp_path, notify=("data-alerts",), entry=None, **settings) -> Settings:
     folder = write_dashboard(
         tmp_path / "dashboards",
         "cloud-costs",
         queries={"rows": "SELECT spend"},
         title="Cloud costs",
-        alerts={"over_budget": {"notify": list(notify)}},
+        alerts={"over_budget": {"notify": list(notify), **(entry or {})}},
     )
     write_alert(folder, "over_budget", ALERT)
     defaults = {
@@ -265,3 +265,29 @@ def test_validate_run_prints_the_engine_error_of_a_failing_view(tmp_path, monkey
     states = next(line for line in out.splitlines() if line.startswith("  FAIL view states: "))
     assert "nope" in bad and "(error " not in bad
     assert "Conversion" in states and "(error " not in states
+
+
+def test_validate_prints_what_fire_after_and_resolve_after_mean_in_time(tmp_path, capsys):
+    assert validate(project(tmp_path, entry={"fire_after": 2, "resolve_after": 3}), []) == 0
+    out = capsys.readouterr().out
+    assert (
+        "  alert over_budget: fires after 2 scheduled refreshes in a row (about 1 day of breaching); "
+        "resolves after 3 (about 2 days clear)"
+    ) in out
+
+
+def test_validate_prints_nothing_more_for_counts_of_one(tmp_path, capsys):
+    assert validate(project(tmp_path), []) == 0
+    assert "scheduled refreshes" not in capsys.readouterr().out
+
+
+def test_validate_run_with_fire_after_prints_pending_and_the_firing_text(tmp_path, monkeypatch, capsys):
+    fake = FakeSource({"SELECT spend": [{"provider": "AWS", "amount": 150}]})
+    monkeypatch.setattr(validate_module, "build_sources", lambda config, strict: {"warehouse": fake})
+    assert validate(project(tmp_path, entry={"fire_after": 2}), [], run=True) == 0
+    out = capsys.readouterr().out
+    assert "  alert over_budget: 0 firing, 1 pending" in out
+    assert "    AWS: pending (1 of 2)" in out
+    assert "    [FIRING] Cloud spend over budget — AWS" in out
+    assert "    Breaching for 2 evaluations since" in out
+    assert out.index("pending (1 of 2)") < out.index("[FIRING]")

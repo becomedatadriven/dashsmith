@@ -85,8 +85,22 @@ class Recorder(Notifier):
 
 
 class Harness:
-    def __init__(self, tmp_path, body=OVER_BUDGET, notify=("a",), owners=(), remind="24h", notifiers=None):
+    def __init__(
+        self,
+        tmp_path,
+        body=OVER_BUDGET,
+        notify=("a",),
+        owners=(),
+        remind="24h",
+        notifiers=None,
+        fire_after=None,
+        resolve_after=None,
+    ):
         entry = {"notify": list(notify), "remind_every": remind}
+        if fire_after is not None:
+            entry["fire_after"] = fire_after
+        if resolve_after is not None:
+            entry["resolve_after"] = resolve_after
         if owners:
             entry["owners"] = list(owners)
         folder = write_dashboard(
@@ -114,9 +128,9 @@ class Harness:
             {"rows": rows, "refreshed_at": "2026-12-07T06:00:00+00:00", "attempted_at": "x", "error": error},
         )
 
-    def evaluate(self, dashboard=None):
+    def evaluate(self, dashboard=None, counts=True):
         dashboard = dashboard or self.dashboard
-        self.engine.evaluate(dashboard, dashboard.alerts["over_budget"])
+        self.engine.evaluate(dashboard, dashboard.alerts["over_budget"], counts=counts)
 
     def state(self, key):
         return self.states.load((SLUG, "over_budget", key))
@@ -799,3 +813,342 @@ def test_transient_failure_skips_later_keys_in_the_pass(tmp_path):
     assert notifiers["a"].attempts == ["[FIRING] Cloud spend over budget — A"]
     assert h.state("B") is None and h.state("C") is None
     assert h.states.load_pending((SLUG, "over_budget", "C"))["errors"]["a"].startswith("TransientError: ")
+
+
+# Fire after, resolve after
+
+
+def page(h):
+    return {k: s for (_, _, k), s in h.states.load_all(SLUG, "over_budget").items()}
+
+
+def test_fire_after_waits_for_consecutive_breaches(tmp_path):
+    h = Harness(tmp_path, fire_after=2)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert a.calls == []
+    assert h.state("AWS").state == lc.PENDING
+    assert h.state("AWS").streak == 1
+    assert h.state("AWS").last_payload["summary"] == "AWS at 150"
+    assert h.states.events(SLUG) == []
+    h.clock.advance(hours=24)
+    h.evaluate()
+    assert a.headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+    assert a.calls[0][2].lines[0] == "AWS at 150"
+    assert "Breaching for 2 evaluations since 2026-12-08 09:00 UTC" in a.calls[0][2].lines
+    assert h.state("AWS").state == lc.FIRING
+    assert h.state("AWS").firing_since == NOW + timedelta(hours=24)
+
+
+def test_fire_after_of_one_adds_no_breaching_line(tmp_path):
+    h = Harness(tmp_path)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert not any(line.startswith("Breaching for") for line in h.notifiers["a"].calls[0][2].lines)
+
+
+def test_keys_keep_separate_streaks(tmp_path):
+    h = Harness(tmp_path, fire_after=2)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150), ("GCP", 150))
+    h.evaluate()
+    h.spend(("AWS", 150), ("GCP", 50))
+    h.evaluate()
+    assert a.headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+    assert h.state("AWS").state == lc.FIRING
+    assert h.state("GCP") is None or h.state("GCP").state == lc.NORMAL
+
+
+def test_error_neither_resets_nor_advances_the_streak(tmp_path):
+    h = Harness(tmp_path, fire_after=3)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.spend(("AWS", 150), error="boom")
+    h.evaluate()
+    assert h.state("AWS").state == lc.PENDING
+    assert h.state("AWS").streak == 1
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert h.state("AWS").streak == 2
+    assert [m for _, m in a.headlines()] == [
+        "[ERROR] Cloud spend over budget on Cloud costs: input spend failed: boom",
+        "[ERROR CLEARED] Cloud spend over budget on Cloud costs evaluates again",
+    ]
+    h.evaluate()
+    assert a.headlines()[-1] == ("send", "[FIRING] Cloud spend over budget — AWS")
+
+
+def test_resolve_after_keeps_the_episode_through_one_clear_evaluation(tmp_path):
+    h = Harness(tmp_path, resolve_after=2)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.engine.acknowledge(h.dashboard, "over_budget", "AWS", "someone@example.com", "looking")
+    episode = h.state("AWS").firing_since
+    h.spend()
+    h.evaluate()
+    assert h.state("AWS").state == lc.RECOVERING
+    assert h.state("AWS").last_payload["summary"] == "AWS at 150"
+    h.spend(("AWS", 160))
+    h.evaluate()
+    state = h.state("AWS")
+    assert state.state == lc.FIRING
+    assert state.firing_since == episode
+    assert state.ack is not None and state.ack.covers(state)
+    assert state.refs == {"a": {"id": "a-1"}}
+    assert not any("RESOLVED" in m for _, m in a.headlines())
+
+
+def test_resolve_after_resolves_on_the_last_clear_evaluation(tmp_path):
+    h = Harness(tmp_path, resolve_after=2)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.clock.advance(hours=3)
+    h.spend()
+    h.evaluate()
+    h.clock.advance(hours=3)
+    h.evaluate()
+    reply = [c for c in a.calls if c[0] == "reply"][-1]
+    assert reply[2].headline == "[RESOLVED] Cloud spend over budget — AWS is back"
+    assert reply[2].lines[0] == "Clear for 2 evaluations; fired for 6h; last: AWS at 150"
+    assert h.state("AWS").state == lc.NORMAL
+
+
+def test_tick_sends_no_reminder_while_recovering(tmp_path):
+    h = Harness(tmp_path, resolve_after=2, remind="1h")
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.spend()
+    h.evaluate()
+    h.clock.advance(hours=5)
+    h.engine.tick()
+    assert len(a.calls) == 1
+
+
+FIRING_AWARE = """
+    INPUTS = ["spend"]
+    SEEN = []
+
+    def check(spend, *, firing):
+        SEEN.append(firing)
+        return [
+            {"key": r["provider"], "summary": "over"}
+            for r in spend
+            if r["amount"] > (90 if r["provider"] in firing else 100)
+        ]
+"""
+
+
+def test_check_declaring_firing_gets_the_keys_in_an_episode(tmp_path):
+    h = Harness(tmp_path, body=FIRING_AWARE, fire_after=2, resolve_after=2)
+    seen = h.alert.check.__globals__["SEEN"]
+    h.spend(("AWS", 150), ("GCP", 150))
+    h.evaluate()
+    h.spend(("AWS", 150), ("GCP", 50), ("AZ", 150))
+    h.evaluate()
+    h.spend(("AWS", 50), ("AZ", 150))
+    h.evaluate()
+    h.spend(("AWS", 95), ("AZ", 150))
+    h.evaluate()
+    assert seen[0] == frozenset()
+    assert seen[1] == frozenset()
+    assert seen[2] == frozenset({"AWS"})
+    assert seen[3] == frozenset({"AWS", "AZ"})
+    assert h.state("AWS").state == lc.FIRING
+
+
+def test_check_without_firing_is_called_as_before(tmp_path):
+    h = Harness(tmp_path, fire_after=2)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert h.state("AWS").state == lc.PENDING
+
+
+def test_failed_fire_after_pending_is_retried_without_reentering_pending(tmp_path):
+    notifiers = {"a": Recorder("a", fail=1)}
+    h = Harness(tmp_path, fire_after=2, notifiers=notifiers)
+    a = notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.evaluate()
+    assert a.calls == []
+    assert h.state("AWS").state == lc.PENDING
+    h.engine.tick()
+    assert a.headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+    assert h.state("AWS").state == lc.FIRING
+    h.evaluate()
+    assert len(a.calls) == 1
+
+
+def test_streak_survives_a_rebuilt_engine(tmp_path):
+    h = Harness(tmp_path, fire_after=2)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    states = FileStateStore(tmp_path / "cache", clock=h.clock)
+    engine = AlertEngine(h.dashboards, h.store, states, h.notifiers, URL, clock=h.clock)
+    engine.evaluate(h.dashboard, h.alert)
+    assert h.notifiers["a"].headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+
+
+def test_pending_and_recovering_instances_are_not_pruned(tmp_path):
+    clock = Clock()
+    states = FileStateStore(tmp_path, clock=clock)
+    old = NOW - timedelta(days=40)
+    states.save((SLUG, "over_budget", "p"), lc.InstanceState(state=lc.PENDING, streak=1, pending_since=old))
+    states.save(
+        (SLUG, "over_budget", "r"),
+        lc.InstanceState(state=lc.RECOVERING, streak=1, firing_since=old, last_notified_at=old),
+    )
+    assert set(k for _, _, k in states.load_all()) == {"p", "r"}
+
+
+def test_a_pending_instance_that_clears_leaves_nothing_behind(tmp_path):
+    h = Harness(tmp_path, fire_after=2)
+    h.spend(("AWS", 150))
+    h.evaluate()
+    h.spend()
+    h.evaluate()
+    assert h.state("AWS") is None
+
+
+def test_an_evaluation_that_does_not_count_moves_no_streak(tmp_path):
+    h = Harness(tmp_path, fire_after=2, resolve_after=2)
+    a = h.notifiers["a"]
+    h.spend(("AWS", 150))
+    h.evaluate(counts=False)
+    assert h.state("AWS") is None
+    h.evaluate()
+    h.evaluate(counts=False)
+    assert h.state("AWS").state == lc.PENDING
+    assert h.state("AWS").streak == 1
+    h.spend()
+    h.evaluate(counts=False)
+    assert h.state("AWS").state == lc.PENDING
+    h.spend(("AWS", 150))
+    h.evaluate()
+    assert a.headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+    h.spend()
+    h.evaluate(counts=False)
+    assert h.state("AWS").state == lc.FIRING
+    h.evaluate()
+    h.evaluate(counts=False)
+    assert h.state("AWS").state == lc.RECOVERING
+    assert h.state("AWS").streak == 1
+
+
+def test_evaluate_affected_counts_only_scheduled_inputs(tmp_path):
+    h = Harness(tmp_path, fire_after=2)
+    h.spend(("AWS", 150))
+    h.engine.evaluate_affected(h.dashboard, {"spend"})
+    assert h.state("AWS") is None
+    h.engine.evaluate_affected(h.dashboard, {"spend"}, scheduled={"spend"})
+    h.engine.evaluate_affected(h.dashboard, {"spend"}, scheduled={"spend"})
+    assert h.notifiers["a"].headlines() == [("send", "[FIRING] Cloud spend over budget — AWS")]
+
+
+def test_first_evaluations_do_not_count(tmp_path):
+    h = Harness(tmp_path, fire_after=2)
+    h.spend(("AWS", 150))
+    h.engine.evaluate_unevaluated()
+    assert h.states.read_meta(SLUG, "over_budget")["last_evaluated_at"] is not None
+    assert h.state("AWS") is None
+
+
+def write_state_file_without_counts(tmp_path):
+    """An alert state file as written before fire_after and resolve_after existed: an instance firing since
+    2026-12-07 09:00 UTC with its thread on notifier a."""
+    path = tmp_path / "cache" / "_alerts" / SLUG / "over_budget.json"
+    path.parent.mkdir(parents=True)
+    since = "2026-12-07T09:00:00+00:00"
+    meta = {
+        "last_evaluated_at": since,
+        "error": None,
+        "error_refs": {},
+        "cleared_refs": {},
+        "error_notified": False,
+        "pending_error_kind": None,
+    }
+    instance = {
+        "state": "firing",
+        "firing_since": since,
+        "last_notified_at": since,
+        "last_payload": {"summary": "AWS at 150"},
+        "refs": {"a": {"id": "a-0"}},
+        "ack": None,
+    }
+    path.write_text(json.dumps({"_meta": meta, "instances": {"AWS": {"instance": instance, "pending": None}}}))
+
+
+def test_state_file_without_counts_keeps_working_with_defaults(tmp_path):
+    write_state_file_without_counts(tmp_path)
+    h = Harness(tmp_path)
+    a = h.notifiers["a"]
+    assert h.state("AWS").streak == 0
+    assert h.state("AWS").pending_since is None
+    h.spend()
+    h.evaluate()
+    assert a.headlines()[0] == ("reply", "[RESOLVED] Cloud spend over budget — AWS is back")
+    assert a.calls[0][1] == {"id": "a-0"}
+    assert a.calls[0][2].lines[0] == "Fired for 24h; last: AWS at 150"
+
+
+def test_state_file_without_counts_keeps_working_with_resolve_after(tmp_path):
+    write_state_file_without_counts(tmp_path)
+    h = Harness(tmp_path, resolve_after=2)
+    a = h.notifiers["a"]
+    h.spend()
+    h.evaluate()
+    assert h.state("AWS").state == lc.RECOVERING
+    h.evaluate()
+    assert a.headlines()[0] == ("reply", "[RESOLVED] Cloud spend over budget — AWS is back")
+    assert a.calls[0][1] == {"id": "a-0"}
+    assert a.calls[0][2].lines[0] == "Clear for 2 evaluations; fired for 24h; last: AWS at 150"
+
+
+def refresher_with_alert(tmp_path, entry):
+    folder = write_dashboard(
+        tmp_path / "dashboards", "alert-refresh", queries={"rows": "SELECT 1 AS x"}, alerts={"big": entry}
+    )
+    (folder / "transforms").mkdir()
+    (folder / "transforms" / "totals.py").write_text(textwrap.dedent(TOTALS))
+    write_alert(folder, "big", WATCH_TOTAL)
+    dashboards = load_root(tmp_path / "dashboards")
+    store = make_stores(tmp_path)
+    a = Recorder("a")
+    engine = AlertEngine(dashboards, store, FileStateStore(tmp_path / "cache"), {"a": a}, URL)
+    r = Refresher(dashboards, store, {"warehouse": FakeSource({"SELECT 1 AS x": [{"x": 2}, {"x": 5}]})}, engine=engine)
+    return r, a
+
+
+def run_refreshes(r, a, *batches):
+    """Run each batch of enqueue reasons as one refresh pass; the number of messages sent after each pass."""
+    sent = []
+
+    async def go():
+        worker = asyncio.create_task(r.worker())
+        for batch in batches:
+            for reason in batch:
+                r.enqueue("alert-refresh", ["rows"], reason=reason)
+            await r._queue.join()
+            sent.append(len(a.calls))
+        worker.cancel()
+
+    asyncio.run(go())
+    return sent
+
+
+def test_only_scheduled_refreshes_count_toward_fire_after(tmp_path):
+    r, a = refresher_with_alert(tmp_path, {"notify": ["a"], "fire_after": 2})
+    sent = run_refreshes(r, a, ["manual by someone@example.com"], ["startup"], ["schedule"], ["schedule"])
+    assert sent == [0, 0, 0, 1]
+    assert a.headlines() == [("send", "[FIRING] Big — total")]
+
+
+def test_a_manual_refresh_merged_with_a_scheduled_one_counts(tmp_path):
+    r, a = refresher_with_alert(tmp_path, {"notify": ["a"], "fire_after": 2})
+    batches = (["manual by someone@example.com", "schedule"], ["schedule", "manual by someone@example.com"])
+    assert run_refreshes(r, a, *batches) == [0, 1]

@@ -31,7 +31,8 @@
       <h2>{{ alert.title }}</h2>
       {% if alert.error %}<span class="chip chip-bad">Error</span>
       {% elif alert.firing %}<span class="chip chip-bad">{{ alert.firing }} firing</span>
-      {% else %}<span class="chip chip-ok">All clear</span>{% endif %}
+      {% elif not alert.pending %}<span class="chip chip-ok">All clear</span>{% endif %}
+      {% if alert.pending and not alert.error %}<span class="chip chip-warn">{{ alert.pending }} pending</span>{% endif %}
       {% if alert.delivery_failing %}<span class="chip chip-bad">Delivery failing</span>{% endif %}
     </div>
     {% for p in alert.paragraphs %}<p class="alert-description">{{ p }}</p>
@@ -39,6 +40,8 @@
     <dl class="alert-meta">
       <div><dt>Notifies</dt><dd>{{ alert.notify | join(', ') }}</dd></div>
       {% if alert.owners %}<div><dt>Owners</dt><dd>{{ alert.owners | join(', ') }}</dd></div>{% endif %}
+      {% if alert.fire_after > 1 %}<div><dt>Fires after</dt><dd>{{ alert.fire_after }} scheduled refreshes in a row</dd></div>{% endif %}
+      {% if alert.resolve_after > 1 %}<div><dt>Resolves after</dt><dd>{{ alert.resolve_after }} scheduled refreshes in a row</dd></div>{% endif %}
       <div><dt>Reminders</dt><dd>{% if alert.remind_every == 'never' %}never{% else %}every {{ alert.remind_every }}{% endif %}</dd></div>
       <div><dt>Last evaluated</dt><dd>{{ when(alert.last_evaluated_at) }}</dd></div>
       {% if alert.source %}<div><dt>Source</dt><dd><a class="alert-source" href="{{ alert.source.url }}" target="_blank" rel="noopener">{{ alert.source.text }}</a></dd></div>{% endif %}
@@ -47,12 +50,19 @@
     {% for i in alert.instances %}
     {% set acked = i.ack is not none %}
     {% set undelivered_fire = i.pending and i.pending.kind == 'fire' %}
-    <article class="instance {{ 'instance-firing' if i.state == 'firing' or undelivered_fire else 'instance-normal' }}" id="{{ alert.name }}/{{ i.key }}">
+    {% set in_episode = i.state in ('firing', 'recovering') %}
+    {% if undelivered_fire or i.state == 'firing' %}{% set kind = 'instance-firing' %}
+    {% elif i.state == 'recovering' %}{% set kind = 'instance-recovering' %}
+    {% elif i.state == 'pending' %}{% set kind = 'instance-breaching' %}
+    {% else %}{% set kind = 'instance-normal' %}{% endif %}
+    <article class="instance {{ kind }}" id="{{ alert.name }}/{{ i.key }}">
       <div class="instance-head">
         <h3>{{ i.key }}</h3>
         {% if undelivered_fire %}<span class="chip chip-bad">Firing · not delivered</span>
         {% elif i.state == 'firing' and acked %}<span class="chip chip-warn">Firing · acknowledged</span>
         {% elif i.state == 'firing' %}<span class="chip chip-bad">Firing</span>
+        {% elif i.state == 'recovering' %}<span class="chip chip-warn">Recovering {{ i.streak }}/{{ alert.resolve_after }}{% if acked %} · acknowledged{% endif %}</span>
+        {% elif i.state == 'pending' %}<span class="chip chip-warn">Pending {{ i.streak }}/{{ alert.fire_after }}</span>
         {% else %}<span class="chip chip-ok">Normal</span>{% endif %}
       </div>
       {% if i.summary %}<p class="instance-summary">{{ i.summary }}</p>{% endif %}
@@ -60,7 +70,7 @@
       <p class="alert-error instance-pending">The {{ i.pending.kind }} message is not delivered yet; it is retried on the next scheduler tick or evaluation.{% for name in i.pending.failing %}<br>{{ name }}: {{ i.pending.errors[name] }}{% endfor %}</p>
       {% endif %}
       <p class="instance-meta">
-        {% if i.state == 'firing' %}Firing since {{ when(i.firing_since) }}{% else %}Fired {{ when(i.firing_since) }}, back to normal {{ when(i.last_notified_at) }}{% endif %}{% if i.as_of %} · data through {{ i.as_of }}{% endif %}
+        {% if i.state == 'firing' %}Firing since {{ when(i.firing_since) }}{% elif i.state == 'recovering' %}Firing since {{ when(i.firing_since) }}, clear on the last {{ i.streak }} scheduled {{ 'refresh' if i.streak == 1 else 'refreshes' }}{% elif i.state == 'pending' %}Breaching since {{ when(i.pending_since) }}, not firing yet{% else %}Fired {{ when(i.firing_since) }}, back to normal {{ when(i.last_notified_at) }}{% endif %}{% if i.as_of %} · data through {{ i.as_of }}{% endif %}
       </p>
       {% if i['values'] is mapping and i['values'] %}
       <div class="table-wrap">
@@ -75,7 +85,7 @@
       {% elif i['values'] is not none %}<p class="instance-values-raw"><code>{{ i['values'] | value_text }}</code></p>{% endif %}
       {% if acked %}
       <p class="instance-ack">Acknowledged by <strong>{{ i.ack.by }}</strong> {{ when(i.ack.at) }}: {{ i.ack.reason }}</p>
-      {% elif i.state == 'firing' %}
+      {% elif in_episode %}
       <form class="ack-form" method="post" action="{{ base }}d/{{ dashboard.slug }}/alerts/{{ alert.name }}/ack">
         <input type="hidden" name="key" value="{{ i.key }}">
         <label for="reason-{{ alert.name }}-{{ loop.index }}">Why acknowledge it? The reason goes to the alert's channel.</label>

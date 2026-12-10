@@ -3,7 +3,10 @@
 An instance is `(dashboard slug, alert name, item key)`. Two clocks drive it:
 
 - `evaluate` runs an alert's `check` on its inputs' stored rows (after a refresh of any of them) and plans a
-  transition per instance with `lifecycle.plan`.
+  transition per instance with `lifecycle.plan`, with the alert's `fire_after` and `resolve_after`. Only an
+  evaluation after a scheduled refresh of one of its inputs counts toward them: one after "Refresh now", the
+  start-up refresh or `evaluate_unevaluated` observes with `counts=False`, so it starts, advances and ends no
+  pending or recovering run (with a count of 1 it still fires and resolves, as every evaluation does).
 - `tick` (the refresher's scheduler tick) works from stored state alone: it retries deliveries that some
   notifier did not accept, sends due reminders, and retries a pending error notice.
 
@@ -37,7 +40,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -46,6 +49,7 @@ from urllib.parse import quote
 
 from dashsmith.alerting.files import FileStateStore
 from dashsmith.alerting.lifecycle import (
+    EPISODE_STATES,
     FIRE,
     FIRING,
     REMINDER,
@@ -171,22 +175,25 @@ class AlertEngine:
 
     # Entry points
 
-    def evaluate_affected(self, dashboard: Dashboard, refreshed: set[str]) -> None:
-        """Evaluate every alert of the dashboard that reads one of the refreshed datasets."""
+    def evaluate_affected(self, dashboard: Dashboard, refreshed: set[str], scheduled: Collection[str] = ()) -> None:
+        """Evaluate every alert of the dashboard that reads one of the refreshed datasets. `scheduled` are the
+        refreshed datasets that ran for a scheduled refresh; an evaluation counts toward fire_after and
+        resolve_after when the alert reads one of them."""
         for alert in dashboard.alerts.values():
             if refreshed.intersection(alert.inputs):
                 try:
-                    self.evaluate(dashboard, alert)
+                    self.evaluate(dashboard, alert, counts=bool(set(scheduled).intersection(alert.inputs)))
                 except Exception:
                     log.exception("%s/%s: evaluation failed", dashboard.slug, alert.name)
 
     def evaluate_unevaluated(self) -> None:
-        """Evaluate, on their inputs' stored rows, the alerts that have never been evaluated."""
+        """Evaluate, on their inputs' stored rows, the alerts that have never been evaluated. These evaluations do
+        not count toward fire_after and resolve_after."""
         for dashboard in self.dashboards.values():
             for alert in dashboard.alerts.values():
                 try:
                     if self.states.read_meta(dashboard.slug, alert.name)["last_evaluated_at"] is None:
-                        self.evaluate(dashboard, alert)
+                        self.evaluate(dashboard, alert, counts=False)
                 except Exception:
                     log.exception("%s/%s: evaluation failed", dashboard.slug, alert.name)
 
@@ -199,7 +206,9 @@ class AlertEngine:
                 except Exception:
                     log.exception("%s/%s: tick failed", dashboard.slug, alert.name)
 
-    def evaluate(self, dashboard: Dashboard, alert: Alert) -> None:
+    def evaluate(self, dashboard: Dashboard, alert: Alert, *, counts: bool = True) -> None:
+        """Run the alert's check and plan each instance's transition. `counts` is False for an evaluation that
+        moves no fire_after or resolve_after count."""
         with self.states.lock(dashboard.slug, alert.name), self._delivery_pass():
             now = self.clock()
             self._log_unavailable(dashboard, alert)
@@ -213,7 +222,7 @@ class AlertEngine:
             keys = {item for _, _, item in known}
             keys |= set(self.states.pending_keys(dashboard.slug, alert.name)) | set(items)
             for key in sorted(keys):
-                obs = Observation(fired=key in items, payload=items.get(key, {}))
+                obs = Observation(fired=key in items, payload=items.get(key, {}), counts=counts)
                 self._observe(dashboard, alert, key, obs, now)
 
     def acknowledge(self, dashboard: Dashboard, alert_name: str, key: str, by: str, reason: str) -> InstanceState:
@@ -239,11 +248,11 @@ class AlertEngine:
             return acked
 
     def orphaned(self) -> dict[tuple[str, str], list[str]]:
-        """Firing instance keys per (slug, alert) whose alert is not configured."""
+        """Firing or recovering instance keys per (slug, alert) whose alert is not configured."""
         out: dict[tuple[str, str], list[str]] = {}
         for (slug, name, key), state in self.states.load_all().items():
             dashboard = self.dashboards.get(slug)
-            if state.state == FIRING and (dashboard is None or name not in dashboard.alerts):
+            if state.state in EPISODE_STATES and (dashboard is None or name not in dashboard.alerts):
                 out.setdefault((slug, name), []).append(key)
         return out
 
@@ -284,13 +293,31 @@ class AlertEngine:
             if "rows" not in entry:
                 raise EvaluationError(f"input {name} has no rows yet")
             inputs[name] = entry["rows"]
+        keywords: dict[str, Any] = {}
+        if alert.takes_now:
+            keywords["now"] = now
+        if alert.takes_firing:
+            keywords["firing"] = self.firing_keys(dashboard, alert)
         try:
-            if alert.takes_now:
-                return alert.check(**inputs, now=now)
-            return alert.check(**inputs)
+            return alert.check(**inputs, **keywords)
         except Exception as exc:
             log.exception("%s/%s: check raised", dashboard.slug, alert.name)
             raise EvaluationError(f"check failed: {type(exc).__name__}: {exc}") from exc
+
+    def firing_keys(self, dashboard: Dashboard, alert: Alert) -> frozenset[str]:
+        """The keys of the alert's instances in an episode (firing or recovering), as `check` receives them in
+        `firing`. An instance with an undelivered message counts in the state that message leads to."""
+        keys = set()
+        for (_, _, key), state in self.states.load_all(dashboard.slug, alert.name).items():
+            if state.state in EPISODE_STATES:
+                keys.add(key)
+        for key in self.states.pending_keys(dashboard.slug, alert.name):
+            pending = self.states.load_pending((dashboard.slug, alert.name, key)) or {}
+            if InstanceState.from_dict(pending.get("new_state") or {}).state in EPISODE_STATES:
+                keys.add(key)
+            else:
+                keys.discard(key)
+        return frozenset(keys)
 
     def _observe(self, dashboard: Dashboard, alert: Alert, key: str, obs: Observation, now: datetime) -> None:
         ikey = (dashboard.slug, alert.name, key)
@@ -298,7 +325,14 @@ class AlertEngine:
         if pending is not None and not self._complete(dashboard, alert, ikey, pending, now):
             return
         prev = self.states.load(ikey)
-        transition = plan(prev, obs, now=now, remind_every=alert.remind_every)
+        transition = plan(
+            prev,
+            obs,
+            now=now,
+            remind_every=alert.remind_every,
+            fire_after=alert.fire_after,
+            resolve_after=alert.resolve_after,
+        )
         if transition is not None:
             self._apply(dashboard, alert, ikey, transition, now)
 
@@ -315,7 +349,7 @@ class AlertEngine:
             for ikey, state in self.states.load_all(dashboard.slug, alert.name).items():
                 if state.state != FIRING or self.states.load_pending(ikey) is not None:
                     continue
-                again = Observation(fired=True, payload=state.last_payload)
+                again = Observation(fired=True, payload=state.last_payload, counts=False)
                 transition = plan(state, again, now=now, remind_every=alert.remind_every)
                 if transition is not None and transition.notify == REMINDER:
                     self._apply(dashboard, alert, ikey, transition, now)
@@ -328,7 +362,18 @@ class AlertEngine:
             return
         key = ikey[2]
         state = t.new_state
-        message = self.render(t.notify, dashboard, alert, key, state, state.last_payload, t.firing_for, state.ack)
+        message = self.render(
+            t.notify,
+            dashboard,
+            alert,
+            key,
+            state,
+            state.last_payload,
+            t.firing_for,
+            state.ack,
+            evaluations=t.evaluations,
+            breaching_since=t.breaching_since,
+        )
         pending = {
             "kind": t.notify,
             "message": message_to_dict(message),
@@ -468,8 +513,12 @@ class AlertEngine:
         payload: dict,
         firing_for: timedelta,
         ack: Ack | None,
+        evaluations: int = 0,
+        breaching_since: datetime | None = None,
     ) -> Message:
-        """The message for one instance's FIRE, REMINDER, RESOLVED or ACKED."""
+        """The message for one instance's FIRE, REMINDER, RESOLVED or ACKED. With fire_after above 1, FIRE says
+        how many evaluations breached and since when; with resolve_after above 1, RESOLVED says how many were
+        clear."""
         summary = str(payload.get("summary", ""))
         through = self._data_through(dashboard, alert, payload)
         context = dashboard.title + (f" · data through {through}" if through else "")
@@ -490,11 +539,17 @@ class AlertEngine:
                 else f"[STILL FIRING {_hours(firing_for)}h] {alert.title} — {key}"
             )
             lines = [summary, context]
+            if kind == FIRE and alert.fire_after > 1 and evaluations and breaching_since is not None:
+                lines.append(f"Breaching for {evaluations} evaluations since {breaching_since:%Y-%m-%d %H:%M} UTC")
             mentions = alert.owners
             links.append(ack_link)
         elif kind == RESOLVED:
             headline = f"[RESOLVED] {alert.title} — {key} is back"
-            lines = [f"Fired for {_hours(firing_for)}h; last: {summary}", context]
+            fired = f"for {_hours(firing_for)}h; last: {summary}"
+            if alert.resolve_after > 1 and evaluations:
+                lines = [f"Clear for {evaluations} evaluations; fired {fired}", context]
+            else:
+                lines = [f"Fired {fired}", context]
             if ack_line:
                 lines.append(ack_line)
         else:

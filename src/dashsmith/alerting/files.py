@@ -17,7 +17,8 @@ mapping keys, never in file names.
 `<root>/_alerts/<source>/events.jsonl` is the source's history, one JSON object per line, oldest first.
 
 Every write replaces the whole file atomically (write + rename), and drops instances that are `normal`, carry no
-ack and no pending delivery, and whose last message is older than PRUNE_AFTER. The store does not lock: a caller holds
+ack and no pending delivery, and whose last message is older than PRUNE_AFTER or that never sent one (a pending
+instance that cleared before firing). The store does not lock: a caller holds
 `lock(source, check)` around each read-modify-write of a check's file.
 """
 
@@ -118,8 +119,7 @@ class FileStateStore:
             not entry.get("pending")
             and instance.get("state") == NORMAL
             and not instance.get("ack")
-            and last is not None
-            and datetime.fromisoformat(last) < cutoff
+            and (last is None or datetime.fromisoformat(last) < cutoff)
         )
 
     def _write(self, source: str, check: str, data: dict) -> None:

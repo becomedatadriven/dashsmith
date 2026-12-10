@@ -23,7 +23,7 @@ from dashsmith import __version__
 from dashsmith.access import Access, AccessError, load_access
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import FileStateStore
-from dashsmith.alerting.lifecycle import FIRING, InstanceState, NotFiring
+from dashsmith.alerting.lifecycle import EPISODE_STATES, PENDING, InstanceState, NotFiring
 from dashsmith.auth import Auth
 from dashsmith.config import Settings
 from dashsmith.notifiers import build_notifiers
@@ -112,12 +112,16 @@ def pending_view(pending: dict | None) -> dict | None:
 
 def instance_view(key: str, state: InstanceState, pending: dict | None = None) -> dict:
     """One alert instance as the alerts page and API show it; `ack` is the ack of its current or last episode, and
-    `pending` the delivery not yet accepted by every notifier, if any."""
+    `pending` the delivery not yet accepted by every notifier, if any. `state` is normal, pending (breaching, not
+    firing yet), firing or recovering (clear, not resolved yet); `streak` counts the evaluations of a pending or
+    recovering run."""
     payload = state.last_payload or {}
     ack = state.ack if state.ack is not None and state.ack.episode == state.firing_since else None
     return {
         "key": key,
         "state": state.state,
+        "streak": state.streak,
+        "pending_since": state.pending_since.isoformat() if state.pending_since else None,
         "firing_since": state.firing_since.isoformat() if state.firing_since else None,
         "last_notified_at": state.last_notified_at.isoformat() if state.last_notified_at else None,
         "summary": payload.get("summary"),
@@ -573,8 +577,8 @@ def create_app(
     def alert_instances(
         engine: AlertEngine, dashboard: Dashboard, name: str
     ) -> tuple[dict[str, InstanceState], dict[str, dict], list[str]]:
-        """An alert's stored states and pending deliveries by key, and the keys that count as firing: those firing,
-        and those whose [FIRING] some notifier has not accepted yet."""
+        """An alert's stored states and pending deliveries by key, and the keys that count as firing: those firing or
+        recovering, and those whose [FIRING] some notifier has not accepted yet."""
         states = {key: s for (_, _, key), s in engine.states.load_all(dashboard.slug, name).items()}
         pending = {}
         for key in engine.states.pending_keys(dashboard.slug, name):
@@ -584,14 +588,15 @@ def create_app(
         firing = [
             k
             for k in sorted(set(states) | set(pending))
-            if (k in states and states[k].state == FIRING) or pending.get(k, {}).get("kind") == "fire"
+            if (k in states and states[k].state in EPISODE_STATES) or pending.get(k, {}).get("kind") == "fire"
         ]
         return states, pending, firing
 
     def alerts_view(engine: AlertEngine, dashboard: Dashboard) -> list[dict]:
-        """Each alert of the dashboard with its routing, last evaluation and instances: the firing ones (longest
-        firing first, an undelivered [FIRING] counting as firing), then the others whose last message is within
-        ALERT_HISTORY (newest first). `delivery_failing` is true while any instance has a pending delivery."""
+        """Each alert of the dashboard with its routing, last evaluation and instances: the firing and recovering
+        ones (longest firing first, an undelivered [FIRING] counting as firing), then the pending ones (breaching
+        longest first), then the others whose last message is within ALERT_HISTORY (newest first).
+        `delivery_failing` is true while any instance has a pending delivery."""
         cutoff = engine.clock() - ALERT_HISTORY
         out = []
         for alert in dashboard.alerts.values():
@@ -605,11 +610,16 @@ def create_app(
                 for k in set(states) | set(pending)
             }
             firing = sorted(firing_keys, key=lambda k: shown[k].firing_since or cutoff)
+            breaching = sorted(
+                (k for k, s in shown.items() if k not in firing_keys and s.state == PENDING),
+                key=lambda k: shown[k].pending_since or cutoff,
+            )
             recent = sorted(
                 (
                     k
                     for k, s in shown.items()
                     if k not in firing_keys
+                    and k not in breaching
                     and (k in pending or (s.last_notified_at is not None and s.last_notified_at >= cutoff))
                 ),
                 key=lambda k: shown[k].last_notified_at or cutoff,
@@ -624,12 +634,15 @@ def create_app(
                     "notify": list(alert.notify),
                     "owners": list(alert.owners),
                     "remind_every": interval_text(alert.remind_every),
+                    "fire_after": alert.fire_after,
+                    "resolve_after": alert.resolve_after,
                     "source": alert_source(alert),
                     "last_evaluated_at": meta["last_evaluated_at"],
                     "error": meta["error"],
                     "firing": len(firing),
+                    "pending": len(breaching),
                     "delivery_failing": bool(pending),
-                    "instances": [instance_view(k, shown[k], pending.get(k)) for k in firing + recent],
+                    "instances": [instance_view(k, shown[k], pending.get(k)) for k in firing + breaching + recent],
                 }
             )
         return out

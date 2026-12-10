@@ -487,3 +487,37 @@ def test_alert_name_must_be_snake_case(tmp_path):
     write_alert(folder, "Over-budget", ALERT)
     with pytest.raises(DashboardError, match="snake_case"):
         load(folder)
+
+
+def test_alert_fire_after_and_resolve_after_default_to_one(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    write_alert(folder, "over_budget", ALERT)
+    alert = load(folder).alerts["over_budget"]
+    assert alert.fire_after == 1
+    assert alert.resolve_after == 1
+    assert alert.takes_firing is False
+
+
+def test_alert_fire_after_and_resolve_after_are_read(tmp_path):
+    folder = alert_dashboard(tmp_path, {"over_budget": {"notify": ["local"], "fire_after": 2, "resolve_after": 3}})
+    write_alert(folder, "over_budget", ALERT)
+    alert = load(folder).alerts["over_budget"]
+    assert alert.fire_after == 2
+    assert alert.resolve_after == 3
+
+
+@pytest.mark.parametrize("key", ["fire_after", "resolve_after"])
+@pytest.mark.parametrize("value", [0, -1, 101, "30m", "2", True, 1.5, None])
+def test_bad_fire_after_or_resolve_after_is_error(tmp_path, key, value):
+    folder = alert_dashboard(tmp_path, {"over_budget": {"notify": ["local"], key: value}})
+    write_alert(folder, "over_budget", ALERT)
+    with pytest.raises(DashboardError, match=rf"{key} of alert over_budget counts scheduled refreshes"):
+        load(folder)
+
+
+def test_alert_check_declaring_firing_takes_it(tmp_path):
+    folder = alert_dashboard(tmp_path)
+    write_alert(folder, "over_budget", 'INPUTS = ["rows"]\n\ndef check(rows, *, now, firing):\n    return []\n')
+    alert = load(folder).alerts["over_budget"]
+    assert alert.takes_firing is True
+    assert alert.takes_now is True

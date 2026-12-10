@@ -1,3 +1,19 @@
+# Unreleased
+
+- `fire_after` and `resolve_after` on an alert's entry in `dashboard.yml`: an instance fires only after that
+  many scheduled refreshes in a row return its key, and resolves only after that many in a row do not. Before
+  firing it is *pending* (no message, no thread); before resolving it is *recovering* (same thread, ack kept,
+  no reminders). Only scheduled refreshes count: "Refresh now", the start-up refresh and the start-up
+  evaluation of a new alert move no count, and an evaluation in error advances and resets nothing. Both default
+  to 1, which behaves as before; existing alert state files load unchanged. See docs/alerts.md.
+- `check` may declare a keyword-only `firing`: the keys firing or recovering now, to apply a lower threshold to
+  them so a value hovering around the line does not fire and resolve on every refresh.
+- The alerts page shows pending instances ("Pending 1/3") and recovering ones ("Recovering 1/2");
+  `GET /api/dashboards/<folder>/alerts` gives each instance a `streak` and `pending_since`, and its `state` can
+  be `pending` or `recovering`. `firing` and the bell count firing and recovering instances.
+- `dashsmith validate` prints what `fire_after` and `resolve_after` mean for the alert's crons; `validate --run`
+  prints pending instances, then the `[FIRING]` they would send.
+
 # dashsmith 0.12.0
 
 - `GET /health/alerts` says, per alert, whether it was evaluated after the last scheduled refresh of its inputs:

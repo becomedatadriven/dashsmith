@@ -56,6 +56,8 @@ alerts:
     notify: [data-alerts]          # notifier names from dashsmith.yml; at least one
     owners: [someone@example.com]  # mentioned in FIRING and reminders; optional
     remind_every: 24h              # 30m, 4h, 1d…; "never" sends no reminders; default 24h
+    fire_after: 2                  # scheduled refreshes in a row it must breach before [FIRING]; default 1
+    resolve_after: 2               # scheduled refreshes in a row it must be clear before [RESOLVED]; default 1
 ```
 
 - The module's docstring, at the top of `alerts/<name>.py`, is the alert's **description**: the alerts page
@@ -76,7 +78,9 @@ alerts:
   With neither, the page shows no description.
 
 - `check` gets each input's stored rows (a list of dicts), as a transform's `build` does. It may declare a
-  keyword-only `now` (an aware UTC datetime); dashsmith passes the time of the evaluation.
+  keyword-only `now` (an aware UTC datetime); dashsmith passes the time of the evaluation. It may also declare a
+  keyword-only `firing`: a frozenset of the keys firing now (firing or recovering, see
+  [Fire after, resolve after](#fire-after-resolve-after)), to apply a lower threshold to them.
 - Inputs are `serve: browser` datasets. A `serve: query` dataset (see [query-datasets.md](query-datasets.md))
   is not one: watch a query or a transform that aggregates to the figure the alert checks, which the page can
   show too.
@@ -107,7 +111,8 @@ notifiers:
 ```
 
 A notifier `notify` names that `dashsmith.yml` does not define is a `validate` error. Changes to `notify`,
-`owners` or `remind_every` apply from the alert's next message.
+`owners` or `remind_every` apply from the alert's next message; changes to `fire_after` or `resolve_after` from
+its next evaluation, on the counts already reached.
 
 ## When it runs
 
@@ -116,6 +121,11 @@ once that refresh's transforms are done. An alert has no schedule of its own. Wi
 that has never been evaluated (one just added to a dashboard whose results are fresh) is also evaluated at
 start-up, on the stored rows, once the start-up refresh is done; that first evaluation notifies like any other.
 
+Only an evaluation after a **scheduled** refresh of one of the alert's inputs (or of a dataset they are built
+from) counts toward `fire_after` and `resolve_after`. An evaluation after "Refresh now", after the start-up
+refresh, or the first evaluation at start-up, still runs `check` and still fires and resolves an alert whose
+counts are 1, but starts, advances and ends no count: see [Fire after, resolve after](#fire-after-resolve-after).
+
 The refresher's scheduler, every 30 seconds, also works from the stored state without running `check`: it sends
 reminders that are due and retries messages that a notifier did not accept. With the scheduler off
 (`scheduler: false` or `serve --no-scheduler`), those retries, reminders and error notices wait for the alert's
@@ -123,8 +133,9 @@ next evaluation.
 
 ## Lifecycle
 
-Per instance there are two states, `normal` and `firing`. One evaluation decides, for each key, whether it fires
-now; a key seen before and missing from the result does not.
+With `fire_after` and `resolve_after` at their default of 1, an instance has two states, `normal` and `firing`
+(above 1, see [Fire after, resolve after](#fire-after-resolve-after)). One evaluation decides, for each key,
+whether it fires now; a key seen before and missing from the result does not.
 
 | Was | Fires now | Acknowledged | Becomes | Message |
 |---|---|---|---|---|
@@ -148,19 +159,93 @@ Acknowledge → https://dashboards.example.com/d/cloud-costs/alerts/#over_budget
 Owners: someone@example.com
 ```
 
+## Fire after, resolve after
+
+Data that is noisy on one refresh (a partial day, an early-month projection, a source that loads late) should
+not page anyone, and a row that drops out of one partial load should not end an episode. Two keys on the alert's
+entry handle that, counted in scheduled refreshes:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `fire_after` | whole number, 1-100 | `1` | An instance fires on its Nth scheduled evaluation in a row that returns its key. Before that it is **pending**: no message, no thread. |
+| `resolve_after` | whole number, 1-100 | `1` | A firing instance resolves on its Nth scheduled evaluation in a row that does not return its key. Before that it is **recovering**: no message. |
+
+They count evaluations, not time: `fire_after: 30m` is a `validate` error. `dashsmith validate` prints what the
+counts mean for the alert's crons, for example "fires after 2 scheduled refreshes in a row (about 1 day of
+breaching)" for a daily refresh. With both at 1, `pending` and `recovering` never happen and the alert behaves as
+the [Lifecycle](#lifecycle) table says.
+
+With `F` = `fire_after` and `R` = `resolve_after`, a scheduled evaluation moves an instance like this:
+
+| Was | Returns its key | Count | Becomes | Message |
+|---|---|---|---|---|
+| normal | yes | F = 1 | firing | `[FIRING]` |
+| normal | yes | F > 1 | pending, count 1 | none |
+| pending | yes | count + 1 < F | pending, count + 1 | none |
+| pending | yes | count + 1 = F | firing | `[FIRING]`, with "Breaching for F evaluations since …" |
+| pending | no | – | normal | none |
+| firing | no | R = 1 | normal | `[RESOLVED]` |
+| firing | no | R > 1 | recovering, count 1 | none |
+| recovering | no | count + 1 < R | recovering, count + 1 | none |
+| recovering | no | count + 1 = R | normal | `[RESOLVED]`, "Clear for R evaluations; fired for Nh; …" |
+| recovering | yes | – | firing | none: same episode, same thread, acknowledgement kept |
+
+- **Pending** is not part of an episode: nobody has been told, so nobody is told when it clears. The bell does
+  not count it and it can't be acknowledged. The page shows it as "Pending n/F" with its latest summary and
+  values.
+- **Recovering** is part of the episode: the bell counts it, its thread stays open, it can be acknowledged, and
+  an acknowledgement given while firing still holds. It sends no reminders: its check no longer returns it, so a
+  reminder would repeat stale numbers. The page shows it as "Recovering n/R" with the last breaching summary.
+- **Only scheduled refreshes count.** An evaluation after "Refresh now" or the start-up refresh, and the first
+  evaluation of a new alert at start-up, neither advance nor reset a count: they don't start pending or
+  recovering, don't move a count on, and don't send a pending instance back to normal or a recovering one back
+  to firing. With `fire_after: 1` such an evaluation still fires, and with `resolve_after: 1` it still
+  resolves, as any evaluation does. So `fire_after: 3` means three scheduled refreshes in a row, whoever
+  clicks "Refresh now" in between.
+- **An error advances nothing and resets nothing.** The counts stay where they were and the next successful
+  scheduled evaluation continues them; `[ERROR]` and `[ERROR CLEARED]` go out as usual. A long error does not
+  resolve a recovering instance.
+- A lowered `fire_after` or `resolve_after` applies to the counts already reached: the next scheduled evaluation
+  in that direction completes the transition.
+
+### A lower threshold to resolve
+
+A value that hovers around the threshold would fire, resolve and fire again. Declare `firing` and use a lower
+bar for the keys already firing:
+
+```python
+def check(budget, *, now, firing):
+    """`firing`: the keys firing or recovering now."""
+    items = []
+    for r in budget:
+        over = r["projected"] / r["budget"] - 1
+        limit = 0.08 if r["provider"] in firing else 0.10  # fire above 10%, stay firing until under 8%
+        if over > limit:
+            items.append({"key": r["provider"], "summary": f"{r['provider']} +{over:.0%}"})
+    return items
+```
+
+`firing` holds the keys of firing and recovering instances; a pending key is not in it, so a pending instance
+must cross the full threshold every time. `dashsmith validate --run` passes an empty `firing`.
+
+When the condition is about the data's own time axis ("three days in a row in the data"), keep it in the data:
+have a transform keep one row per day and let `check` look at the last rows. That does not depend on how often
+the data refreshes.
+
 ## Acknowledge
 
 `/d/<folder>/alerts/` lists each alert of the dashboard: its description, where it notifies, its owners and reminder cadence,
-when it last evaluated and its error, if any. Under each alert are its instances, firing ones first, then those
-back to normal in the last 30 days, with their summary, values and acknowledgement; below, the dashboard's last
-50 messages. The bell in the dashboard's top bar opens it and shows how many instances are firing.
+when it last evaluated and its error, if any. Under each alert are its instances, firing and recovering ones
+first, then pending ones, then those back to normal in the last 30 days, with their summary, values and
+acknowledgement; below, the dashboard's last 50 messages. The bell in the dashboard's top bar opens it and shows
+how many instances are firing or recovering.
 
 With `repo_url` set in `dashsmith.yml`, each alert also has a **Source** link to the code of its `check`; see
 [Source links](#source-links).
 
 The description is plain text: no markdown, no HTML; a blank line starts a new paragraph.
 
-A firing instance that is not acknowledged has a form: write why, then **Acknowledge**. That posts
+A firing or recovering instance that is not acknowledged has a form: write why, then **Acknowledge**. That posts
 `[ACKED] <title> — <key>` in the thread, with the last summary and a line
 `Acknowledged <date> <time> UTC by <who>: <reason>`, rewrites the thread's first message to it, and stops reminders until the instance is back to normal; `[FIRING]` and
 `[RESOLVED]` always go out. The acknowledgement belongs to that episode only: the next time the instance fires it
@@ -198,8 +283,10 @@ repo_ref: main          # optional; default main
 repo_dir: analytics     # optional; dashsmith.yml is analytics/dashsmith.yml in the repository
 ```
 
-`GET /api/dashboards/<folder>/alerts` returns the same as JSON: per alert its `name`, `title`, `description`, `firing` count,
-`error` and `instances`.
+`GET /api/dashboards/<folder>/alerts` returns the same as JSON: per alert its `name`, `title`, `description`, `firing` count
+(firing and recovering instances), `error` and `instances`. Each instance has its `state` (`normal`, `pending`,
+`firing` or `recovering`) and `streak`, the count of a pending or recovering instance (0 otherwise), with
+`pending_since` while pending.
 
 ## Errors
 
@@ -207,8 +294,8 @@ An evaluation that can't decide is an **error**: an input, or a dataset it is bu
 or has no rows yet; `check` raised; or it returned something other than a list of items with a `key` and a
 `summary`. Then:
 
-- instance states stay as they are: nothing resolves because data is missing, and reminders of firing instances
-  continue;
+- instance states stay as they are: nothing resolves because data is missing, the counts of pending and
+  recovering instances neither advance nor reset, and reminders of firing instances continue;
 - one `[ERROR]` message goes out when the alert enters error, and one `[ERROR CLEARED]` when an evaluation
   succeeds again; repeated errors send nothing more;
 - the alerts page shows the error under the alert, and the log has the traceback.
@@ -377,7 +464,9 @@ dashsmith validate --run cloud-costs  # also runs the queries and transforms, th
 ```
 
 `--run` evaluates each alert on the rows it just computed, as a first evaluation, and prints how many instances
-fire and the messages it would send. It sends nothing, writes nothing and needs no notifier credentials.
+fire and the messages it would send. With `fire_after` above 1 it prints each breaching instance as
+`pending (1 of F)`, then evaluates the same rows until they fire and prints the `[FIRING]` messages that would
+go out on the Fth scheduled refresh in a row. It sends nothing, writes nothing and needs no notifier credentials.
 
 ## The contract
 
@@ -397,14 +486,17 @@ when to send what, and how an episode reads in Slack, are the same everywhere.
 
 Alert state is kept in files next to the cached results, under `<cache_dir>/_alerts/<folder>/`:
 
-- `<alert>.json`: each instance's state, when it started firing, its last summary and values, the message
+- `<alert>.json`: each instance's state, its pending or recovering count, when it started firing, its last
+  summary and values, the message
   references of its thread, its acknowledgement and any message still to deliver; and the alert's last
   evaluation and error.
 - `events.jsonl`: every message sent and every acknowledgement, the page's history.
 
 Mount `cache_dir` on a volume (the image's `/data`) so state survives a restart. Losing it loses the open
 episodes: each instance still firing sends a fresh `[FIRING]` in a new thread on its next evaluation, and the
-acknowledgements and history are gone.
+acknowledgements and history are gone. Counts of pending and recovering instances are lost too: an instance
+still breaching starts again from pending. A state file written by a dashsmith without `fire_after` loads as it
+is, every instance with a count of 0.
 
 An alert removed from the project leaves its file in place; `serve` logs a warning at start-up naming its open
 episodes and sends nothing for them.
