@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from dashsmith.access import Access, AccessError, load_access
+from dashsmith.agents import AgentConfigError, agent_type
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import MemoryStateStore
 from dashsmith.alerting.lifecycle import FIRING, PENDING
@@ -95,6 +96,17 @@ def alert_problems(settings: Settings, dashboards: dict[str, Dashboard]) -> list
         if extra:
             problems.append(f"notifier '{name}' needs the {extra} extra: pip install \"dashsmith[{extra}]\"")
     return problems
+
+
+def agent_problems(settings: Settings) -> list[str]:
+    """An `agent:` block of an unknown type or whose harness package is not installed."""
+    if settings.agent is None:
+        return []
+    try:
+        agent_type(settings.agent)
+    except AgentConfigError as exc:
+        return [str(exc)]
+    return []
 
 
 def _filter_types(dashboard: Dashboard) -> dict[str, tuple[ValueType, bool]]:
@@ -598,6 +610,7 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
     ]
     problems += row_filter_problems(access, dashboards, store_config, not slugs)
     problems += alert_problems(settings, dashboards)
+    problems += agent_problems(settings)
     for p in problems:
         print(p, file=sys.stderr)
     ok = not problems
