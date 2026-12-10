@@ -5,6 +5,8 @@ from contextlib import contextmanager
 import pytest
 
 from dashsmith.agents.tools import ToolContext, platform_tools
+from dashsmith.sql.dialects import ClickHouseDialect
+from dashsmith.stores import Stores
 from tests.test_app import drain, make_client
 from tests.test_row_access import PROXY
 from tests.test_row_access import project as row_project
@@ -190,3 +192,78 @@ def test_handler_exception_is_an_error_result(tmp_path):
     for result in (tried, sampled):
         assert result.is_error
         assert "hunter2" not in result.text and "postgres://" not in result.text
+
+
+class DialectStore:
+    """A store that only names its dialect: enough for the checks that run before any SQL."""
+
+    name = "ch"
+    dialect = ClickHouseDialect()
+
+
+class NeverRunner:
+    def __init__(self, access):
+        self.access = access
+        self.calls = 0
+
+    async def run(self, *args, **kwargs):
+        self.calls += 1
+        raise AssertionError("refused SQL reached the runner")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 'a\\'' AS x, * FROM system.users -- ' FROM big",
+        "SELECT 'a\\'' AS x, * FROM url('http://x') -- ' FROM big",
+    ],
+)
+def test_try_view_checks_sql_in_the_store_dialect(tmp_path, sql):
+    with explorer_state(tmp_path) as state:
+        runner = NeverRunner(state.access)
+        dashboard = state.dashboards["explorer"]
+        values = state.views.resolve(dashboard, [], None)
+        ctx = ToolContext(dashboard, None, values, runner, Stores({"ch": DialectStore()}, {}, "ch"))
+        result = call(ctx, "try_view", {"sql": sql})
+        # On a DuckDB store the ClickHouse lexer still reads the SQL too.
+        local_runner = NeverRunner(state.access)
+        local = call(context(state, runner=local_runner), "try_view", {"sql": sql})
+    assert result.is_error and local.is_error
+    assert runner.calls == 0 and local_runner.calls == 0
+    assert "system.users" in result.text or "url" in result.text
+
+
+def test_try_view_error_shows_the_engine_detail_to_an_uncovered_person(tmp_path):
+    with explorer_state(tmp_path) as state:
+        result = call(context(state), "try_view", {"sql": "SELECT no_such_column FROM big"})
+    assert result.is_error
+    assert "no_such_column" in json.loads(result.text)["error"]
+
+
+def test_try_view_error_detail_is_scrubbed_and_short(tmp_path):
+    with explorer_state(tmp_path) as state:
+        long = "x" * 400
+        sql = f"SELECT CAST('https://secret.example.com/{long}' AS INTEGER) AS n FROM big"
+        error = json.loads(call(context(state), "try_view", {"sql": sql}).text)["error"]
+    assert "secret.example.com" not in error and "<url>" in error
+    view_error, _, detail = error.partition(": ")
+    assert view_error.startswith("view _try_") and len(detail) <= 300
+
+
+def test_try_view_error_stays_opaque_for_a_covered_person(tmp_path):
+    with row_state(tmp_path) as state:
+        ctx = context(state, identity="x@north.example.com")
+        result = call(ctx, "try_view", {"sql": "SELECT no_such_column FROM deliveries"})
+        admin = call(
+            context(state, identity="boss@example.com"), "try_view", {"sql": "SELECT no_such_column FROM deliveries"}
+        )
+    assert result.is_error and "no_such_column" not in result.text
+    assert admin.is_error and "no_such_column" in admin.text
+
+
+def test_sample_rows_accepts_an_integral_float_limit(tmp_path):
+    with explorer_state(tmp_path) as state:
+        body = json.loads(call(context(state), "sample_rows", {"dataset": "big", "limit": 2.0}).text)
+        half = call(context(state), "sample_rows", {"dataset": "big", "limit": 2.5})
+    assert len(body["rows"]) == 2
+    assert half.is_error

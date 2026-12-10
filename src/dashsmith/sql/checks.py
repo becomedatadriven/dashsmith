@@ -70,6 +70,36 @@ TABLE_FUNCTIONS: dict[str, frozenset[str]] = {
     "bigquery": frozenset({"external_query", "external_table", "read_gcs"}),
 }
 
+#: Lower-case functions that run SQL given as a string, or read files, settings or other databases, by dialect name:
+#: (exact names, name prefixes). View SQL may call none of them anywhere, schema-qualified or not.
+QUERY_ESCAPES: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
+    "postgres": (
+        frozenset(
+            {
+                "query_to_xml",
+                "query_to_xml_and_xmlschema",
+                "query_to_xmlschema",
+                "table_to_xml",
+                "table_to_xml_and_xmlschema",
+                "table_to_xmlschema",
+                "cursor_to_xml",
+                "cursor_to_xmlschema",
+                "pg_read_file",
+                "pg_read_binary_file",
+                "pg_ls_dir",
+                "pg_stat_file",
+                "lo_import",
+                "lo_export",
+                "lo_get",
+                "lo_open",
+                "current_setting",
+                "set_config",
+            }
+        ),
+        ("schema_to_xml", "database_to_xml", "dblink"),
+    ),
+}
+
 _FROM_ENDS = frozenset(
     "SELECT WHERE GROUP HAVING ORDER LIMIT OFFSET UNION INTERSECT EXCEPT WINDOW QUALIFY SETTINGS FORMAT "
     "PREWHERE FETCH FOR".split()
@@ -406,7 +436,8 @@ def source_sql_problem(sql: str, dialect: str) -> str | None:
 
 def view_sql_problem(sql: str, datasets: set[str], dialect: Dialect | None = None) -> str | None:
     """Why `sql` may not run as a view over `datasets`, or None: it is one read-only SELECT statement, and every
-    table it reads is a dataset, by name and without a schema, or a CTE it declares; it calls no table function."""
+    table it reads is a dataset, by name and without a schema, or a CTE it declares; it calls no table function, nor
+    any of the dialect's QUERY_ESCAPES."""
     code = _code(sql, dialect)
     if not _starts_select(code) or statement_count(sql, dialect) != 1:
         return "view SQL must be one SELECT statement"
@@ -425,4 +456,18 @@ def view_sql_problem(sql: str, datasets: set[str], dialect: Dialect | None = Non
             return f"view names {ref.name}; views read datasets by name, with no schema"
         if not ref.cte and ref.name.lower() not in allowed:
             return f"view reads {ref.name}, which is not a dataset of this dashboard"
+    if dialect is not None and (escaping := _query_escape(code, dialect.name)) is not None:
+        return f"view calls {escaping}, which reads outside the query"
+    return None
+
+
+def _query_escape(code: list[Token], dialect: str) -> str | None:
+    """The first function of QUERY_ESCAPES[dialect] that `code` calls, or None."""
+    exact, prefixes = QUERY_ESCAPES.get(dialect, (frozenset(), ()))
+    for i, token in enumerate(code[:-1]):
+        if not (_is_name(token) and _punct(code[i + 1], "(")):
+            continue
+        name = _part(token).lower()
+        if name in exact or name.startswith(prefixes):
+            return _part(token)
     return None

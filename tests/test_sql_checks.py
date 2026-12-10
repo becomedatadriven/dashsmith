@@ -1,5 +1,7 @@
+import pytest
+
 from dashsmith.sql.checks import source_sql_problem, view_sql_problem
-from dashsmith.sql.dialects import ClickHouseDialect
+from dashsmith.sql.dialects import ClickHouseDialect, PostgresDialect
 
 
 def test_source_sql_accepts_one_select():
@@ -251,3 +253,43 @@ def test_clickhouse_array_function_is_an_expression():
     assert source_sql_problem("SELECT ARRAY(SELECT 1)", "postgres") is None
     assert "orders" in view_sql_problem("SELECT ARRAY(SELECT k FROM orders)", ds)
     assert "subquery that is not a SELECT" in view_sql_problem("SELECT ARRAY((DESC orders))", ds)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "query_to_xml('select * from ' || 'explorer' || '__deliveries', true, false, '')",
+        "QUERY_TO_XML('select 1', true, false, '')",
+        "pg_catalog.query_to_xml('select 1', true, false, '')",
+        "pg_catalog.\"query_to_xml\"('select 1', true, false, '')",
+        "query_to_xml_and_xmlschema('select 1', true, false, '')",
+        "table_to_xml('t', true, false, '')",
+        "cursor_to_xml('c', 1, true, false, '')",
+        "schema_to_xml('public', true, false, '')",
+        "Schema_To_XmlSchema('public', true, false, '')",
+        "database_to_xml(true, false, '')",
+        "database_to_xml_and_xmlschema(true, false, '')",
+        "dblink('c', 'q')",
+        "dblink_exec('c', 'q')",
+        "pg_read_file('/etc/passwd')",
+        "pg_read_binary_file('/etc/passwd')",
+        "pg_ls_dir('.')",
+        "pg_stat_file('x')",
+        "lo_import('/x')",
+        "lo_export(1, '/x')",
+        "lo_get(1)",
+        "lo_open(1, 1)",
+        "current_setting('x')",
+        "set_config('x', 'y', true)",
+    ],
+)
+def test_view_sql_refuses_postgres_functions_that_read_outside_the_query(call):
+    sql = f"SELECT {call} AS x FROM big"
+    problem = view_sql_problem(sql, {"big"}, PostgresDialect())
+    assert problem is not None and "outside the query" in problem
+
+
+def test_view_sql_allows_lookalike_postgres_names_and_other_dialects():
+    assert view_sql_problem("SELECT lo_gettext, query_to_xmlish(a) FROM big", {"big"}, PostgresDialect()) is None
+    assert view_sql_problem("SELECT current_setting FROM big", {"big"}, PostgresDialect()) is None
+    assert view_sql_problem("SELECT current_setting('x') FROM big", {"big"}) is None

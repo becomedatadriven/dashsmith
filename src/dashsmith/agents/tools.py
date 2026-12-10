@@ -2,8 +2,10 @@
 
 Every row an agent sees comes through the dashboard's ViewRunner, as a view, so row filters, the read-only store
 settings, the row cap and the refusal of stored-table names hold for it as they do for the page. Names the model
-sends are checked against the dashboard's datasets before any SQL is built. A handler never raises: a failure is a
-ToolResult with `is_error`, whose text names no table, value or credential beyond what a view's error would.
+sends are checked against the dashboard's datasets before any SQL is built, and SQL the model writes is checked in
+the dialect of the store it would run on and in every lexer of LEXERS. A handler never raises: a failure is a
+ToolResult with `is_error`. A person no row filter covers also gets the engine's error text, without URLs and cut to
+DETAIL_MAX characters; anyone else gets the view's opaque error, as the page does.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import re
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -20,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 from dashsmith.agents.base import Tool, ToolResult
 from dashsmith.registry import View
 from dashsmith.sql.checks import view_sql_problem
+from dashsmith.sql.compose import LEXERS
+from dashsmith.views import ViewError, view_store
 
 if TYPE_CHECKING:
     from dashsmith.filters import FilterValues
@@ -33,6 +38,9 @@ SAMPLE_MAX = 50
 SAMPLE_DEFAULT = 20
 TRY_MAX = 1000
 TRY_DEFAULT = 200
+#: The most characters of an engine error an uncovered person's error result carries.
+DETAIL_MAX = 300
+_URL = re.compile(r"https?://\S+")
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,8 @@ def _count(args: dict[str, Any], key: str, default: int, most: int) -> int:
     value = args.get(key, default)
     if value is None:
         return default
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, bool) or not isinstance(value, int):
         raise _Refused(f"{key} must be an integer from 1 to {most}")
     return max(1, min(value, most))
@@ -79,21 +89,42 @@ def _guarded(name: str, run: Callable[[dict[str, Any]], Awaitable[ToolResult]]):
     return handler
 
 
-def _rows_text(result: ViewResult, cap: int) -> ToolResult:
-    """The view's rows, at most `cap` of them, as JSON with `truncated` and the error when there is one."""
+def _rows_text(result: ViewResult, cap: int, detail: bool) -> ToolResult:
+    """The view's rows, at most `cap` of them, as JSON with `truncated` and the error when there is one. With
+    `detail`, the error carries the engine's own text behind it, URLs replaced and cut to DETAIL_MAX characters."""
     rows = result.rows[:cap]
     truncated = result.truncated or len(result.rows) > cap
-    body = {"rows": rows, "truncated": truncated, "error": result.error}
+    error = result.error
+    if error is not None and detail and result.detail:
+        error = f"{error}: {_URL.sub('<url>', result.detail)[:DETAIL_MAX]}"
+    body = {"rows": rows, "truncated": truncated, "error": error}
     if result.pending:
         body["pending"] = True
     return ToolResult(_json(body), is_error=result.error is not None)
 
 
-async def _run_sql(ctx: ToolContext, name: str, sql: str, max_rows: int) -> ViewResult:
-    """`sql` run through the runner as the view `name` of a copy of the dashboard, bound to the context's values."""
+async def _run_sql(ctx: ToolContext, name: str, sql: str, max_rows: int, cap: int) -> ToolResult:
+    """`sql` run through the runner as the view `name` of a copy of the dashboard, bound to the context's values, as
+    the rows text of at most `cap` rows."""
     view = View(name=name, sql=sql, max_rows=max_rows)
     dashboard = dataclasses.replace(ctx.dashboard, views={**ctx.dashboard.views, name: view})
-    return await ctx.runner.run(dashboard, name, ctx.values, ctx.identity)
+    result = await ctx.runner.run(dashboard, name, ctx.values, ctx.identity)
+    return _rows_text(result, cap, detail=not ctx.runner.access.row_restricted(ctx.identity))
+
+
+def _sql_problem(ctx: ToolContext, sql: str) -> str | None:
+    """Why the model's `sql` may not run as a view of the dashboard: checked in the dialect of the store it would run
+    on, then in every lexer of LEXERS, so a quote or comment one engine reads differently hides no table."""
+    datasets = set(ctx.dashboard.datasets)
+    try:
+        store, _ = view_store(ctx.stores, ctx.dashboard, View(name="_try", sql=sql))
+    except ViewError as exc:
+        return str(exc)
+    for dialect in (store.dialect, *LEXERS):
+        problem = view_sql_problem(sql, datasets, dialect)
+        if problem is not None:
+            return problem
+    return None
 
 
 def _describe(ctx: ToolContext) -> dict[str, Any]:
@@ -159,19 +190,19 @@ def platform_tools(ctx: ToolContext) -> tuple[Tool, ...]:
         quoted = ctx.stores.of(ctx.dashboard.slug, dataset).dialect.quote(dataset)
         sql = f"SELECT * FROM {quoted} LIMIT {limit}"
         name = f"_sample_{hashlib.sha256(sql.encode()).hexdigest()[:12]}"
-        return _rows_text(await _run_sql(ctx, name, sql, limit), limit)
+        return await _run_sql(ctx, name, sql, limit, limit)
 
     async def try_view(args: dict[str, Any]) -> ToolResult:
         sql = args.get("sql")
         if not isinstance(sql, str) or not sql.strip():
             raise _Refused("sql must be the text of one SELECT statement")
         max_rows = _count(args, "max_rows", TRY_DEFAULT, TRY_MAX)
-        problem = view_sql_problem(sql, set(ctx.dashboard.datasets))
+        problem = _sql_problem(ctx, sql)
         if problem is not None:
             raise _Refused(problem)
         name = f"_try_{hashlib.sha256(sql.encode()).hexdigest()[:12]}"
         # The view always runs with the largest cap, so a cached result serves every max_rows.
-        return _rows_text(await _run_sql(ctx, name, sql, TRY_MAX), max_rows)
+        return await _run_sql(ctx, name, sql, TRY_MAX, max_rows)
 
     async def filter_values(args: dict[str, Any]) -> ToolResult:
         values = ctx.values
