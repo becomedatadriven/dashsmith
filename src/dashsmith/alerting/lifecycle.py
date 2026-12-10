@@ -11,7 +11,8 @@ Each evaluation of an instance is an `Observation`; `plan` turns the previous
 `InstanceState` and an observation into a `Transition` (or None when there is
 nothing to write and nothing to send).
 
-Transition table (`prev` None counts as normal):
+Transition table (`prev` None counts as normal), with `fire_after` F and
+`resolve_after` R at their default of 1:
 
     prev     fired  action   ack on episode  ->  new      message
     normal   yes    deliver  -                   firing   FIRE, firing_since = now
@@ -27,13 +28,35 @@ Transition table (`prev` None counts as normal):
     firing   no     -        -                   normal   RESOLVED, keeps ack and refs
     normal   no     -        -                   normal   nothing
 
+With F or R above 1, `streak` counts consecutive observations in the current
+direction, and two more states hold an instance on its way:
+
+    prev        fired  condition          ->  new         message
+    normal      yes    F > 1                  pending     nothing, streak 1, pending_since = now
+    pending     yes    streak + 1 < F         pending     nothing, streak + 1
+    pending     yes    streak + 1 >= F        firing      FIRE, firing_since = now
+    pending     no     -                      normal      nothing
+    firing      no     R > 1                  recovering  nothing, streak 1
+    recovering  no     streak + 1 < R         recovering  nothing, streak + 1
+    recovering  no     streak + 1 >= R        normal      RESOLVED, keeps ack and refs
+    recovering  yes    -                      firing      nothing, streak 0, same episode
+
+A pending instance is not in an episode: it has no thread and no ack. A
+recovering one is: its ack holds, and it gets no reminders. `hold` treats
+pending like normal and recovering like firing.
+
+An observation with `counts=False` moves no streak: it does not start, advance
+or end pending or recovering. It still fires when F is 1 and resolves when R is
+1, so with the defaults every observation behaves the same.
+
 While firing, a changed payload with no message is returned as a Transition
-with `notify=None` so the caller can persist it silently.
+with `notify=None` so the caller can persist it silently. So is the payload of
+a breaching observation while pending, which is kept to show what breaches.
 
 Ack rule: an `Ack` belongs to one episode, identified by the `firing_since` it
 was given for. It holds reminders only; FIRE and RESOLVED are always sent. A
 resolve ends the episode, and the next FIRE starts with no ack.
-`acknowledge` raises `NotFiring` unless the instance is firing.
+`acknowledge` raises `NotFiring` unless the instance is firing or recovering.
 
 Delivery rule, followed by every caller: send first, persist after. The new
 state is written only when every pending notifier accepted the message (or
@@ -62,6 +85,10 @@ InstanceKey = tuple[str, str, str]
 NORMAL = "normal"
 HELD = "held"
 FIRING = "firing"
+PENDING = "pending"
+RECOVERING = "recovering"
+# The states of an instance in an episode: it has fired and not resolved yet.
+EPISODE_STATES = frozenset({FIRING, RECOVERING})
 
 DELIVER = "deliver"
 HOLD = "hold"
@@ -88,7 +115,7 @@ class Ack:
     reason: str
 
     def covers(self, state: InstanceState) -> bool:
-        return state.state == FIRING and state.firing_since == self.episode
+        return state.state in EPISODE_STATES and state.firing_since == self.episode
 
     def to_dict(self) -> dict:
         return {
@@ -116,6 +143,11 @@ class InstanceState:
     last_payload: dict = field(default_factory=dict)
     refs: dict[str, dict] = field(default_factory=dict)
     ack: Ack | None = None
+    # Consecutive observations in the current direction: breaching while pending, clear while recovering; 0 in
+    # any other state.
+    streak: int = 0
+    # The first observation of the current pending run; None unless pending.
+    pending_since: datetime | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -125,6 +157,8 @@ class InstanceState:
             "last_payload": self.last_payload,
             "refs": self.refs,
             "ack": self.ack.to_dict() if self.ack else None,
+            "streak": self.streak,
+            "pending_since": _dt(self.pending_since),
         }
 
     @classmethod
@@ -136,6 +170,8 @@ class InstanceState:
             last_payload=d.get("last_payload") or {},
             refs=d.get("refs") or {},
             ack=Ack.from_dict(d["ack"]) if d.get("ack") else None,
+            streak=int(d.get("streak") or 0),
+            pending_since=_parse_dt(d.get("pending_since")),
         )
 
 
@@ -144,9 +180,11 @@ class Observation:
     fired: bool
     action: str = DELIVER
     payload: dict = field(default_factory=dict)
+    # False for an observation that moves no streak (see the module docstring).
+    counts: bool = True
 
     def to_dict(self) -> dict:
-        return {"fired": self.fired, "action": self.action, "payload": self.payload}
+        return {"fired": self.fired, "action": self.action, "payload": self.payload, "counts": self.counts}
 
     @classmethod
     def from_dict(cls, d: dict) -> Observation:
@@ -154,6 +192,7 @@ class Observation:
             fired=d["fired"],
             action=d.get("action", DELIVER),
             payload=d.get("payload") or {},
+            counts=d.get("counts", True),
         )
 
 
@@ -162,12 +201,18 @@ class Transition:
     new_state: InstanceState
     notify: str | None
     firing_for: timedelta = timedelta(0)
+    # For FIRE: the breaching observations that led to it, and when the first of them was made. For RESOLVED: the
+    # clear observations that led to it. 0 and None otherwise.
+    evaluations: int = 0
+    breaching_since: datetime | None = None
 
     def to_dict(self) -> dict:
         return {
             "new_state": self.new_state.to_dict(),
             "notify": self.notify,
             "firing_for": self.firing_for.total_seconds(),
+            "evaluations": self.evaluations,
+            "breaching_since": _dt(self.breaching_since),
         }
 
     @classmethod
@@ -176,6 +221,8 @@ class Transition:
             new_state=InstanceState.from_dict(d["new_state"]),
             notify=d.get("notify"),
             firing_for=timedelta(seconds=d.get("firing_for", 0)),
+            evaluations=d.get("evaluations", 0),
+            breaching_since=_parse_dt(d.get("breaching_since")),
         )
 
 
@@ -215,40 +262,71 @@ def plan(
     *,
     now: datetime,
     remind_every: timedelta | None,
+    fire_after: int = 1,
+    resolve_after: int = 1,
 ) -> Transition | None:
     """Decide the transition for one observation. Pure: no I/O."""
     prev = prev or InstanceState()
-    hold = obs.action == HOLD
-
-    if prev.state == NORMAL:
-        if not obs.fired:
-            return None
-        if hold:
-            return Transition(
-                InstanceState(state=HELD, last_notified_at=now, last_payload=obs.payload),
-                HOLD_NOTE,
-            )
-        return _fire(obs, now)
-
+    if prev.state in (NORMAL, PENDING):
+        return _plan_quiet(prev, obs, now, fire_after)
     if prev.state == HELD:
         if not obs.fired:
             return Transition(InstanceState(), None)
-        if hold:
+        if obs.action == HOLD:
             return None
-        return _fire(obs, now)
+        return _fire(obs, now, 1, now)
+    return _plan_episode(prev, obs, now, remind_every, resolve_after)
 
-    # firing
+
+def _plan_quiet(prev: InstanceState, obs: Observation, now: datetime, fire_after: int) -> Transition | None:
+    """An instance outside an episode: normal or pending."""
+    streak = prev.streak if prev.state == PENDING else 0
     if not obs.fired:
-        new = InstanceState(
-            state=NORMAL,
-            firing_since=prev.firing_since,
-            last_notified_at=now,
-            last_payload=prev.last_payload,
-            refs=prev.refs,
-            ack=prev.ack,
+        if prev.state == NORMAL or not obs.counts:
+            return None
+        return Transition(_replace_state(prev, state=NORMAL, streak=0, pending_since=None), None)
+    if obs.action == HOLD:
+        return Transition(
+            InstanceState(state=HELD, last_notified_at=now, last_payload=obs.payload),
+            HOLD_NOTE,
         )
-        return Transition(new, RESOLVED, _firing_for(prev, now))
-    if not hold and reminder_due(prev, now=now, remind_every=remind_every):
+    since = prev.pending_since if prev.state == PENDING and prev.pending_since else now
+    if fire_after <= 1 or (obs.counts and streak + 1 >= fire_after):
+        return _fire(obs, now, streak + 1, since)
+    if not obs.counts:
+        if prev.state == PENDING and obs.payload != prev.last_payload:
+            return Transition(_replace_state(prev, last_payload=obs.payload), None)
+        return None
+    new = _replace_state(prev, state=PENDING, streak=streak + 1, pending_since=since, last_payload=obs.payload)
+    return Transition(new, None)
+
+
+def _plan_episode(
+    prev: InstanceState, obs: Observation, now: datetime, remind_every: timedelta | None, resolve_after: int
+) -> Transition | None:
+    """An instance in an episode: firing or recovering."""
+    streak = prev.streak if prev.state == RECOVERING else 0
+    if not obs.fired:
+        if resolve_after <= 1 or (obs.counts and streak + 1 >= resolve_after):
+            new = InstanceState(
+                state=NORMAL,
+                firing_since=prev.firing_since,
+                last_notified_at=now,
+                last_payload=prev.last_payload,
+                refs=prev.refs,
+                ack=prev.ack,
+            )
+            return Transition(new, RESOLVED, _firing_for(prev, now), evaluations=streak + 1)
+        if not obs.counts:
+            return None
+        return Transition(_replace_state(prev, state=RECOVERING, streak=streak + 1), None)
+    if prev.state == RECOVERING:
+        if obs.counts:
+            return Transition(_replace_state(prev, state=FIRING, streak=0, last_payload=obs.payload), None)
+        if obs.payload != prev.last_payload:
+            return Transition(_replace_state(prev, last_payload=obs.payload), None)
+        return None
+    if obs.action != HOLD and reminder_due(prev, now=now, remind_every=remind_every):
         new = _replace_state(prev, last_notified_at=now, last_payload=obs.payload)
         return Transition(new, REMINDER, _firing_for(prev, now))
     if obs.payload != prev.last_payload:
@@ -260,7 +338,7 @@ def _firing_for(state: InstanceState, now: datetime) -> timedelta:
     return now - state.firing_since if state.firing_since else timedelta(0)
 
 
-def _fire(obs: Observation, now: datetime) -> Transition:
+def _fire(obs: Observation, now: datetime, evaluations: int, breaching_since: datetime) -> Transition:
     return Transition(
         InstanceState(
             state=FIRING,
@@ -269,12 +347,14 @@ def _fire(obs: Observation, now: datetime) -> Transition:
             last_payload=obs.payload,
         ),
         FIRE,
+        evaluations=evaluations,
+        breaching_since=breaching_since,
     )
 
 
-def _replace_state(state: InstanceState, **changes) -> InstanceState:
-    """A copy of `state` with the given fields replaced."""
-    return replace(state, **changes)
+def _replace_state(current: InstanceState, **changes) -> InstanceState:
+    """A copy of `current` with the given fields replaced."""
+    return replace(current, **changes)
 
 
 class NotFiring(Exception):
@@ -282,8 +362,8 @@ class NotFiring(Exception):
 
 
 def acknowledge(state: InstanceState, *, at: datetime, by: str, reason: str) -> InstanceState:
-    """Ack the current episode. Raises `NotFiring` unless the instance is firing."""
-    if state.state != FIRING or state.firing_since is None:
+    """Ack the current episode. Raises `NotFiring` unless the instance is firing or recovering."""
+    if state.state not in EPISODE_STATES or state.firing_since is None:
         raise NotFiring("instance is not firing")
     return _replace_state(state, ack=Ack(episode=state.firing_since, at=at, by=by, reason=reason))
 

@@ -10,18 +10,28 @@ import re
 import sys
 import time
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from dashsmith.access import Access, AccessError, load_access
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import MemoryStateStore
-from dashsmith.alerting.lifecycle import FIRING
+from dashsmith.alerting.lifecycle import FIRING, PENDING
 from dashsmith.config import Settings
 from dashsmith.filters import resolve, value_type
 from dashsmith.notifiers import Message, Notifier, NotifierConfigError, available
-from dashsmith.registry import VIEW_REF, Dashboard, DashboardError, View, dashboard_spaces, load_all, load_spaces
+from dashsmith.refresher import alert_cadence
+from dashsmith.registry import (
+    VIEW_REF,
+    Alert,
+    Dashboard,
+    DashboardError,
+    View,
+    dashboard_spaces,
+    load_all,
+    load_spaces,
+)
 from dashsmith.sources import QueryError, Source, SourceConfigError, build_sources
 from dashsmith.sources import available as source_classes
 from dashsmith.sql.compose import dataset_refs
@@ -318,7 +328,9 @@ class CapturingNotifier(Notifier):
 
 def run_alerts(dashboard: Dashboard, stores: Stores, public_url: str) -> bool:
     """Evaluate each alert on the rows this run stored, with in-memory state and capturing notifiers; prints how many
-    instances fire and the text of each message a first evaluation sends. False when an alert is in error."""
+    instances fire and the text of each message a first evaluation sends. For an alert with fire_after above 1, a
+    first evaluation leaves the breaching instances pending: it prints them, then evaluates the same rows until
+    they fire and prints the messages that sends. False when an alert is in error."""
     ok = True
     for alert in dashboard.alerts.values():
         sent: list[tuple[str, Message]] = []
@@ -331,13 +343,53 @@ def run_alerts(dashboard: Dashboard, stores: Stores, public_url: str) -> bool:
             print(f"  alert {alert.name}: error: {error}")
             ok = False
         else:
-            firing = [s for s in states.load_all(dashboard.slug, alert.name).values() if s.state == FIRING]
-            print(f"  alert {alert.name}: {len(firing)} firing")
+            instances = states.load_all(dashboard.slug, alert.name)
+            firing = [s for s in instances.values() if s.state == FIRING]
+            pending = {key: s for (_, _, key), s in instances.items() if s.state == PENDING}
+            line = f"  alert {alert.name}: {len(firing)} firing"
+            print(line + (f", {len(pending)} pending" if pending else ""))
+            for key, state in sorted(pending.items()):
+                print(f"    {key}: pending ({state.streak} of {alert.fire_after})")
+            for _ in range(alert.fire_after - 1 if pending else 0):
+                engine.evaluate(dashboard, alert)
         first = alert.notify[0]
         for name, message in sent:
             if name == first:
                 print("\n".join("    " + line for line in message.text().splitlines()))
     return ok
+
+
+def duration_text(delta: timedelta) -> str:
+    """About how long `delta` is, in the largest whole unit: days, hours or minutes."""
+    if delta >= timedelta(days=1):
+        unit, size = "day", timedelta(days=1)
+    elif delta >= timedelta(hours=1):
+        unit, size = "hour", timedelta(hours=1)
+    else:
+        unit, size = "minute", timedelta(minutes=1)
+    amount = max(1, round(delta / size))
+    return f"{amount} {unit}" + ("s" if amount != 1 else "")
+
+
+def alert_counts_text(dashboard: Dashboard, alert: Alert, at: datetime) -> str | None:
+    """What an alert's fire_after and resolve_after above 1 mean in time, from the crons that lead to its
+    evaluation; None when both are 1."""
+    if alert.fire_after == 1 and alert.resolve_after == 1:
+        return None
+    cadence = alert_cadence(dashboard, alert, at)
+
+    def about(count: int, what: str) -> str:
+        return f" (about {duration_text(cadence * (count - 1))} {what})" if cadence else ""
+
+    parts = []
+    if alert.fire_after > 1:
+        parts.append(
+            f"fires after {alert.fire_after} scheduled refreshes in a row{about(alert.fire_after, 'of breaching')}"
+        )
+    if alert.resolve_after > 1:
+        unit = "" if parts else " scheduled refreshes in a row"
+        parts.append(f"resolves after {alert.resolve_after}{unit}{about(alert.resolve_after, 'clear')}")
+    return f"  alert {alert.name}: " + "; ".join(parts)
 
 
 class ValidationStore(Store):
@@ -570,6 +622,10 @@ def validate(settings: Settings, slugs: list[str], run: bool = False) -> int:
         for d in dashboards.values():
             alerts = f", {len(d.alerts)} alerts" if d.alerts else ""
             print(f"{d.slug}: {len(d.datasets)} datasets{alerts}, refresh '{d.refresh}' {d.timezone}")
+            for alert in d.alerts.values():
+                counts = alert_counts_text(d, alert, datetime.now(UTC))
+                if counts:
+                    print(counts)
             if stores is not None and runner is not None:
                 results: dict[str, list[dict]] = {}
                 ok = run_dashboard(d, sources, stores, results, access.required_columns(dashboards)) and ok

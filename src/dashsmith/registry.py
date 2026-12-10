@@ -39,7 +39,9 @@ DEFAULT_MAX_PER_MINUTE = 10
 VIEW_REF = re.compile(r"""dash\.view\(\s*['"]([A-Za-z0-9_]+)['"]""")
 # Staging tables are named <stored table>__staging, so no dataset name may end in it.
 STAGING_SUFFIX = "__staging"
-ALERT_KEYS = {"notify", "owners", "remind_every", "description"}
+ALERT_KEYS = {"notify", "owners", "remind_every", "description", "fire_after", "resolve_after"}
+# The largest fire_after and resolve_after.
+MAX_ALERT_COUNT = 100
 DEFAULT_REMIND_EVERY = "24h"
 SPACE_KEYS = {"title", "description", "order"}
 DEFAULT_STALE_AFTER_HOURS = 30
@@ -109,6 +111,11 @@ class Alert:
     # What the alert checks and when it fires, for people who don't read the code: `description` in
     # dashboard.yml, else the docstring of alerts/<name>.py; "" with neither. Blank lines separate paragraphs.
     description: str = ""
+    # Consecutive scheduled evaluations an instance must breach before [FIRING], and be clear before [RESOLVED].
+    fire_after: int = 1
+    resolve_after: int = 1
+    # True when `check` declares a keyword-only `firing`: the keys of the instances firing or recovering.
+    takes_firing: bool = False
 
 
 @dataclass(frozen=True)
@@ -252,6 +259,8 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
     description = entry.get("description")
     if description is not None and (not isinstance(description, str) or not description.strip()):
         raise DashboardError(f"{slug}: description of alert {name} must be a non-empty string")
+    fire_after = _alert_count(slug, name, entry, "fire_after")
+    resolve_after = _alert_count(slug, name, entry, "resolve_after")
 
     module = _import(slug, path, "dashsmith_alerts_" + slug.replace("-", "_"))
     inputs = _inputs(module)
@@ -272,9 +281,9 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
     elif not isinstance(title, str) or not title.strip():
         raise DashboardError(f"{slug}: TITLE in {where} must be a non-empty string")
     try:
-        now = inspect.signature(check).parameters.get("now")
+        parameters = inspect.signature(check).parameters
     except (TypeError, ValueError):
-        now = None
+        parameters = {}
     source_file, source_line = _source(check, path)
     if description is None:
         # The module's docstring, never check's: that one is for whoever maintains the code.
@@ -284,14 +293,35 @@ def load_alert(slug: str, path: Path, entry: object, datasets: dict[str, Dataset
         title=title.strip(),
         inputs=inputs,
         check=check,
-        takes_now=now is not None and now.kind is inspect.Parameter.KEYWORD_ONLY,
+        takes_now=_keyword_only(parameters, "now"),
         notify=tuple(n.strip() for n in notify),
         owners=tuple(o.strip() for o in owners),
         remind_every=remind_every,
         source_file=source_file,
         source_line=source_line,
         description=inspect.cleandoc(description).strip(),
+        fire_after=fire_after,
+        resolve_after=resolve_after,
+        takes_firing=_keyword_only(parameters, "firing"),
     )
+
+
+def _keyword_only(parameters, name: str) -> bool:
+    parameter = parameters.get(name)
+    return parameter is not None and parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def _alert_count(slug: str, name: str, entry: dict, key: str) -> int:
+    """`fire_after` or `resolve_after` of an alert entry: a count of evaluations, 1 when absent."""
+    if key not in entry:
+        return 1
+    value = entry[key]
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ALERT_COUNT:
+        raise DashboardError(
+            f"{slug}: {key} of alert {name} counts scheduled refreshes of its inputs: a whole number from 1 to "
+            f"{MAX_ALERT_COUNT}, not {value!r} (a duration such as 30m is not accepted)"
+        )
+    return value
 
 
 def _source(func: Callable, fallback: Path) -> tuple[Path, int | None]:

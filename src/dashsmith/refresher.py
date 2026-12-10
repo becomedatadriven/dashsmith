@@ -1,8 +1,10 @@
 """Runs each dataset on its cron schedule, one at a time, and stores the results.
 
 A query runs on its data source; a Python transform runs here on the stored rows of its inputs, after them.
-After a pass, the alerts that read a dataset of the pass are evaluated; every scheduler tick lets the alert
-engine retry deliveries and send due reminders. With the scheduler on, once the start-up refresh is done, the
+After a pass, the alerts that read a dataset of the pass are evaluated; the evaluation counts toward an alert's
+fire_after and resolve_after only when one of its inputs ran for a scheduled refresh (queued by the scheduler,
+not by "Refresh now" or the start-up refresh). Every scheduler tick lets the alert engine retry deliveries and
+send due reminders. With the scheduler on, once the start-up refresh is done, the
 alerts never evaluated before are evaluated on the stored rows.
 """
 
@@ -13,13 +15,13 @@ import logging
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 
-from dashsmith.registry import Alert, Dashboard
+from dashsmith.registry import Alert, Dashboard, Dataset
 from dashsmith.sources import QueryError, Source
 from dashsmith.stores import StoreError, Stores
 from dashsmith.stores.values import normalise_rows
@@ -28,6 +30,10 @@ if TYPE_CHECKING:
     from dashsmith.alerting.engine import AlertEngine
 
 log = logging.getLogger("dashsmith.refresher")
+
+
+# The `enqueue` reason of the scheduler's refreshes: the only ones that count toward fire_after and resolve_after.
+SCHEDULE = "schedule"
 
 
 def now_utc() -> datetime:
@@ -44,11 +50,10 @@ def next_fire(cron: str, at: datetime, timezone: str = "UTC") -> datetime:
     return croniter(cron, at.astimezone(ZoneInfo(timezone))).get_next(datetime).astimezone(UTC)
 
 
-def alert_due(dashboard: Dashboard, alert: Alert, at: datetime) -> datetime | None:
-    """The latest fire, at or before `at`, of the crons that lead to the alert's evaluation: those of its inputs
-    and of every dataset they are built from, since a refresh of one runs the transforms that read it and then
-    the alert. None when none of those crons has a fire at or before `at`."""
-    fires = []
+def alert_datasets(dashboard: Dashboard, alert: Alert) -> list[Dataset]:
+    """The datasets whose refresh leads to the alert's evaluation: its inputs and every dataset they are built
+    from, since a refresh of one runs the transforms that read it and then the alert."""
+    out = []
     seen: set[str] = set()
     todo = list(alert.inputs)
     while todo:
@@ -58,11 +63,37 @@ def alert_due(dashboard: Dashboard, alert: Alert, at: datetime) -> datetime | No
             continue
         seen.add(name)
         todo.extend(dataset.inputs)
+        out.append(dataset)
+    return out
+
+
+def alert_due(dashboard: Dashboard, alert: Alert, at: datetime) -> datetime | None:
+    """The latest fire, at or before `at`, of the crons that lead to the alert's evaluation (`alert_datasets`).
+    None when none of those crons has a fire at or before `at`."""
+    fires = []
+    for dataset in alert_datasets(dashboard, alert):
         try:
             fires.append(previous_fire(dataset.refresh, at, dataset.timezone))
         except CroniterBadDateError:
             continue
     return max(fires, default=None)
+
+
+def alert_cadence(dashboard: Dashboard, alert: Alert, at: datetime, fires: int = 50) -> timedelta | None:
+    """The typical time between two scheduled evaluations of the alert: the median gap between the next `fires`
+    fires, after `at`, of the crons that lead to its evaluation. None when they have fewer than two."""
+    times: set[datetime] = set()
+    for dataset in alert_datasets(dashboard, alert):
+        current = at
+        for _ in range(fires):
+            try:
+                current = next_fire(dataset.refresh, current, dataset.timezone)
+            except CroniterBadDateError:
+                break
+            times.add(current)
+    ordered = sorted(times)[:fires]
+    gaps = sorted(b - a for a, b in zip(ordered, ordered[1:], strict=False))
+    return gaps[len(gaps) // 2] if gaps else None
 
 
 class Refresher:
@@ -83,6 +114,8 @@ class Refresher:
         self.running: tuple[str, str] | None = None
         # Datasets waiting to run, per dashboard; the queue holds each dashboard at most once.
         self._pending: dict[str, set[str]] = {}
+        # The datasets among them that the scheduler queued, per dashboard.
+        self._scheduled: dict[str, set[str]] = {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._next: dict[tuple[str, str], datetime] = {}
         #: True once `first_evaluations` has evaluated the alerts never evaluated before.
@@ -151,6 +184,8 @@ class Refresher:
     def enqueue(self, slug: str, datasets: list[str] | None = None, reason: str = "manual") -> bool:
         """Queue datasets (default: all) of a dashboard; False if they were all queued already."""
         names = set(datasets or self.dashboards[slug].datasets)
+        if reason == SCHEDULE:
+            self._scheduled.setdefault(slug, set()).update(names)
         pending = self._pending.get(slug)
         if pending is not None:
             added = names - pending
@@ -189,6 +224,7 @@ class Refresher:
             dashboard = self.dashboards[slug]
             # A refreshed input makes every transform that reads it run again, after it.
             names = dashboard.downstream(self._pending.pop(slug, set()))
+            scheduled = dashboard.downstream(self._scheduled.pop(slug, set()))
             ran: set[str] = set()
             try:
                 for name in dashboard.datasets:
@@ -198,7 +234,7 @@ class Refresher:
                         ran.add(name)
                 self.running = None
                 if self.engine is not None and ran:
-                    await self._in_thread(self.engine.evaluate_affected, dashboard, ran)
+                    await self._in_thread(self.engine.evaluate_affected, dashboard, ran, scheduled & ran)
             except Exception:
                 log.exception("refresh of %s stopped", slug)
             finally:
@@ -217,7 +253,7 @@ class Refresher:
                     due.append(name)
                     self._next[key] = next_fire(dataset.refresh, at, dataset.timezone)
             if due:
-                self.enqueue(slug, due, reason="schedule")
+                self.enqueue(slug, due, reason=SCHEDULE)
 
     def startup(self, at: datetime) -> None:
         """Queue every dataset that is outdated at start-up."""

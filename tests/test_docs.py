@@ -159,3 +159,34 @@ def test_alerts_page_documents_the_health_check():
         assert fact in section, fact
     for status in ("ok", "unscheduled", "late", "never", "delivery_failing", "error"):
         assert f"| `{status}` |" in section, status
+
+
+def _yaml_blocks(text: str) -> list[dict]:
+    return [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", text, re.S)]
+
+
+def test_alerts_doc_yaml_example_with_fire_after_and_resolve_after_loads(tmp_path):
+    from tests.conftest import load_root, write_alert, write_dashboard
+
+    for path in (DOCS / "alerts.md", SKILLS / "dashboards-alerts" / "SKILL.md"):
+        [entry] = [
+            b["alerts"]["over_budget"]
+            for b in _yaml_blocks(path.read_text())
+            if isinstance(b, dict) and "fire_after" in b.get("alerts", {}).get("over_budget", {})
+        ]
+        root = tmp_path / path.stem / "dashboards"
+        folder = write_dashboard(root, "cloud-costs", queries={"budget": "SELECT 1"}, alerts={"over_budget": entry})
+        write_alert(folder, "over_budget", 'INPUTS = ["budget"]\n\ndef check(budget, *, now, firing):\n    return []\n')
+        alert = load_root(root)["cloud-costs"].alerts["over_budget"]
+        assert (alert.fire_after, alert.resolve_after, alert.takes_firing) == (2, 2, True)
+
+
+def test_alerts_docs_explain_fire_after_and_resolve_after():
+    alerts = " ".join((DOCS / "alerts.md").read_text().split())
+    skill = " ".join((SKILLS / "dashboards-alerts" / "SKILL.md").read_text().split())
+    guide = " ".join((SCAFFOLD / "CLAUDE.md.tmpl").read_text().split())
+    assert "## Fire after, resolve after" in (DOCS / "alerts.md").read_text()
+    for text in (alerts, skill):
+        for fact in ("fire_after", "resolve_after", "firing", "pending", "recovering", "Refresh now", "30m"):
+            assert fact in text, fact
+    assert "fire_after" in guide and "resolve_after" in guide

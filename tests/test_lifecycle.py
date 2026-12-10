@@ -1,4 +1,5 @@
 import ast
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -242,3 +243,232 @@ def test_fire_after_resolve_clears_ack():
     assert t.notify == lc.FIRE
     assert t.new_state.ack is None
     assert t.new_state.firing_since == later
+
+
+# Fire after, resolve after
+
+CASES = [
+    ("normal", None, True, lc.DELIVER),
+    ("normal", None, True, lc.HOLD),
+    ("normal", None, False, lc.DELIVER),
+    ("held", lc.InstanceState(state=lc.HELD, last_notified_at=NOW, last_payload={"v": 1}), True, lc.HOLD),
+    ("held", lc.InstanceState(state=lc.HELD, last_notified_at=NOW, last_payload={"v": 1}), True, lc.DELIVER),
+    ("held", lc.InstanceState(state=lc.HELD, last_notified_at=NOW, last_payload={"v": 1}), False, lc.DELIVER),
+    ("firing due", firing(notified=NOW - timedelta(hours=5)), True, lc.DELIVER),
+    ("firing not due", firing(notified=NOW - timedelta(hours=1)), True, lc.DELIVER),
+    ("firing hold", firing(), True, lc.HOLD),
+    ("firing new payload", firing(notified=NOW - timedelta(hours=1)), True, lc.DELIVER),
+    ("firing clears", firing(), False, lc.DELIVER),
+]
+
+
+@pytest.mark.parametrize("name,prev,fired,action", CASES, ids=[c[0] for c in CASES])
+@pytest.mark.parametrize("counts", [True, False])
+def test_counts_of_one_give_the_plain_table(name, prev, fired, action, counts):
+    payload = {"v": 2} if name == "firing new payload" else {"v": 1}
+    plain = lc.plan(prev, lc.Observation(fired, action, payload), now=NOW, remind_every=EVERY)
+    with_counts = lc.plan(
+        prev,
+        lc.Observation(fired, action, payload, counts=counts),
+        now=NOW,
+        remind_every=EVERY,
+        fire_after=1,
+        resolve_after=1,
+    )
+    assert with_counts == plain
+
+
+def pending(streak=1, since=NOW - timedelta(hours=24), **kw):
+    return lc.InstanceState(state=lc.PENDING, streak=streak, pending_since=since, last_payload={"v": 1}, **kw)
+
+
+def recovering(streak=1, **kw):
+    return replace(firing(**kw), state=lc.RECOVERING, streak=streak)
+
+
+def test_normal_breach_with_fire_after_goes_pending_silently():
+    t = lc.plan(None, obs(True, payload={"v": 7}), now=NOW, remind_every=EVERY, fire_after=3)
+    assert t.notify is None
+    assert t.new_state.state == lc.PENDING
+    assert t.new_state.streak == 1
+    assert t.new_state.pending_since == NOW
+    assert t.new_state.last_payload == {"v": 7}
+    assert t.new_state.firing_since is None
+
+
+def test_pending_breach_below_fire_after_counts_up():
+    t = lc.plan(pending(1), obs(True, payload={"v": 8}), now=NOW, remind_every=EVERY, fire_after=3)
+    assert t.notify is None
+    assert t.new_state.state == lc.PENDING
+    assert t.new_state.streak == 2
+    assert t.new_state.pending_since == NOW - timedelta(hours=24)
+    assert t.new_state.last_payload == {"v": 8}
+
+
+def test_pending_breach_reaching_fire_after_fires():
+    since = NOW - timedelta(hours=48)
+    t = lc.plan(pending(2, since=since), obs(True, payload={"v": 9}), now=NOW, remind_every=EVERY, fire_after=3)
+    assert t.notify == lc.FIRE
+    assert t.new_state.state == lc.FIRING
+    assert t.new_state.firing_since == NOW
+    assert t.new_state.last_notified_at == NOW
+    assert t.new_state.streak == 0
+    assert t.new_state.pending_since is None
+    assert t.new_state.last_payload == {"v": 9}
+    assert t.evaluations == 3
+    assert t.breaching_since == since
+
+
+def test_pending_clear_goes_normal_silently():
+    t = lc.plan(pending(2), obs(False), now=NOW, remind_every=EVERY, fire_after=3)
+    assert t.notify is None
+    assert t.new_state.state == lc.NORMAL
+    assert t.new_state.streak == 0
+    assert t.new_state.pending_since is None
+
+
+def test_firing_clear_with_resolve_after_recovers_then_resolves():
+    ack = lc.Ack(episode=NOW - timedelta(hours=5), at=NOW, by="a", reason="r")
+    prev = firing(ack=ack, last_payload={"v": 3})
+    t = lc.plan(prev, obs(False, payload={}), now=NOW, remind_every=EVERY, resolve_after=2)
+    assert t.notify is None
+    assert t.new_state.state == lc.RECOVERING
+    assert t.new_state.streak == 1
+    assert t.new_state.last_payload == {"v": 3}
+    assert t.new_state.ack == ack
+    later = NOW + timedelta(hours=1)
+    t2 = lc.plan(t.new_state, obs(False, payload={}), now=later, remind_every=EVERY, resolve_after=2)
+    assert t2.notify == lc.RESOLVED
+    assert t2.new_state.state == lc.NORMAL
+    assert t2.new_state.streak == 0
+    assert t2.new_state.ack == ack
+    assert t2.new_state.refs == prev.refs
+    assert t2.new_state.last_payload == {"v": 3}
+    assert t2.new_state.last_notified_at == later
+    assert t2.firing_for == timedelta(hours=6)
+    assert t2.evaluations == 2
+
+
+def test_recovering_breach_returns_to_firing_in_the_same_episode():
+    ack = lc.Ack(episode=NOW - timedelta(hours=5), at=NOW, by="a", reason="r")
+    prev = recovering(2, ack=ack)
+    t = lc.plan(prev, obs(True, payload={"v": 4}), now=NOW, remind_every=EVERY, resolve_after=3)
+    assert t.notify is None
+    assert t.new_state.state == lc.FIRING
+    assert t.new_state.streak == 0
+    assert t.new_state.firing_since == prev.firing_since
+    assert t.new_state.ack == ack
+    assert t.new_state.refs == prev.refs
+    assert t.new_state.last_payload == {"v": 4}
+
+
+def test_recovering_clear_below_resolve_after_counts_up():
+    t = lc.plan(recovering(1), obs(False), now=NOW, remind_every=EVERY, resolve_after=3)
+    assert t.notify is None
+    assert t.new_state.state == lc.RECOVERING
+    assert t.new_state.streak == 2
+
+
+def test_no_reminder_while_recovering():
+    prev = recovering(1, notified=NOW - timedelta(days=3))
+    assert not lc.reminder_due(prev, now=NOW, remind_every=EVERY)
+
+
+def test_ack_works_while_recovering_and_survives_return_to_firing():
+    prev = recovering(1)
+    acked = lc.acknowledge(prev, at=NOW, by="a", reason="r")
+    assert acked.ack.covers(acked)
+    t = lc.plan(acked, obs(True), now=NOW, remind_every=EVERY, resolve_after=2)
+    assert t.new_state.state == lc.FIRING
+    assert t.new_state.ack.covers(t.new_state)
+
+
+def test_acknowledge_pending_raises():
+    with pytest.raises(lc.NotFiring):
+        lc.acknowledge(pending(1), at=NOW, by="a", reason="r")
+
+
+def test_state_without_counts_loads_with_defaults():
+    d = firing().to_dict()
+    del d["streak"]
+    del d["pending_since"]
+    s = lc.InstanceState.from_dict(d)
+    assert s.streak == 0
+    assert s.pending_since is None
+    p = pending(2)
+    assert lc.InstanceState.from_dict(p.to_dict()) == p
+    o = lc.Observation(fired=True, payload={"x": 1}, counts=False)
+    assert lc.Observation.from_dict(o.to_dict()) == o
+    assert lc.Observation.from_dict({"fired": True}).counts is True
+    t = lc.Transition(new_state=p, notify=lc.FIRE, evaluations=3, breaching_since=NOW)
+    assert lc.Transition.from_dict(t.to_dict()) == t
+
+
+def test_lowered_fire_after_fires_on_the_next_breach():
+    t = lc.plan(pending(3), obs(True), now=NOW, remind_every=EVERY, fire_after=2)
+    assert t.notify == lc.FIRE
+
+
+def test_lowered_resolve_after_resolves_on_the_next_clear():
+    t = lc.plan(recovering(1), obs(False), now=NOW, remind_every=EVERY, resolve_after=1)
+    assert t.notify == lc.RESOLVED
+
+
+def test_hold_on_pending_holds_and_drops_the_streak():
+    t = lc.plan(pending(2), obs(True, action=lc.HOLD), now=NOW, remind_every=EVERY, fire_after=3)
+    assert t.notify == lc.HOLD_NOTE
+    assert t.new_state.state == lc.HELD
+    assert t.new_state.streak == 0
+    assert t.new_state.pending_since is None
+
+
+def test_hold_on_recovering_sends_nothing():
+    t = lc.plan(recovering(1), obs(True, action=lc.HOLD), now=NOW, remind_every=EVERY, resolve_after=2)
+    assert t is None or t.notify is None
+
+
+# An observation that does not count
+
+
+def test_uncounted_breach_does_not_start_pending():
+    o = lc.Observation(fired=True, payload={"v": 1}, counts=False)
+    assert lc.plan(None, o, now=NOW, remind_every=EVERY, fire_after=2) is None
+
+
+def test_uncounted_breach_does_not_advance_pending_but_keeps_its_payload():
+    o = lc.Observation(fired=True, payload={"v": 5}, counts=False)
+    t = lc.plan(pending(1), o, now=NOW, remind_every=EVERY, fire_after=2)
+    assert t.notify is None
+    assert t.new_state.state == lc.PENDING
+    assert t.new_state.streak == 1
+    assert t.new_state.last_payload == {"v": 5}
+
+
+def test_uncounted_clear_does_not_reset_pending():
+    o = lc.Observation(fired=False, counts=False)
+    assert lc.plan(pending(1), o, now=NOW, remind_every=EVERY, fire_after=2) is None
+
+
+def test_uncounted_clear_does_not_start_recovering():
+    o = lc.Observation(fired=False, counts=False)
+    assert lc.plan(firing(), o, now=NOW, remind_every=EVERY, resolve_after=2) is None
+
+
+def test_uncounted_clear_does_not_advance_recovering():
+    o = lc.Observation(fired=False, counts=False)
+    assert lc.plan(recovering(1), o, now=NOW, remind_every=EVERY, resolve_after=3) is None
+
+
+def test_uncounted_breach_does_not_reset_recovering():
+    o = lc.Observation(fired=True, payload={"v": 6}, counts=False)
+    t = lc.plan(recovering(1), o, now=NOW, remind_every=EVERY, resolve_after=3)
+    assert t.notify is None
+    assert t.new_state.state == lc.RECOVERING
+    assert t.new_state.streak == 1
+
+
+def test_uncounted_observation_with_counts_of_one_fires_and_resolves():
+    breach = lc.Observation(fired=True, payload={"v": 1}, counts=False)
+    assert lc.plan(pending(1), breach, now=NOW, remind_every=EVERY, fire_after=1).notify == lc.FIRE
+    clear = lc.Observation(fired=False, counts=False)
+    assert lc.plan(recovering(1), clear, now=NOW, remind_every=EVERY, resolve_after=1).notify == lc.RESOLVED

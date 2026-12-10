@@ -2,7 +2,7 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 
-from dashsmith.alerting.lifecycle import FIRING, NORMAL, InstanceState
+from dashsmith.alerting.lifecycle import FIRING, NORMAL, PENDING, RECOVERING, InstanceState
 from dashsmith.config import AuthConfig
 from tests.conftest import FakeSource, write_alert, write_dashboard, write_space
 from tests.test_alert_engine import Recorder
@@ -405,3 +405,73 @@ def test_alerts_page_prefers_the_dashboard_yml_description(tmp_path):
         settle(c)
         html = c.get("/d/cloud-costs/alerts/").text
     assert descriptions(html) == ["Fires above 100 per provider."]
+
+
+def test_alerts_page_shows_pending_and_recovering(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 150}], fire_after=3, resolve_after=2)
+    with client_for(tmp_path, fake) as c:
+        engine = settle(c)
+        now = engine.clock()
+        engine.states.save(
+            ("cloud-costs", "over_budget", "GCP"),
+            InstanceState(
+                state=PENDING, streak=1, pending_since=now, last_payload={"summary": "GCP at 130", "values": {"a": 1}}
+            ),
+        )
+        engine.states.save(
+            ("cloud-costs", "over_budget", "Azure"),
+            InstanceState(
+                state=RECOVERING,
+                streak=1,
+                firing_since=now - timedelta(hours=5),
+                last_notified_at=now - timedelta(hours=5),
+                last_payload={"summary": "Azure at 140"},
+            ),
+        )
+        html = c.get("/d/cloud-costs/alerts/").text
+        body = c.get("/api/dashboards/cloud-costs/alerts").json()
+        bell = c.get("/d/cloud-costs/").text
+    assert "Pending 1/3" in html and "GCP at 130" in html
+    assert "Recovering 1/2" in html and "Azure at 140" in html
+    assert "1 firing" in html and "1 pending" in html
+    assert "Fires after" in html and "3 scheduled refreshes" in html
+    assert "Resolves after" in html and "2 scheduled refreshes" in html
+    assert html.index('id="over_budget/Azure"') < html.index('id="over_budget/GCP"')
+    gcp = html[html.index('id="over_budget/GCP"') :]
+    gcp = gcp[: gcp.index("</article>")]
+    assert "ack-form" not in gcp
+    assert '<article class="instance instance-breaching" id="over_budget/GCP">' in html
+    azure = html[html.index('id="over_budget/Azure"') :]
+    azure = azure[: azure.index("</article>")]
+    assert "ack-form" in azure
+    assert '<article class="instance instance-recovering" id="over_budget/Azure">' in html
+    [alert] = body["alerts"]
+    assert alert["firing"] == 1
+    states = {i["key"]: (i["state"], i["streak"]) for i in alert["instances"]}
+    assert states == {"Azure": (RECOVERING, 1), "GCP": (PENDING, 1)}
+    count = re.search(r'<a [^>]*aria-label="Alerts"[^>]*>(.*?)</a>', bell, re.S).group(1)
+    assert '<span class="bell-count">1</span>' in count
+
+
+def test_ack_a_recovering_instance(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 50}], resolve_after=2)
+    with client_for(tmp_path, fake) as c:
+        engine = settle(c)
+        now = engine.clock()
+        engine.states.save(
+            ("cloud-costs", "over_budget", "Azure"),
+            InstanceState(state=RECOVERING, streak=1, firing_since=now, last_notified_at=now),
+        )
+        assert ack(c, key="Azure").status_code == 303
+        assert engine.states.load(("cloud-costs", "over_budget", "Azure")).ack is not None
+
+
+def test_ack_a_pending_instance_is_409(tmp_path):
+    fake = project(tmp_path, [{"provider": "AWS", "amount": 50}], fire_after=2)
+    with client_for(tmp_path, fake) as c:
+        engine = settle(c)
+        engine.states.save(
+            ("cloud-costs", "over_budget", "GCP"),
+            InstanceState(state=PENDING, streak=1, pending_since=engine.clock()),
+        )
+        assert ack(c, key="GCP").status_code == 409
