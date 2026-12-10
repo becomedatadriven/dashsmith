@@ -33,6 +33,48 @@ A run yields, in order, any number of events and then exactly one final event:
 | `Finished(text, state)` | The turn ended; `state` goes in the next `Turn` |
 | `Failed(error)` | The turn ended in an error |
 
+## The built-in `claude` harness
+
+`type: claude` runs the agent on the Claude Agent SDK. Install it with `pip install 'dashsmith[agent]'`.
+
+```yaml
+agent:
+  type: claude
+  model: claude-opus-5-5        # the default
+  effort: high                  # optional
+  workdir: agent                # relative to the project; the default
+  max_turns: 30                 # the default
+  api_key: ${ANTHROPIC_API_KEY} # optional; otherwise the SDK's usual credentials
+  mcp_servers:                  # optional, passed to the SDK as is
+    docs:
+      type: http
+      url: https://mcp.example.com/mcp
+```
+
+| Option | Meaning |
+|---|---|
+| `model` | The model; default `claude-opus-5-5` |
+| `effort` | The SDK's effort level (`low`, `medium`, `high`, `xhigh`, `max`); unset leaves the model's default |
+| `workdir` | The agent's working folder, relative to the project (default `agent`, created on the first turn). Skills live in its `.claude/skills/` |
+| `mcp_servers` | More MCP servers for the agent, by name, in the SDK's format |
+| `max_turns` | The most model round trips in one turn (default 30) |
+| `api_key` | The API key, handed to the SDK process only; without it the SDK finds credentials the usual way |
+
+A turn's `options` may set `model`, `effort`, `mcp_servers` (merged over the configured ones) and `skills`: a
+list of skill names, or `"all"`.
+
+What the agent can use:
+
+- dashsmith's tools, served in-process as the MCP server `dashsmith`, and the MCP servers named above.
+- With skills on, the `Skill` tool and `Read`, and only for files inside `workdir` (symlinks and `..` are
+  resolved before the check); the SDK then reads the project settings in `workdir/.claude/`. With skills off,
+  no built-in tool and no settings file.
+- Never `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch` or `NotebookEdit`; any other built-in tool is denied.
+
+The state a turn returns is `{"session_id": ...}`. The SDK's transcript of the session is kept in dashsmith's
+document store (kind `agent-session`, one document per session), so the next turn resumes it after a restart or
+on another replica.
+
 ## Writing a harness
 
 Subclass `dashsmith.agents.base.Agent`: set `type`, implement `from_config(options, *, root, docs)` (`options` is the block without `type`, `root` the project folder, `docs` the `DocStore` for stored documents) and `run(turn)`, an async generator of events. Override `missing_extra()` to return the pip extra a missing package needs.

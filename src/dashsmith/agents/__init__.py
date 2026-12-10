@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 ENTRY_POINT_GROUP = "dashsmith.agents"
 
 # Built-in harness types as "module:Class", imported only when types are listed.
-_BUILTIN: dict[str, str] = {}
+_BUILTIN: dict[str, str] = {"claude": "dashsmith.agents.claude:ClaudeAgent"}
 
 __all__ = [
     "ENTRY_POINT_GROUP",

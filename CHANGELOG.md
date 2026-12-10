@@ -1,3 +1,10 @@
+# Unreleased
+
+- An agent harness for dashsmith's AI features: `agent:` in dashsmith.yml picks one (the built-in `claude`, on
+  the Claude Agent SDK, with the `agent` extra; others as plugins under `dashsmith.agents`). Conversations are
+  kept in their own SQLite file in `cache_dir`. An agent reaches data only through dashsmith's tools, which run
+  views with the asking person's access. See docs/agents.md.
+
 # dashsmith 0.13.0
 
 - `fire_after` and `resolve_after` on an alert's entry in `dashboard.yml`: an instance fires only after that

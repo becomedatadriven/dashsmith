@@ -1,0 +1,340 @@
+import asyncio
+import base64
+import os
+
+import pytest
+
+pytest.importorskip("claude_agent_sdk")
+
+from claude_agent_sdk import (  # noqa: E402
+    AssistantMessage,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    ResultMessage,
+    StreamEvent,
+    TextBlock,
+    ToolPermissionContext,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
+
+from dashsmith.agents import available, build_agent  # noqa: E402
+from dashsmith.agents.base import (  # noqa: E402
+    Failed,
+    Finished,
+    Image,
+    TextDelta,
+    Tool,
+    ToolFinished,
+    ToolResult,
+    ToolStarted,
+    Turn,
+)
+from dashsmith.agents.claude import (  # noqa: E402
+    ClaudeAgent,
+    SessionDocs,
+    build_options,
+    can_use_tool,
+    prompt_messages,
+    read_allowed,
+    sdk_tools,
+    to_events,
+)
+from dashsmith.docs import DocStore  # noqa: E402
+
+SERVER = {"type": "sdk", "name": "dashsmith", "instance": None}
+
+
+@pytest.fixture
+def docs(tmp_path):
+    store = DocStore(tmp_path / "docs.sqlite")
+    yield store
+    store.close()
+
+
+def options(config, turn, workdir, docs=None):
+    return build_options(config, turn, workdir, SERVER, SessionDocs(docs) if docs else None)
+
+
+def echo_tool(is_error=False):
+    async def handler(args):
+        return ToolResult(f"got {args['x']}", is_error)
+
+    return Tool("echo", "Echo x", {"type": "object", "properties": {"x": {"type": "string"}}}, handler)
+
+
+def test_claude_is_a_builtin_type():
+    assert available()["claude"] is ClaudeAgent
+    assert ClaudeAgent.missing_extra() is None
+
+
+def test_from_config_resolves_workdir_under_the_project(tmp_path, docs):
+    agent = build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+    assert isinstance(agent, ClaudeAgent)
+    assert agent.workdir == tmp_path / "agent"
+    agent = build_agent({"type": "claude", "workdir": "ai"}, root=tmp_path, docs=docs)
+    assert agent.workdir == tmp_path / "ai"
+
+
+def test_options_without_skills_have_no_builtin_tools(tmp_path):
+    o = options({}, Turn(system="s", prompt="p"), tmp_path)
+    assert o.tools == [] and "Bash" in o.disallowed_tools
+    # No settings files are read: the SDK reads every source when this is None.
+    assert o.setting_sources == [] and o.skills == []
+
+
+def test_options_with_skills_allow_only_read(tmp_path):
+    o = options({}, Turn(system="s", prompt="p", options={"skills": "all"}), tmp_path)
+    assert "Read" in o.tools and set(o.tools) <= {"Read", "Skill"}
+    assert o.setting_sources == ["project"] and o.cwd == tmp_path and o.skills == "all"
+
+
+def test_options_with_named_skills(tmp_path):
+    o = options({}, Turn(system="s", prompt="p", options={"skills": ["a", "b"]}), tmp_path)
+    assert o.skills == ["a", "b"] and o.setting_sources == ["project"]
+
+
+def test_options_defaults(tmp_path, docs):
+    o = options({}, Turn(system="sys", prompt="p"), tmp_path, docs)
+    assert o.model == "claude-opus-5-5" and o.max_turns == 30 and o.effort is None
+    assert o.system_prompt == "sys" and o.include_partial_messages is True
+    assert o.resume is None and isinstance(o.session_store, SessionDocs)
+    assert o.mcp_servers == {"dashsmith": SERVER} and o.strict_mcp_config is True
+    assert set(o.disallowed_tools) >= {"Bash", "Write", "Edit", "WebFetch", "WebSearch", "NotebookEdit"}
+    assert o.can_use_tool is not None and o.env == {}
+
+
+def test_turn_options_override_the_configured_ones(tmp_path):
+    config = {"model": "m1", "effort": "low", "max_turns": 5, "mcp_servers": {"a": {"x": 1}, "b": {"x": 2}}}
+    turn = Turn(system="s", prompt="p", options={"model": "m2", "effort": "high", "mcp_servers": {"b": {"x": 3}}})
+    o = options(config, turn, tmp_path)
+    assert o.model == "m2" and o.effort == "high" and o.max_turns == 5
+    assert o.mcp_servers == {"a": {"x": 1}, "b": {"x": 3}, "dashsmith": SERVER}
+
+
+def test_api_key_goes_to_the_sdk_env(tmp_path):
+    o = options({"api_key": "sk-test"}, Turn(system="s", prompt="p"), tmp_path)
+    assert o.env == {"ANTHROPIC_API_KEY": "sk-test"}
+
+
+def test_resume_uses_saved_session(tmp_path):
+    o = options({}, Turn(system="s", prompt="p", state={"session_id": "abc"}), tmp_path)
+    assert o.resume == "abc"
+
+
+def test_read_allowed_only_inside_workdir(tmp_path):
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w" / "a.md").write_text("x")
+    (tmp_path / "w" / "link").symlink_to(tmp_path)
+    assert read_allowed(str(tmp_path / "w" / "a.md"), tmp_path / "w")
+    assert read_allowed("a.md", tmp_path / "w")
+    assert not read_allowed(str(tmp_path / "w" / ".." / "secret"), tmp_path / "w")
+    assert not read_allowed(str(tmp_path / "w" / "link" / "secret"), tmp_path / "w")
+    assert not read_allowed("../secret", tmp_path / "w")
+    assert not read_allowed("", tmp_path / "w")
+
+
+def test_can_use_tool_allows_reads_in_workdir_and_mcp_tools_only(tmp_path):
+    (tmp_path / "a.md").write_text("x")
+    check = can_use_tool(tmp_path)
+    ctx = ToolPermissionContext()
+
+    def decide(name, args):
+        return asyncio.run(check(name, args, ctx))
+
+    assert isinstance(decide("Read", {"file_path": str(tmp_path / "a.md")}), PermissionResultAllow)
+    assert isinstance(decide("Read", {"file_path": "/etc/passwd"}), PermissionResultDeny)
+    assert isinstance(decide("mcp__dashsmith__echo", {"x": "1"}), PermissionResultAllow)
+    for name in ("Bash", "Write", "Edit", "Glob", "WebFetch"):
+        assert isinstance(decide(name, {}), PermissionResultDeny)
+
+
+def test_sdk_tool_wraps_handler_result():
+    ok, bad = sdk_tools((echo_tool(),))[0], sdk_tools((echo_tool(is_error=True),))[0]
+    assert ok.name == "echo" and ok.description == "Echo x" and ok.input_schema["type"] == "object"
+    assert asyncio.run(ok.handler({"x": "a"})) == {"content": [{"type": "text", "text": "got a"}], "is_error": False}
+    assert asyncio.run(bad.handler({"x": "a"}))["is_error"] is True
+
+
+def test_sdk_tool_turns_an_exception_into_an_error_result():
+    async def boom(args):
+        raise RuntimeError("kaput")
+
+    wrapped = sdk_tools((Tool("boom", "d", {"type": "object"}, boom),))[0]
+    result = asyncio.run(wrapped.handler({}))
+    assert result["is_error"] is True and "kaput" in result["content"][0]["text"]
+
+
+def test_prompt_puts_images_before_the_text():
+    turn = Turn(system="s", prompt="what is this", images=(Image("image/png", b"\x89PNG"),))
+
+    async def collect():
+        return [m async for m in prompt_messages(turn)]
+
+    [message] = asyncio.run(collect())
+    assert message["type"] == "user"
+    image, text = message["message"]["content"]
+    assert image == {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(b"\x89PNG").decode()},
+    }
+    assert text == {"type": "text", "text": "what is this"}
+
+
+def test_stream_text_delta_becomes_text_delta():
+    event = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hel"}}
+    assert to_events(StreamEvent(uuid="u", session_id="s", event=event), {}) == [TextDelta("Hel")]
+    other = {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{"}}
+    assert to_events(StreamEvent(uuid="u", session_id="s", event=other), {}) == []
+
+
+def test_tool_use_and_result_become_tool_events():
+    names: dict[str, str] = {}
+    use = AssistantMessage(
+        content=[
+            TextBlock("ok"),
+            ToolUseBlock("t1", "mcp__dashsmith__echo", {"x": "a"}),
+            ToolUseBlock("t2", "Read", {}),
+        ],
+        model="m",
+    )
+    assert to_events(use, names) == [ToolStarted("echo", {"x": "a"}), ToolStarted("Read", {})]
+    result = UserMessage(content=[ToolResultBlock("t1", "got a", False), ToolResultBlock("t2", "no", True)])
+    assert to_events(result, names) == [ToolFinished("echo", False), ToolFinished("Read", True)]
+
+
+def result_message(**kw):
+    base = dict(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="sid")
+    return ResultMessage(**(base | kw))
+
+
+def test_result_message_becomes_finished_with_session_id():
+    assert to_events(result_message(result="done"), {}) == [Finished("done", {"session_id": "sid"})]
+
+
+def test_error_result_becomes_failed():
+    [event] = to_events(result_message(subtype="error_max_turns", is_error=True), {})
+    assert isinstance(event, Failed) and "error_max_turns" in event.error
+
+
+def test_session_docs_round_trip(docs):
+    store = SessionDocs(docs)
+    key = {"project_key": "p", "session_id": "s1"}
+
+    async def go():
+        assert await store.load(key) is None
+        await store.append(key, [{"type": "user", "uuid": "1"}, {"type": "assistant", "uuid": "2"}])
+        await store.append(key, [{"type": "user", "uuid": "3"}, {"type": "user", "uuid": "2"}, {"type": "tag"}])
+        await store.append({**key, "subpath": "subagents/agent-1"}, [{"type": "user", "uuid": "9"}])
+        return (
+            await store.load(key),
+            await store.load({"project_key": "other", "session_id": "s1"}),
+            await store.list_subkeys(key),
+        )
+
+    loaded, elsewhere, subkeys = asyncio.run(go())
+    assert [e.get("uuid") for e in loaded] == ["1", "2", "3", None]
+    assert elsewhere == loaded  # another replica with another working folder resumes the same session
+    assert subkeys == ["subagents/agent-1"]
+    assert docs.list("agent-session") and all(k.startswith("s1") for k, _ in docs.list("agent-session"))
+
+
+def test_session_docs_delete_cascades_to_subkeys(docs):
+    store = SessionDocs(docs)
+    key = {"project_key": "p", "session_id": "s1"}
+
+    async def go():
+        await store.append(key, [{"type": "user", "uuid": "1"}])
+        await store.append({**key, "subpath": "subagents/a"}, [{"type": "user", "uuid": "2"}])
+        await store.delete(key)
+        return await store.load(key), await store.list_subkeys(key)
+
+    assert asyncio.run(go()) == (None, [])
+
+
+def test_run_turns_an_sdk_exception_into_failed(tmp_path, docs, monkeypatch):
+    from dashsmith.agents import claude
+
+    def broken_query(**kwargs):
+        raise RuntimeError("cannot start ANTHROPIC_API_KEY=sk-secret")
+
+    monkeypatch.setattr(claude, "query", broken_query)
+    agent = build_agent({"type": "claude", "api_key": "sk-secret"}, root=tmp_path, docs=docs)
+
+    async def go():
+        return [e async for e in agent.run(Turn(system="s", prompt="p"))]
+
+    events = asyncio.run(go())
+    assert isinstance(events[-1], Failed) and "sk-secret" not in events[-1].error
+
+
+def test_run_streams_events_and_ends_with_one_finished(tmp_path, docs, monkeypatch):
+    from dashsmith.agents import claude
+
+    seen = {}
+
+    async def fake_query(*, prompt, options):
+        seen["options"] = options
+        seen["prompt"] = [m async for m in prompt]
+        delta = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}}
+        yield StreamEvent(uuid="u", session_id="sid", event=delta)
+        yield AssistantMessage(content=[ToolUseBlock("t1", "mcp__dashsmith__echo", {"x": "a"})], model="m")
+        yield UserMessage(content=[ToolResultBlock("t1", "got a", False)])
+        yield result_message(result="Hi")
+
+    monkeypatch.setattr(claude, "query", fake_query)
+    agent = build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+    async def go():
+        return [e async for e in agent.run(Turn(system="s", prompt="p", tools=(echo_tool(),)))]
+
+    events = asyncio.run(go())
+    assert events == [
+        TextDelta("Hi"),
+        ToolStarted("echo", {"x": "a"}),
+        ToolFinished("echo", False),
+        Finished("Hi", {"session_id": "sid"}),
+    ]
+    assert seen["options"].cwd == tmp_path / "agent" and (tmp_path / "agent").is_dir()
+    assert seen["prompt"][0]["message"]["content"][-1] == {"type": "text", "text": "p"}
+
+
+def test_run_without_a_result_fails(tmp_path, docs, monkeypatch):
+    from dashsmith.agents import claude
+
+    async def fake_query(*, prompt, options):
+        async for _ in prompt:
+            pass
+        yield AssistantMessage(content=[TextBlock("x")], model="m")
+
+    monkeypatch.setattr(claude, "query", fake_query)
+    agent = build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+    async def go():
+        return [e async for e in agent.run(Turn(system="s", prompt="p"))]
+
+    events = asyncio.run(go())
+    assert isinstance(events[-1], Failed)
+
+
+@pytest.mark.skipif(not os.environ.get("DASHSMITH_TEST_CLAUDE"), reason="live model call")
+def test_live_turn_calls_a_dashsmith_tool(tmp_path, docs):
+    calls = []
+
+    async def handler(args):
+        calls.append(args)
+        return ToolResult("The secret word is pineapple.")
+
+    tool = Tool("secret_word", "Returns the secret word", {"type": "object", "properties": {}}, handler)
+    agent = build_agent({"type": "claude", "max_turns": 4}, root=tmp_path, docs=docs)
+    turn = Turn(
+        system="Use the secret_word tool, then answer with the word only.", prompt="What is the word?", tools=(tool,)
+    )
+
+    async def go():
+        return [e async for e in agent.run(turn)]
+
+    events = asyncio.run(go())
+    assert calls and isinstance(events[-1], Finished) and "pineapple" in events[-1].text.lower()
+    assert events[-1].state["session_id"]
