@@ -85,7 +85,7 @@ reach the agent's context, so keep them free of secrets.
 including what it says between tool calls.
 
 The state a turn returns is `{"session_id": ...}`. The SDK's transcript of the session is kept in dashsmith's
-document store (kind `agent-session`, one document per session), a local SQLite file in `cache_dir`, so the next
+document store (kind `agent-session`, one document per session), a local DuckDB file in `cache_dir`, separate from the dataset store, so the next
 turn resumes it after a restart, and after the project moves to another path.
 
 ## Writing a harness

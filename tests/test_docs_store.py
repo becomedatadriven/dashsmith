@@ -1,4 +1,4 @@
-"""Documents live in a SQLite file of their own, never in a dataset store that views can read."""
+"""Documents live in a DuckDB file of their own, never in a dataset store that views can read."""
 
 import threading
 from pathlib import Path
@@ -11,7 +11,7 @@ from dashsmith.docs import DocStore
 
 @pytest.fixture
 def docs(tmp_path):
-    store = DocStore(tmp_path / "docs.sqlite")
+    store = DocStore(tmp_path / "docs.duckdb")
     yield store
     store.close()
 
@@ -70,7 +70,7 @@ def test_delete(docs):
 
 
 def test_survives_reopen_and_creates_missing_folders(tmp_path):
-    path = tmp_path / "deep" / "docs.sqlite"
+    path = tmp_path / "deep" / "docs.duckdb"
     first = DocStore(path)
     first.put("k", "a", {"x": 1})
     first.close()
@@ -99,7 +99,7 @@ def test_for_settings_uses_the_cache_folder(tmp_path):
     settings = Settings(root=tmp_path, dashboards_dir=tmp_path / "d", cache_dir=tmp_path / "cache")
     store = DocStore.for_settings(settings)
     try:
-        assert store.path == tmp_path / "cache" / "dashsmith-docs.sqlite"
+        assert store.path == tmp_path / "cache" / "dashsmith-docs.duckdb"
         assert isinstance(store.path, Path) and store.path.exists()
     finally:
         store.close()

@@ -52,7 +52,7 @@ SERVER = {"type": "sdk", "name": "dashsmith", "instance": None}
 
 @pytest.fixture
 def docs(tmp_path):
-    store = DocStore(tmp_path / ".cache" / "docs.sqlite")
+    store = DocStore(tmp_path / ".cache" / "docs.duckdb")
     yield store
     store.close()
 
@@ -225,7 +225,7 @@ def test_workdir_must_be_inside_the_project_and_apart_from_the_cache(tmp_path, d
 
 
 def test_workdir_containing_the_cache_is_refused(tmp_path):
-    store = DocStore(tmp_path / "data" / "cache" / "docs.sqlite")
+    store = DocStore(tmp_path / "data" / "cache" / "docs.duckdb")
     try:
         with pytest.raises(AgentConfigError, match="cache"):
             build_agent({"type": "claude", "workdir": "data"}, root=tmp_path, docs=store)
@@ -246,11 +246,11 @@ def test_read_hook_denies_the_private_folder(tmp_path):
     w = tmp_path / "w"
     private = w / "private"
     private.mkdir(parents=True)
-    (private / "docs.sqlite").write_text("x")
+    (private / "docs.duckdb").write_text("x")
     (w / "a.md").write_text("x")
     hook = read_hook(w, private)
     assert hook_decision(hook, {"file_path": str(w / "a.md")}) is None
-    assert hook_decision(hook, {"file_path": str(private / "docs.sqlite")}) == "deny"
+    assert hook_decision(hook, {"file_path": str(private / "docs.duckdb")}) == "deny"
 
 
 def test_options_hook_guards_the_private_folder(tmp_path):

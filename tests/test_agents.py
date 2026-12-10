@@ -26,7 +26,7 @@ from tests.fake_agent import FakeAgent
 
 @pytest.fixture
 def docs(tmp_path):
-    store = DocStore(tmp_path / "docs.sqlite")
+    store = DocStore(tmp_path / "docs.duckdb")
     yield store
     store.close()
 
