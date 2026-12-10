@@ -1,4 +1,5 @@
 from dashsmith.sql.checks import source_sql_problem, view_sql_problem
+from dashsmith.sql.dialects import ClickHouseDialect
 
 
 def test_source_sql_accepts_one_select():
@@ -55,3 +56,64 @@ def test_view_sql_ignores_from_inside_expressions():
 
 def test_view_sql_names_compare_case_insensitively_and_unquoted():
     assert view_sql_problem('SELECT * FROM "Deliveries"', {"deliveries"}) is None
+
+
+def test_from_list_continues_after_a_join_condition():
+    ds = {"deliveries", "units"}
+    assert "orders" in view_sql_problem("SELECT * FROM deliveries JOIN units USING (k), orders", ds)
+    assert "orders" in view_sql_problem("SELECT * FROM deliveries JOIN units ON deliveries.k = units.k, orders", ds)
+    assert "url" in source_sql_problem("SELECT * FROM t JOIN u USING (k), url('x')", "clickhouse")
+    assert "read_csv" in source_sql_problem("SELECT * FROM t JOIN u ON t.k=u.k, read_csv('x')", "duckdb")
+    assert (
+        view_sql_problem("SELECT * FROM deliveries JOIN units ON deliveries.k = units.k WHERE a IN (1, 2)", ds) is None
+    )
+
+
+def test_strings_are_not_tables():
+    assert source_sql_problem("SELECT * FROM 'x.csv'", "duckdb")
+    assert view_sql_problem("SELECT * FROM 'x.parquet'", {"deliveries"})
+    assert view_sql_problem("SELECT * FROM deliveries, 'https://e.com/x.csv'", {"deliveries"})
+
+
+def test_duckdb_from_first_subqueries_and_table_statement():
+    ds = {"deliveries"}
+    assert "orders" in view_sql_problem("SELECT * FROM deliveries WHERE k IN (FROM orders)", ds)
+    assert "orders" in view_sql_problem("SELECT * FROM deliveries WHERE k IN (TABLE orders)", ds)
+    assert "orders" in view_sql_problem("SELECT k FROM deliveries UNION ALL TABLE orders", ds)
+    assert "read_csv" in source_sql_problem("SELECT * FROM t WHERE k IN (FROM read_csv('x'))", "duckdb")
+
+
+def test_view_is_one_select():
+    ds = {"orders"}
+    for sql in ("SUMMARIZE orders", "PIVOT orders ON k USING sum(x)", "DESCRIBE orders", "INSTALL httpfs", "SET a = 1"):
+        assert "one SELECT" in view_sql_problem(sql, ds)
+    assert view_sql_problem("(SELECT * FROM orders)", ds) is None
+
+
+def test_cte_names_only_come_from_with():
+    assert "orders" in view_sql_problem("SELECT * FROM orders WINDOW orders AS (ORDER BY 1)", {"deliveries"})
+    sql = "WITH RECURSIVE a(x) AS (SELECT 1), b AS (SELECT * FROM a) SELECT * FROM b"
+    assert view_sql_problem(sql, {"deliveries"}) is None
+
+
+def test_clickhouse_in_table_name():
+    ch = ClickHouseDialect()
+    assert "orders" in view_sql_problem("SELECT * FROM deliveries WHERE k IN orders", {"deliveries"}, ch)
+    assert "orders" in view_sql_problem("SELECT * FROM deliveries WHERE k GLOBAL NOT IN orders", {"deliveries"}, ch)
+    assert view_sql_problem("SELECT * FROM deliveries WHERE k IN deliveries", {"deliveries"}, ch) is None
+
+
+def test_source_refuses_table_functions_called_anywhere():
+    assert "pg_read_file" in source_sql_problem("SELECT pg_read_file('/etc/passwd')", "postgres")
+    assert "dblink" in source_sql_problem("SELECT dblink('c','q')", "postgres")
+    assert "lo_export" in source_sql_problem("SELECT lo_export(1,'/tmp/x')", "postgres")
+    assert source_sql_problem("SELECT format('{}', a) FROM t", "clickhouse") is None
+
+
+def test_sql_must_only_read():
+    assert "INTO" in source_sql_problem("SELECT * INTO t2 FROM t", "postgres")
+    assert "DELETE" in source_sql_problem("WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x", "postgres")
+    assert "INTO" in source_sql_problem("SELECT a FROM t INTO OUTFILE 'x'", "clickhouse")
+    assert "INTO" in view_sql_problem("SELECT * INTO t2 FROM deliveries", {"deliveries"})
+    assert "DELETE" in view_sql_problem("WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x", {"t"})
+    assert source_sql_problem("SELECT 'insert into' AS a FROM t", "postgres") is None
