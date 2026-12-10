@@ -83,11 +83,12 @@ _STATEMENTS = frozenset(
 )
 _SET_OPS = frozenset({"UNION", "INTERSECT", "EXCEPT"})
 #: Words after which a `(` always opens a query.
-_QUERY_BEFORE = frozenset({"EXISTS", "ARRAY", "LATERAL"})
-#: Words after which a `(` opens either a query or an expression: a list, a scalar subquery or a grouping.
+_QUERY_BEFORE = frozenset({"EXISTS", "LATERAL"})
+#: Words after which a `(` opens either a query or an expression: a list, a scalar subquery, a grouping, or the
+#: arguments of ARRAY, which is a subquery in Postgres and DuckDB and a function in ClickHouse.
 _EITHER_BEFORE = frozenset(
-    "IN ANY ALL SOME FROM JOIN SELECT WHERE HAVING QUALIFY PREWHERE AND OR NOT THEN WHEN ELSE CASE ON BY DISTINCT "
-    "RETURNING LIMIT OFFSET IS LIKE ILIKE GLOB SIMILAR TO BETWEEN INTERVAL ESCAPE".split()
+    "ARRAY IN ANY ALL SOME FROM JOIN SELECT WHERE HAVING QUALIFY PREWHERE AND OR NOT THEN WHEN ELSE CASE ON BY "
+    "DISTINCT RETURNING LIMIT OFFSET IS LIKE ILIKE GLOB SIMILAR TO BETWEEN INTERVAL ESCAPE".split()
 )
 #: Words that start an expression and may be followed by a name or a string: `(NOT a)`, `(DATE '2026-01-01')`.
 _EXPRESSION_STARTS = frozenset(

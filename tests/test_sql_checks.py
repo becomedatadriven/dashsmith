@@ -235,3 +235,19 @@ def test_expressions_in_parentheses_still_pass():
     for sql in views:
         assert view_sql_problem(sql, ds) is None, sql
     assert source_sql_problem("SELECT * FROM t WHERE k IN (1, 2) ORDER BY k DESC", "duckdb") is None
+
+
+def test_clickhouse_array_function_is_an_expression():
+    ch = ClickHouseDialect()
+    ds = {"deliveries"}
+    for sql in (
+        "SELECT array(1, 2, 3)",
+        "SELECT arrayJoin(array(1, 2)) FROM deliveries",
+        "SELECT * FROM deliveries WHERE has(array('a', 'b'), s)",
+    ):
+        assert view_sql_problem(sql, ds, ch) is None, sql
+    assert source_sql_problem("SELECT array(1, 2) AS a FROM t", "clickhouse") is None
+    assert source_sql_problem("SELECT * FROM t WHERE has(array(1, 2), k)", "clickhouse") is None
+    assert source_sql_problem("SELECT ARRAY(SELECT 1)", "postgres") is None
+    assert "orders" in view_sql_problem("SELECT ARRAY(SELECT k FROM orders)", ds)
+    assert "subquery that is not a SELECT" in view_sql_problem("SELECT ARRAY((DESC orders))", ds)
