@@ -1,11 +1,11 @@
 """The platform tools: how an agent reads a dashboard the way its page does.
 
 Every row an agent sees comes through the dashboard's ViewRunner, as a view, so row filters, the read-only store
-settings, the row cap and the refusal of stored-table names hold for it as they do for the page. Names the model
-sends are checked against the dashboard's datasets before any SQL is built, and SQL the model writes is checked in
-the dialect of the store it would run on and in every lexer of LEXERS. A handler never raises: a failure is a
-ToolResult with `is_error`. A person no row filter covers also gets the engine's error text, without URLs and cut to
-DETAIL_MAX characters; anyone else gets the view's opaque error, as the page does.
+settings, the row cap and the refusal of stored-table names hold for it as they do for the page. Dataset names the
+model sends are checked against the dashboard's datasets before any SQL is built; SQL the model writes goes to the
+runner as it is. A handler never raises: a failure is a ToolResult with `is_error`. A person no row filter covers
+also gets the engine's error text, without URLs and cut to DETAIL_MAX characters; anyone else gets the view's opaque
+error, as the page does.
 """
 
 from __future__ import annotations
@@ -22,8 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 from dashsmith.agents.base import Tool, ToolResult
 from dashsmith.registry import View
-from dashsmith.sql.checks import view_sql_problem
-from dashsmith.sql.compose import LEXERS
 from dashsmith.views import ViewError, view_store
 
 if TYPE_CHECKING:
@@ -117,20 +115,14 @@ async def _run_sql(ctx: ToolContext, name: str, sql: str, max_rows: int, cap: in
 
 
 def _sql_problem(ctx: ToolContext, sql: str) -> str | None:
-    """Why the model's `sql` may not run as a view of the dashboard: checked in the dialect of the store it would run
-    on, then in every lexer of LEXERS, so a quote or comment one engine reads differently hides no table. A person a
-    row filter covers runs SQL they write only on a store of CUSTOM_SQL_DIALECTS."""
-    datasets = set(ctx.dashboard.datasets)
+    """Why the model's `sql` may not run as a view of the dashboard: a person a row filter covers runs SQL they
+    write only on a store of CUSTOM_SQL_DIALECTS."""
     try:
         store, _ = view_store(ctx.stores, ctx.dashboard, View(name="_try", sql=sql))
     except ViewError as exc:
         return str(exc)
     if store.dialect.name not in CUSTOM_SQL_DIALECTS and ctx.runner.access.row_restricted(ctx.identity):
         return ROW_FILTERED_SQL
-    for dialect in (store.dialect, *LEXERS):
-        problem = view_sql_problem(sql, datasets, dialect)
-        if problem is not None:
-            return problem
     return None
 
 

@@ -31,9 +31,8 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from dashsmith.filters import FilterValues, Option, OptionList, SoFar, resolve, value_type
-from dashsmith.sql.checks import statement_count
 from dashsmith.sql.compose import Shadow, compose, dataset_refs, direct_tables, qualified_tables
-from dashsmith.sql.params import ParamError, ValueType, translate
+from dashsmith.sql.params import ParamError, ValueType, lex, translate
 from dashsmith.stores import Store, Stores, ViewTimeoutError, table_name
 from dashsmith.stores.base import META_TABLE, STAGING_PREFIX, STAGING_SUFFIX
 from dashsmith.stores.values import to_json
@@ -116,6 +115,16 @@ class ViewError(Exception):
 
 class ViewPending(ViewError):
     """A view that reads a dataset whose first load has not finished, and has not failed."""
+
+
+def statement_count(sql: str, dialect=None) -> int:
+    """The statements in `sql`: one plus each `;` outside literals and comments that has code after it."""
+    code = [t for t in lex(sql, dialect) if t.kind not in ("ws", "comment")]
+    count = 1
+    for i, token in enumerate(code):
+        if token.kind == "punct" and token.text == ";" and i + 1 < len(code):
+            count += 1
+    return count
 
 
 def join_names(names: Iterable[str]) -> str:

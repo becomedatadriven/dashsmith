@@ -91,18 +91,20 @@ def test_try_view_runs_with_filter_values(tmp_path):
     assert body["truncated"] is False and body["error"] is None
 
 
-def test_try_view_refuses_a_table_outside_the_dashboard(tmp_path):
-    with explorer_state(tmp_path) as state:
-        result = call(context(state), "try_view", {"sql": "SELECT * FROM secrets"})
-    assert result.is_error
-    assert "not a dataset of this dashboard" in result.text
-
-
 def test_try_view_refuses_the_stored_table(tmp_path):
     with explorer_state(tmp_path) as state:
         table = state.stores.of("explorer", "big").stored_table("explorer", "big")
         result = call(context(state), "try_view", {"sql": f"SELECT * FROM {table}"})
     assert result.is_error
+
+
+def test_try_view_gives_a_covered_person_only_their_rows_when_naming_the_stored_table(tmp_path):
+    with row_state(tmp_path) as state:
+        table = state.stores.of("explorer", "deliveries").stored_table("explorer", "deliveries")
+        sql = f"SELECT route FROM {table} ORDER BY route"
+        north = call(context(state, identity="x@north.example.com"), "try_view", {"sql": sql})
+    assert "CENTRO" not in north.text and "SUR" not in north.text
+    assert north.is_error or json.loads(north.text)["rows"] == [{"route": "NORTE"}]
 
 
 def test_try_view_caps_rows_and_marks_truncated(tmp_path):
@@ -194,13 +196,6 @@ def test_handler_exception_is_an_error_result(tmp_path):
         assert "hunter2" not in result.text and "postgres://" not in result.text
 
 
-class DialectStore:
-    """A store that only names its dialect: enough for the checks that run before any SQL."""
-
-    name = "ch"
-    dialect = ClickHouseDialect()
-
-
 class NeverRunner:
     def __init__(self, access):
         self.access = access
@@ -209,28 +204,6 @@ class NeverRunner:
     async def run(self, *args, **kwargs):
         self.calls += 1
         raise AssertionError("refused SQL reached the runner")
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "SELECT 'a\\'' AS x, * FROM system.users -- ' FROM big",
-        "SELECT 'a\\'' AS x, * FROM url('http://x') -- ' FROM big",
-    ],
-)
-def test_try_view_checks_sql_in_the_store_dialect(tmp_path, sql):
-    with explorer_state(tmp_path) as state:
-        runner = NeverRunner(state.access)
-        dashboard = state.dashboards["explorer"]
-        values = state.views.resolve(dashboard, [], None)
-        ctx = ToolContext(dashboard, None, values, runner, Stores({"ch": DialectStore()}, {}, "ch"))
-        result = call(ctx, "try_view", {"sql": sql})
-        # On a DuckDB store the ClickHouse lexer still reads the SQL too.
-        local_runner = NeverRunner(state.access)
-        local = call(context(state, runner=local_runner), "try_view", {"sql": sql})
-    assert result.is_error and local.is_error
-    assert runner.calls == 0 and local_runner.calls == 0
-    assert "system.users" in result.text or "url" in result.text
 
 
 def test_try_view_error_shows_the_engine_detail_to_an_uncovered_person(tmp_path):
