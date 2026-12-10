@@ -1,4 +1,4 @@
-# Unreleased
+# dashsmith 0.12.0
 
 - `GET /health/alerts` says, per alert, whether it was evaluated after the last scheduled refresh of its inputs:
   `ok`, `late`, `never`, `error`, `delivery_failing` or `unscheduled` (scheduler off), with `expected_by` and
