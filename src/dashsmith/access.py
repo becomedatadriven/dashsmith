@@ -179,6 +179,11 @@ class Access:
                 scope[row_filter.column] = ()
         return scope or None
 
+    def row_filtered_for(self, identity: str | None, slug: str, dataset: str) -> bool:
+        """Whether a row filter restricts the person on this dataset. Such a person reads it only through views, which
+        keep their rows, and learns neither its row count nor its refresh error text."""
+        return self.row_scope(identity, slug, dataset) is not None
+
     def row_restricted(self, identity: str | None) -> bool:
         """Whether some row filter covers the person: an entry matches them, or they are unmatched and it denies."""
         if identity is None or self.is_admin(identity):
