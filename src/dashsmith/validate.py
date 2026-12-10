@@ -99,11 +99,17 @@ def alert_problems(settings: Settings, dashboards: dict[str, Dashboard]) -> list
 
 
 def agent_problems(settings: Settings) -> list[str]:
-    """An `agent:` block of an unknown type or whose harness package is not installed."""
+    """An `agent:` block of an unknown type, whose harness package is not installed, or, for `claude`, with a bad
+    option or agent folder."""
     if settings.agent is None:
         return []
+    from dashsmith.agents.claude import ClaudeAgent
+
     try:
-        agent_type(settings.agent)
+        cls = agent_type(settings.agent)
+        if issubclass(cls, ClaudeAgent):
+            options = {k: v for k, v in settings.agent.items() if k != "type"}
+            cls.check_options(options, root=settings.root, cache_dir=settings.cache_dir)
     except AgentConfigError as exc:
         return [str(exc)]
     return []

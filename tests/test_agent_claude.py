@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 
 import pytest
 
@@ -51,7 +52,7 @@ SERVER = {"type": "sdk", "name": "dashsmith", "instance": None}
 
 @pytest.fixture
 def docs(tmp_path):
-    store = DocStore(tmp_path / "docs.sqlite")
+    store = DocStore(tmp_path / ".cache" / "docs.sqlite")
     yield store
     store.close()
 
@@ -217,6 +218,101 @@ def test_run_fails_on_entries_added_after_start(tmp_path, docs, monkeypatch, add
     assert event.error.startswith("the agent folder holds skills only" if added == "commands" else "symlinks")
 
 
+@pytest.mark.parametrize("workdir", [".", "..", "agent/..", "agent/../..", "../elsewhere", ".cache", ".cache/agent"])
+def test_workdir_must_be_inside_the_project_and_apart_from_the_cache(tmp_path, docs, workdir):
+    with pytest.raises(AgentConfigError, match="agent: workdir"):
+        build_agent({"type": "claude", "workdir": workdir}, root=tmp_path, docs=docs)
+
+
+def test_workdir_containing_the_cache_is_refused(tmp_path):
+    store = DocStore(tmp_path / "data" / "cache" / "docs.sqlite")
+    try:
+        with pytest.raises(AgentConfigError, match="cache"):
+            build_agent({"type": "claude", "workdir": "data"}, root=tmp_path, docs=store)
+        assert isinstance(build_agent({"type": "claude", "workdir": "agent"}, root=tmp_path, docs=store), ClaudeAgent)
+    finally:
+        store.close()
+
+
+def test_symlinked_workdir_leaving_the_project_is_refused(tmp_path, docs):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "agent").symlink_to(tmp_path / "outside")
+    with pytest.raises(AgentConfigError, match="agent: workdir"):
+        build_agent({"type": "claude"}, root=tmp_path / "project", docs=docs)
+
+
+def test_read_hook_denies_the_private_folder(tmp_path):
+    w = tmp_path / "w"
+    private = w / "private"
+    private.mkdir(parents=True)
+    (private / "docs.sqlite").write_text("x")
+    (w / "a.md").write_text("x")
+    hook = read_hook(w, private)
+    assert hook_decision(hook, {"file_path": str(w / "a.md")}) is None
+    assert hook_decision(hook, {"file_path": str(private / "docs.sqlite")}) == "deny"
+
+
+def test_options_hook_guards_the_private_folder(tmp_path):
+    o = build_options({}, Turn(system="s", prompt="p"), tmp_path, SERVER, private_dir=tmp_path / "c")
+    hook = o.hooks["PreToolUse"][0].hooks[0]
+    (tmp_path / "c").mkdir()
+    assert hook_decision(hook, {"file_path": str(tmp_path / "c" / "x")}) == "deny"
+
+
+@pytest.mark.parametrize("name", ["skill.md", "Skill.MD"])
+def test_skill_hooks_check_ignores_file_name_case(tmp_path, docs, name):
+    folder = tmp_path / "agent" / ".claude" / "skills" / "s"
+    folder.mkdir(parents=True)
+    (folder / name).write_text("---\nhooks: {}\n---\n")
+    with pytest.raises(AgentConfigError, match="skills may not define hooks"):
+        build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+
+def validate_settings(tmp_path, agent):
+    from dashsmith.config import Settings
+    from tests.conftest import write_dashboard
+
+    write_dashboard(tmp_path / "dashboards", "d", queries={"rows": "SELECT 1"}, title="D")
+    return Settings(
+        root=tmp_path,
+        dashboards_dir=tmp_path / "dashboards",
+        cache_dir=tmp_path / ".cache",
+        default_source="w",
+        sources={"w": {"type": "fake"}},
+        agent=agent,
+    )
+
+
+@pytest.mark.parametrize(
+    "agent, message",
+    [
+        ({"type": "claude", "workdir": "."}, "agent: workdir"),
+        ({"type": "claude", "max_turns": 0}, "max_turns"),
+        ({"type": "claude", "workdir": ".cache"}, "agent: workdir"),
+    ],
+)
+def test_validate_runs_the_claude_checks(tmp_path, capsys, agent, message):
+    from dashsmith.validate import validate
+
+    assert validate(validate_settings(tmp_path, agent), []) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_validate_runs_the_workdir_check(tmp_path, capsys):
+    from dashsmith.validate import validate
+
+    (tmp_path / "agent" / ".claude" / "commands").mkdir(parents=True)
+    assert validate(validate_settings(tmp_path, {"type": "claude"}), []) == 1
+    assert "holds skills only" in capsys.readouterr().err
+
+
+def test_validate_accepts_a_good_claude_block(tmp_path, capsys):
+    from dashsmith.validate import validate
+
+    assert validate(validate_settings(tmp_path, {"type": "claude"}), []) == 0
+
+
 def hook_decision(hook, args):
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": args, "tool_use_id": "t"}
     out = asyncio.run(hook(payload, "t", {"signal": None}))
@@ -360,7 +456,9 @@ def test_sdk_tool_turns_an_exception_into_an_error_result():
 
     wrapped = sdk_tools((Tool("boom", "d", {"type": "object"}, boom),))[0]
     result = asyncio.run(wrapped.handler({}))
-    assert result["is_error"] is True and "kaput" in result["content"][0]["text"]
+    text = result["content"][0]["text"]
+    assert result["is_error"] is True and "kaput" not in text
+    assert re.fullmatch(r"boom failed \(error [0-9a-f]{8}\)", text)
 
 
 def test_prompt_puts_images_before_the_text():

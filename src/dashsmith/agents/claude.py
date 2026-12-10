@@ -11,7 +11,9 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import os
+import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -41,6 +43,8 @@ except ImportError:  # the `agent` extra is not installed; missing_extra() says 
 if TYPE_CHECKING:
     from dashsmith.docs import DocStore
 
+log = logging.getLogger("dashsmith.agents.claude")
+
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_WORKDIR = "agent"
 DEFAULT_MAX_TURNS = 30
@@ -58,8 +62,8 @@ class SessionDocs:
     entries in append order.
 
     The DocStore file belongs to one project, so the document key is the session id, plus `/<subpath>` for a
-    subagent transcript; the SDK's `project_key` (derived from the working folder) is left out, so a replica
-    whose project sits at another path resumes the same session. An append reads, extends and writes the
+    subagent transcript; the SDK's `project_key` (derived from the working folder) is left out, so a session
+    still resumes after the project moves to another path. An append reads, extends and writes the
     document; one turn per conversation at a time keeps appends to a session from interleaving."""
 
     def __init__(self, docs: DocStore):
@@ -145,7 +149,7 @@ def check_workdir(workdir: Path, label: str) -> None:
             if path.is_symlink():
                 rel = path.relative_to(workdir).as_posix()
                 raise AgentConfigError(f"symlinks are not allowed in the agent folder: {label}/{rel}")
-            if name == "SKILL.md" and name in files:
+            if name.lower() == "skill.md" and name in files:
                 found.append(path)
     for skill in sorted(found):
         try:
@@ -172,13 +176,18 @@ def read_allowed(path: str, workdir: Path) -> bool:
         return False
 
 
-def read_hook(workdir: Path):
-    """The PreToolUse hook for Read: it denies a read whose `file_path` is missing, not a string or outside
-    `workdir`, and gives no opinion otherwise. Hooks run on every call, whatever the permission rules allow."""
+def read_hook(workdir: Path, private_dir: Path | None = None):
+    """The PreToolUse hook for Read: it denies a read whose `file_path` is missing, not a string, outside
+    `workdir` or inside `private_dir` (dashsmith's cache folder), and gives no opinion otherwise. Hooks run on
+    every call, whatever the permission rules allow."""
 
     async def hook(payload: dict[str, Any], tool_use_id: str | None, context: Any) -> dict[str, Any]:
         path = (payload.get("tool_input") or {}).get("file_path")
-        if isinstance(path, str) and read_allowed(path, workdir):
+        if (
+            isinstance(path, str)
+            and read_allowed(path, workdir)
+            and not (private_dir is not None and read_allowed(path, private_dir))
+        ):
             return {}
         return {
             "hookSpecificOutput": {
@@ -215,8 +224,10 @@ def sdk_tools(tools: tuple[Tool, ...]) -> list[Any]:
         async def handler(args: dict[str, Any]) -> dict[str, Any]:
             try:
                 r = await t.handler(args)
-            except Exception as exc:  # a failing tool is the agent's to handle, not the turn's end
-                return {"content": [{"type": "text", "text": f"{t.name} failed: {exc}"}], "is_error": True}
+            except Exception:  # a failing tool is the agent's to handle, not the turn's end
+                error_id = secrets.token_hex(4)
+                log.exception("agent tool %s failed (error %s)", t.name, error_id)
+                return {"content": [{"type": "text", "text": f"{t.name} failed (error {error_id})"}], "is_error": True}
             return {"content": [{"type": "text", "text": r.text}], "is_error": r.is_error}
 
         # The SDK reads a schema with no `properties` as a mapping of parameter names to types.
@@ -232,7 +243,13 @@ def tool_server(tools: tuple[Tool, ...]) -> Any:
 
 
 def build_options(
-    config: dict[str, Any], turn: Turn, workdir: Path, server: Any, session_store: SessionDocs | None = None
+    config: dict[str, Any],
+    turn: Turn,
+    workdir: Path,
+    server: Any,
+    session_store: SessionDocs | None = None,
+    *,
+    private_dir: Path | None = None,
 ) -> Any:
     """The SDK options for one turn: the `agent:` block's options with the turn's `model`, `effort`,
     `mcp_servers` (merged over the configured ones) and `skills` on top."""
@@ -257,7 +274,9 @@ def build_options(
         session_store=session_store,
         include_partial_messages=True,
         can_use_tool=can_use_tool(workdir),
-        hooks={"PreToolUse": [sdk.HookMatcher(matcher="Read", hooks=[read_hook(workdir)], on_failure="block")]},
+        hooks={
+            "PreToolUse": [sdk.HookMatcher(matcher="Read", hooks=[read_hook(workdir, private_dir)], on_failure="block")]
+        },
         env={"ANTHROPIC_API_KEY": api_key} if api_key else {},
         settings=json.dumps(SDK_SETTINGS),
     )
@@ -323,6 +342,7 @@ class ClaudeAgent(Agent):
     def __init__(self, options: dict[str, Any], workdir: Path, docs: DocStore, label: str | None = None):
         self.options = options
         self.workdir = workdir
+        self.private_dir = docs.path.parent
         self.label = label or str(workdir)
         self.sessions = SessionDocs(docs)
 
@@ -332,9 +352,25 @@ class ClaudeAgent(Agent):
 
     @classmethod
     def from_config(cls, options: dict[str, Any], *, root: Path, docs: DocStore) -> ClaudeAgent:
+        workdir = cls.check_options(options, root=root, cache_dir=docs.path.parent)
+        return cls(options, root / workdir, docs, label=workdir)
+
+    @classmethod
+    def check_options(cls, options: dict[str, Any], *, root: Path, cache_dir: Path) -> str:
+        """AgentConfigError for a bad option or agent folder; else `workdir` as the block names it. The folder
+        must sit strictly inside the project and apart from the cache folder, which holds the stores and the
+        conversations, and pass `check_workdir`."""
         workdir = options.get("workdir", DEFAULT_WORKDIR)
         if not isinstance(workdir, str) or Path(workdir).is_absolute():
             raise AgentConfigError("agent: workdir must be a folder relative to the project")
+        folder, project, cache = (root / workdir).resolve(), root.resolve(), cache_dir.resolve()
+        if folder == project or not folder.is_relative_to(project):
+            raise AgentConfigError(f"agent: workdir '{workdir}' must be a folder inside the project, not the project")
+        if folder.is_relative_to(cache) or cache.is_relative_to(folder):
+            raise AgentConfigError(
+                f"agent: workdir '{workdir}' must not contain or sit inside the cache folder, which holds the "
+                "stores and the conversations"
+            )
         servers = options.get("mcp_servers")
         if servers is not None and not isinstance(servers, dict):
             raise AgentConfigError("agent: mcp_servers must be a mapping of server names to their settings")
@@ -342,7 +378,7 @@ class ClaudeAgent(Agent):
         if not isinstance(max_turns, int) or isinstance(max_turns, bool) or max_turns < 1:
             raise AgentConfigError("agent: max_turns must be a positive whole number")
         check_workdir(root / workdir, workdir)
-        return cls(options, root / workdir, docs, label=workdir)
+        return workdir
 
     def _error(self, exc: BaseException) -> str:
         text = str(exc).splitlines()[0] if str(exc) else ""
@@ -360,7 +396,14 @@ class ClaudeAgent(Agent):
         final: Event | None = None
         try:
             self.workdir.mkdir(parents=True, exist_ok=True)
-            opts = build_options(self.options, turn, self.workdir, tool_server(turn.tools), self.sessions)
+            opts = build_options(
+                self.options,
+                turn,
+                self.workdir,
+                tool_server(turn.tools),
+                self.sessions,
+                private_dir=self.private_dir,
+            )
             tool_names: dict[str, str] = {}
             async with contextlib.aclosing(query(prompt=prompt_messages(turn), options=opts)) as messages:
                 async for message in messages:

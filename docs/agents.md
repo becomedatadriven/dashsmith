@@ -55,7 +55,7 @@ agent:
 |---|---|
 | `model` | The model; default `claude-opus-5-5` |
 | `effort` | The SDK's effort level (`low`, `medium`, `high`, `xhigh`, `max`); unset leaves the model's default |
-| `workdir` | The agent's working folder, relative to the project (default `agent`, created on the first turn). Skills live in its `.claude/skills/` |
+| `workdir` | The agent's working folder, relative to the project (default `agent`, created on the first turn). It must be a folder inside the project, not the project itself, and must neither contain nor sit inside `cache_dir`. Skills live in its `.claude/skills/` |
 | `mcp_servers` | More MCP servers for the agent, by name, in the SDK's format |
 | `max_turns` | The most model round trips in one turn (default 30) |
 | `api_key` | The API key, handed to the SDK process only; without it the SDK finds credentials the usual way |
@@ -67,7 +67,7 @@ What the agent can use:
 
 - dashsmith's tools, served in-process as the MCP server `dashsmith`, and the MCP servers named above.
 - With skills on, the `Skill` tool and `Read`. A PreToolUse hook confines `Read` to files inside `workdir`
-  (symlinks and `..` are resolved before the check) on every call, whatever the permission rules say. With
+  and outside `cache_dir` (symlinks and `..` are resolved before the check) on every call, whatever the permission rules say. With
   skills off, no built-in tool.
 - Never `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch` or `NotebookEdit`; any other built-in tool is denied.
 
@@ -85,8 +85,8 @@ reach the agent's context, so keep them free of secrets.
 including what it says between tool calls.
 
 The state a turn returns is `{"session_id": ...}`. The SDK's transcript of the session is kept in dashsmith's
-document store (kind `agent-session`, one document per session), so the next turn resumes it after a restart or
-on another replica.
+document store (kind `agent-session`, one document per session), a local SQLite file in `cache_dir`, so the next
+turn resumes it after a restart, and after the project moves to another path.
 
 ## Writing a harness
 
