@@ -66,10 +66,20 @@ list of skill names, or `"all"`.
 What the agent can use:
 
 - dashsmith's tools, served in-process as the MCP server `dashsmith`, and the MCP servers named above.
-- With skills on, the `Skill` tool and `Read`, and only for files inside `workdir` (symlinks and `..` are
-  resolved before the check); the SDK then reads the project settings in `workdir/.claude/`. With skills off,
-  no built-in tool and no settings file.
+- With skills on, the `Skill` tool and `Read`. A PreToolUse hook confines `Read` to files inside `workdir`
+  (symlinks and `..` are resolved before the check) on every call, whatever the permission rules say. With
+  skills off, no built-in tool.
 - Never `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch` or `NotebookEdit`; any other built-in tool is denied.
+
+`workdir` holds skills only: dashsmith refuses to start the agent when `workdir/.claude/settings.json` or
+`workdir/.claude/settings.local.json` exists, because settings can run hooks and change permissions.
+
+The agent process inherits the dashsmith server's environment, which is where the SDK's usual credentials come
+from when `api_key` is unset. With skills on, `CLAUDE.md` files in `workdir` and in the folders above it can
+reach the agent's context, so keep them free of secrets.
+
+`Finished.text` is the agent's final answer. `TextDelta` events carry everything it writes during the turn,
+including what it says between tool calls.
 
 The state a turn returns is `{"session_id": ...}`. The SDK's transcript of the session is kept in dashsmith's
 document store (kind `agent-session`, one document per session), so the next turn resumes it after a restart or

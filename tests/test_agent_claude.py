@@ -21,6 +21,7 @@ from claude_agent_sdk import (  # noqa: E402
 
 from dashsmith.agents import available, build_agent  # noqa: E402
 from dashsmith.agents.base import (  # noqa: E402
+    AgentConfigError,  # noqa: E402
     Failed,
     Finished,
     Image,
@@ -38,6 +39,7 @@ from dashsmith.agents.claude import (  # noqa: E402
     can_use_tool,
     prompt_messages,
     read_allowed,
+    read_hook,
     sdk_tools,
     to_events,
 )
@@ -75,6 +77,77 @@ def test_from_config_resolves_workdir_under_the_project(tmp_path, docs):
     assert agent.workdir == tmp_path / "agent"
     agent = build_agent({"type": "claude", "workdir": "ai"}, root=tmp_path, docs=docs)
     assert agent.workdir == tmp_path / "ai"
+
+
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_settings_files_in_the_workdir_are_refused(tmp_path, docs, name):
+    (tmp_path / "agent" / ".claude").mkdir(parents=True)
+    (tmp_path / "agent" / ".claude" / name).write_text("{}")
+    with pytest.raises(AgentConfigError, match=f"holds skills only; remove .*{name}"):
+        build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+
+def test_skills_in_the_workdir_are_fine(tmp_path, docs):
+    (tmp_path / "agent" / ".claude" / "skills" / "s").mkdir(parents=True)
+    (tmp_path / "agent" / ".claude" / "skills" / "s" / "SKILL.md").write_text("x")
+    assert isinstance(build_agent({"type": "claude"}, root=tmp_path, docs=docs), ClaudeAgent)
+
+
+def hook_decision(hook, args):
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": args, "tool_use_id": "t"}
+    out = asyncio.run(hook(payload, "t", {"signal": None}))
+    return out.get("hookSpecificOutput", {}).get("permissionDecision")
+
+
+def test_read_hook_denies_paths_outside_the_workdir(tmp_path):
+    w = tmp_path / "w"
+    w.mkdir()
+    (w / "a.md").write_text("x")
+    (w / "link").symlink_to(tmp_path)
+    hook = read_hook(w)
+    assert hook_decision(hook, {"file_path": str(w / "a.md")}) is None
+    assert hook_decision(hook, {"file_path": "a.md"}) is None
+    for args in (
+        {"file_path": str(w / ".." / "secret")},
+        {"file_path": str(w / "link" / "secret")},
+        {"file_path": "/etc/passwd"},
+        {},
+        {"file_path": 3},
+    ):
+        assert hook_decision(hook, args) == "deny"
+
+
+def test_options_confine_read_with_a_hook(tmp_path):
+    o = options({}, Turn(system="s", prompt="p", options={"skills": "all"}), tmp_path)
+    [matcher] = o.hooks["PreToolUse"]
+    assert matcher.matcher == "Read" and matcher.on_failure == "block" and len(matcher.hooks) == 1
+    o = options({}, Turn(system="s", prompt="p"), tmp_path)
+    assert o.hooks["PreToolUse"][0].matcher == "Read"
+
+
+def test_run_closes_the_sdk_stream_when_the_consumer_stops(tmp_path, docs, monkeypatch):
+    from dashsmith.agents import claude
+
+    closed = []
+
+    async def fake_query(*, prompt, options):
+        try:
+            delta = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}}
+            while True:
+                yield StreamEvent(uuid="u", session_id="sid", event=delta)
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(claude, "query", fake_query)
+    agent = build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+    async def go():
+        stream = agent.run(Turn(system="s", prompt="p"))
+        assert await anext(stream) == TextDelta("Hi")
+        await stream.aclose()
+        assert closed == [True]
+
+    asyncio.run(go())
 
 
 def test_options_without_skills_have_no_builtin_tools(tmp_path):

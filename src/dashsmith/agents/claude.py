@@ -1,13 +1,15 @@
 """The built-in `claude` harness, on the Claude Agent SDK (the `agent` extra).
 
-The agent gets no built-in tool but Read, and only when skills are on; Read is confined to the agent's working
-folder by `can_use_tool`. Everything else it reaches goes through dashsmith's tools, served in-process as the
-`dashsmith` MCP server, and through the MCP servers the `agent:` block or the turn names."""
+The agent gets no built-in tool but Read and Skill, and only when skills are on; a PreToolUse hook confines Read
+to the agent's working folder, and `can_use_tool` denies every other built-in tool the CLI asks about.
+Everything else it reaches goes through dashsmith's tools, served in-process as the `dashsmith` MCP server, and
+through the MCP servers the `agent:` block or the turn names."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -41,6 +43,7 @@ DEFAULT_MAX_TURNS = 30
 SERVER_NAME = "dashsmith"
 SESSION_KIND = "agent-session"
 DISALLOWED_TOOLS = ["Bash", "Write", "Edit", "WebFetch", "WebSearch", "NotebookEdit"]
+SETTINGS_FILES = ("settings.json", "settings.local.json")
 _MCP_PREFIX = f"mcp__{SERVER_NAME}__"
 _MAX_ERROR = 300
 
@@ -113,9 +116,28 @@ def read_allowed(path: str, workdir: Path) -> bool:
         return False
 
 
+def read_hook(workdir: Path):
+    """The PreToolUse hook for Read: it denies a read whose `file_path` is missing, not a string or outside
+    `workdir`, and gives no opinion otherwise. Hooks run on every call, whatever the permission rules allow."""
+
+    async def hook(payload: dict[str, Any], tool_use_id: str | None, context: Any) -> dict[str, Any]:
+        path = (payload.get("tool_input") or {}).get("file_path")
+        if isinstance(path, str) and read_allowed(path, workdir):
+            return {}
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Read is limited to the agent's working folder.",
+            }
+        }
+
+    return hook
+
+
 def can_use_tool(workdir: Path):
-    """The SDK permission callback: Read inside `workdir`, the Skill tool and MCP tools are allowed; every other
-    built-in tool is denied."""
+    """The SDK permission callback, for the calls the CLI's rules leave to it: Read inside `workdir`, the Skill
+    tool and MCP tools are allowed; every other built-in tool is denied."""
 
     async def check(name: str, args: dict[str, Any], context: Any):
         if name.startswith("mcp__") or name == "Skill":
@@ -179,6 +201,7 @@ def build_options(
         session_store=session_store,
         include_partial_messages=True,
         can_use_tool=can_use_tool(workdir),
+        hooks={"PreToolUse": [sdk.HookMatcher(matcher="Read", hooks=[read_hook(workdir)], on_failure="block")]},
         env={"ANTHROPIC_API_KEY": api_key} if api_key else {},
     )
 
@@ -260,6 +283,12 @@ class ClaudeAgent(Agent):
         max_turns = options.get("max_turns", DEFAULT_MAX_TURNS)
         if not isinstance(max_turns, int) or isinstance(max_turns, bool) or max_turns < 1:
             raise AgentConfigError("agent: max_turns must be a positive whole number")
+        for name in SETTINGS_FILES:
+            if (root / workdir / ".claude" / name).exists():
+                raise AgentConfigError(
+                    f"the agent folder holds skills only; remove {workdir}/.claude/{name} "
+                    "(settings can run hooks and change permissions)"
+                )
         return cls(options, root / workdir, docs)
 
     def _error(self, exc: BaseException) -> str:
@@ -275,14 +304,15 @@ class ClaudeAgent(Agent):
             self.workdir.mkdir(parents=True, exist_ok=True)
             opts = build_options(self.options, turn, self.workdir, tool_server(turn.tools), self.sessions)
             tool_names: dict[str, str] = {}
-            async for message in query(prompt=prompt_messages(turn), options=opts):
-                for event in to_events(message, tool_names):
-                    if final is not None:
-                        continue
-                    if isinstance(event, Finished | Failed):
-                        final = event
-                    else:
-                        yield event
+            async with contextlib.aclosing(query(prompt=prompt_messages(turn), options=opts)) as messages:
+                async for message in messages:
+                    for event in to_events(message, tool_names):
+                        if final is not None:
+                            continue
+                        if isinstance(event, Finished | Failed):
+                            final = event
+                        else:
+                            yield event
         except Exception as exc:
             if final is None:
                 final = Failed(self._error(exc))
