@@ -117,3 +117,27 @@ def test_sql_must_only_read():
     assert "INTO" in view_sql_problem("SELECT * INTO t2 FROM deliveries", {"deliveries"})
     assert "DELETE" in view_sql_problem("WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x", {"t"})
     assert source_sql_problem("SELECT 'insert into' AS a FROM t", "postgres") is None
+
+
+def test_duckdb_quoted_names_that_look_like_files_are_not_tables():
+    assert source_sql_problem('SELECT * FROM "x.csv"', "duckdb")
+    assert source_sql_problem('SELECT * FROM "s3://b/*.parquet"', "duckdb")
+    assert source_sql_problem('SELECT * FROM "dir/x"', "duckdb")
+    assert source_sql_problem('SELECT * FROM "Orders"', "duckdb") is None
+
+
+def test_cte_bodies_are_queries():
+    for body in ("PIVOT orders ON k USING sum(v)", "SUMMARIZE orders", "DESCRIBE orders"):
+        sql = f"WITH x AS ({body}) SELECT * FROM x"
+        assert "one SELECT" in view_sql_problem(sql, {"orders"})
+        assert "one SELECT" in source_sql_problem(sql, "duckdb")
+    assert view_sql_problem("WITH x AS (FROM orders) SELECT * FROM x", {"orders"}) is None
+
+
+def test_cte_names_are_scoped_to_their_query():
+    sql = "SELECT * FROM (WITH orders AS (SELECT 1 k) SELECT * FROM orders) t, orders"
+    assert "orders" in view_sql_problem(sql, {"deliveries"})
+    nested = "WITH a AS (SELECT 1) SELECT * FROM (SELECT * FROM a) t"
+    assert view_sql_problem(nested, {"deliveries"}) is None
+    later = "WITH a AS (SELECT * FROM orders), orders AS (SELECT 1) SELECT * FROM a"
+    assert "orders" in view_sql_problem(later, {"deliveries"})

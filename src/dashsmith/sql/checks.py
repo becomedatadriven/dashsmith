@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from dashsmith.sql.dialects import ClickHouseDialect, Dialect
 from dashsmith.sql.params import Token, lex
@@ -84,6 +84,8 @@ class _TableRef:
     name: str
     call: bool
     literal: bool = False
+    file_like: bool = False  # a quoted part holding a path, URL or extension
+    cte: bool = False  # an unqualified name declared by a WITH in scope
 
 
 @dataclass
@@ -91,6 +93,7 @@ class _Scope:
     active: bool  # a FROM here starts a table list (false inside an expression's parentheses)
     in_from: bool = False
     expect: bool = False
+    ctes: set[str] = field(default_factory=set)
 
 
 def _code(sql: str, dialect: Dialect | None) -> list[Token]:
@@ -138,15 +141,18 @@ def _table_refs(code: list[Token]) -> list[_TableRef]:
     follows. A string where a table is expected is a literal ref."""
     refs: list[_TableRef] = []
     scopes = [_Scope(active=True)]
+    declared = _cte_declarations(code)
     i = 0
     while i < len(code):
-        token, scope = code[i], scopes[-1]
+        scope = scopes[-1]
+        scope.ctes.update(declared.get(i, ()))
+        token = code[i]
         nxt = code[i + 1] if i + 1 < len(code) else None
         if _punct(token, "("):
             subquery = _is_subquery_start(code, i)
             table_context = scope.expect
             scope.expect = False
-            scopes.append(_Scope(active=subquery or table_context))
+            scopes.append(_Scope(active=subquery or table_context, ctes=set(scope.ctes)))
             scopes[-1].in_from = scopes[-1].expect = table_context and not subquery
         elif _punct(token, ")"):
             if len(scopes) > 1:
@@ -180,13 +186,16 @@ def _table_refs(code: list[Token]) -> list[_TableRef]:
 
 
 def _take_name(code: list[Token], i: int, scope: _Scope, refs: list[_TableRef]) -> int:
-    parts = [_part(code[i])]
+    tokens = [code[i]]
     i += 1
     while i + 1 < len(code) and _punct(code[i], ".") and _is_name(code[i + 1]):
-        parts.append(_part(code[i + 1]))
+        tokens.append(code[i + 1])
         i += 2
     scope.expect = False
-    refs.append(_TableRef(".".join(parts), i < len(code) and _punct(code[i], "(")))
+    name = ".".join(_part(t) for t in tokens)
+    file_like = any(t.kind == "ident" and any(c in _part(t) for c in "/:*.") for t in tokens)
+    cte = len(tokens) == 1 and name.lower() in scope.ctes
+    refs.append(_TableRef(name, i < len(code) and _punct(code[i], "("), file_like=file_like, cte=cte))
     return i
 
 
@@ -201,17 +210,18 @@ def _skip_parens(code: list[Token], j: int) -> int:
     return j
 
 
-def _cte_names(code: list[Token]) -> set[str]:
-    """The names declared right after WITH [RECURSIVE] and after the commas between CTEs: `name [(columns)] AS (`."""
-    names = set()
+def _cte_declarations(code: list[Token]) -> dict[int, list[str]]:
+    """The CTEs declared right after WITH [RECURSIVE] and after the commas between CTEs (`name [(columns)] AS (`),
+    by the token index from which each name is visible: after its body, or from the body's `(` when recursive."""
+    visible: dict[int, list[str]] = {}
     for i, token in enumerate(code):
         if not _is(token, "WITH"):
             continue
         j = i + 1
-        if j < len(code) and _is(code[j], "RECURSIVE"):
-            j += 1
+        recursive = j < len(code) and _is(code[j], "RECURSIVE")
+        j += recursive
         while j < len(code) and _is_name(code[j]):
-            name = _part(code[j])
+            name = _part(code[j]).lower()
             j += 1
             if j < len(code) and _punct(code[j], "("):
                 j = _skip_parens(code, j)
@@ -224,13 +234,41 @@ def _cte_names(code: list[Token]) -> set[str]:
                 j += 1
             if j >= len(code) or not _punct(code[j], "("):
                 break
-            names.add(name.lower())
-            j = _skip_parens(code, j)
+            end = _skip_parens(code, j)
+            visible.setdefault(j if recursive else end, []).append(name)
+            j = end
             if j < len(code) and _punct(code[j], ","):
                 j += 1
             else:
                 break
-    return names
+    return visible
+
+
+def _cte_body_not_query(code: list[Token]) -> bool:
+    """A CTE body does not start with a query keyword or a `(`."""
+    for i, token in enumerate(code):
+        if _is(token, "AS") and i + 1 < len(code) and _punct(code[i + 1], "(") and _declares_cte(code, i):
+            body = code[i + 2] if i + 2 < len(code) else None
+            if body is None or not (_punct(body, "(") or (body.kind == "word" and body.text.upper() in _QUERY_STARTS)):
+                return True
+    return False
+
+
+def _declares_cte(code: list[Token], as_index: int) -> bool:
+    """The `AS` at `as_index` closes a CTE head: a name, or a name and column list, right after WITH, RECURSIVE or
+    the `,` that ends the previous CTE."""
+    j = as_index - 1
+    if j >= 0 and _punct(code[j], ")"):
+        depth = 0
+        while j >= 0:
+            depth += _punct(code[j], ")") - _punct(code[j], "(")
+            j -= 1
+            if depth == 0:
+                break
+    if j < 0 or not _is_name(code[j]):
+        return False
+    j -= 1
+    return j >= 0 and (_is(code[j], "WITH") or _is(code[j], "RECURSIVE") or _punct(code[j], ","))
 
 
 def _writes(code: list[Token]) -> str | None:
@@ -261,13 +299,15 @@ def source_sql_problem(sql: str, dialect: str) -> str | None:
         return "source SQL must be one SELECT statement"
     if (word := _writes(code)) is not None:
         return f"source SQL must only read, and it contains {word}"
+    if _cte_body_not_query(code):
+        return "source SQL must be one SELECT statement"
     outside = TABLE_FUNCTIONS.get(dialect, frozenset())
     for i, token in enumerate(code):
         if _is_name(token) and _part(token).lower() in outside and i + 1 < len(code) and _punct(code[i + 1], "("):
             return f"{_part(token)}(...) is a table function that reaches outside the warehouse"
     for ref in _table_refs(code):
-        if ref.literal:
-            return f"{ref.name} is a string read as a table, which reaches outside the warehouse"
+        if ref.literal or (dialect == "duckdb" and ref.file_like):
+            return f"{ref.name} is read as a file, which reaches outside the warehouse"
     return None
 
 
@@ -279,12 +319,14 @@ def view_sql_problem(sql: str, datasets: set[str], dialect: Dialect | None = Non
         return "view SQL must be one SELECT statement"
     if (word := _writes(code)) is not None:
         return f"view SQL must only read, and it contains {word}"
-    allowed = {name.lower() for name in datasets} | _cte_names(code)
+    if _cte_body_not_query(code):
+        return "view SQL must be one SELECT statement"
+    allowed = {name.lower() for name in datasets}
     for ref in _table_refs(code):
         if ref.call:
             return f"view calls the table function {ref.name}"
         if "." in ref.name:
             return f"view names {ref.name}; views read datasets by name, with no schema"
-        if ref.name.lower() not in allowed:
+        if not ref.cte and ref.name.lower() not in allowed:
             return f"view reads {ref.name}, which is not a dataset of this dashboard"
     return None
