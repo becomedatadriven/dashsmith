@@ -14,7 +14,6 @@ import duckdb
 
 from dashsmith.sql.dialects import DuckDBDialect
 from dashsmith.stores.base import (
-    DOCS_TABLE,
     META_TABLE,
     ROW_ORDINAL,
     STAGING_SUFFIX,
@@ -26,7 +25,6 @@ from dashsmith.stores.base import (
     StoreError,
     ViewRows,
     ViewTimeoutError,
-    docs_now,
     probe_shadowing,
     table_name,
 )
@@ -160,14 +158,12 @@ class DuckDBStore(Store):
 
     type = "duckdb"
     dialect = DuckDBDialect()
-    supports_docs = True
 
     def __init__(self, name: str, conn: duckdb.DuckDBPyConnection, path: Path | None):
         super().__init__(name)
         self.path = path
         self._conn = conn
         self._lock = _writer_lock(path)
-        self._docs_ready = False
         with self._lock:
             conn.execute(
                 f"CREATE TABLE IF NOT EXISTS {META_TABLE} (slug VARCHAR, dataset VARCHAR, "
@@ -418,66 +414,6 @@ class DuckDBStore(Store):
             return dataclasses.replace(restored, row_count=loader.row_count, columns=loader.stored_columns())
 
         self._write(slug, dataset, None if rows is None else [rows], finish)
-
-    # Documents
-
-    def _docs_cursor(self) -> duckdb.DuckDBPyConnection:
-        """A cursor on the database with the documents table in place, created on first use."""
-        with self._lock:
-            if not self._docs_ready:
-                self._conn.execute(
-                    f"CREATE TABLE IF NOT EXISTS {DOCS_TABLE} (kind VARCHAR, key VARCHAR, "
-                    "updated_at VARCHAR NOT NULL, body VARCHAR NOT NULL, PRIMARY KEY (kind, key))"
-                )
-                self._docs_ready = True
-            return self._conn.cursor()
-
-    def docs_put(self, kind: str, key: str, body: dict) -> None:
-        cur = self._docs_cursor()
-        try:
-            with self._lock:
-                cur.execute(
-                    f"INSERT OR REPLACE INTO {DOCS_TABLE} (kind, key, updated_at, body) VALUES (?, ?, ?, ?)",
-                    [kind, key, docs_now(), json.dumps(body)],
-                )
-        except duckdb.Error as exc:
-            raise StoreError(f"document {kind}/{key} could not be stored: {exc}") from exc
-        finally:
-            cur.close()
-
-    def docs_get(self, kind: str, key: str) -> dict | None:
-        cur = self._docs_cursor()
-        try:
-            row = cur.execute(f"SELECT body FROM {DOCS_TABLE} WHERE kind = ? AND key = ?", [kind, key]).fetchone()
-        except duckdb.Error as exc:
-            raise StoreError(f"document {kind}/{key} could not be read: {exc}") from exc
-        finally:
-            cur.close()
-        return None if row is None else json.loads(row[0])
-
-    def docs_list(self, kind: str, prefix: str = "") -> list[tuple[str, str]]:
-        cur = self._docs_cursor()
-        try:
-            rows = cur.execute(
-                f"SELECT key, updated_at FROM {DOCS_TABLE} WHERE kind = ? AND starts_with(key, ?) "
-                "ORDER BY updated_at DESC, key DESC",
-                [kind, prefix],
-            ).fetchall()
-        except duckdb.Error as exc:
-            raise StoreError(f"documents of {kind} could not be listed: {exc}") from exc
-        finally:
-            cur.close()
-        return [(key, updated_at) for key, updated_at in rows]
-
-    def docs_delete(self, kind: str, key: str) -> None:
-        cur = self._docs_cursor()
-        try:
-            with self._lock:
-                cur.execute(f"DELETE FROM {DOCS_TABLE} WHERE kind = ? AND key = ?", [kind, key])
-        except duckdb.Error as exc:
-            raise StoreError(f"document {kind}/{key} could not be deleted: {exc}") from exc
-        finally:
-            cur.close()
 
     def close(self) -> None:
         """Close the connection once a write in progress has finished."""

@@ -6,7 +6,6 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
@@ -27,19 +26,12 @@ MAX_TABLE_NAME_BYTES = MAX_IDENTIFIER_BYTES - len(STAGING_SUFFIX)
 #: The prefix of the staging tables a store names per write (see ClickHouseStore): no view may name one.
 STAGING_PREFIX = "_dashsmith_staging_"
 META_TABLE = "_dashsmith_datasets"
-#: The table of JSON documents a store keeps beside the datasets (Store.docs_put); no view may name it.
-DOCS_TABLE = "_dashsmith_docs"
 #: The slug prefix of the tables `validate --run` writes into a warehouse store.
 VALIDATE_PREFIX = "dashsmith_validate__"
 #: The slug of the tables check_shadowing writes. Dashboard slugs never start with `_`, so it is no dashboard's.
 SHADOWING_PROBE_SLUG = VALIDATE_PREFIX + "_probe"
 #: A hidden column of every stored table: the row's position in the result, which reads order by.
 ROW_ORDINAL = "_dashsmith_row"
-
-
-def docs_now() -> str:
-    """The current UTC time as the `updated_at` of a document: ISO 8601 with microseconds, which sorts as time."""
-    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 class StoreError(RuntimeError):
@@ -174,8 +166,6 @@ class Store(ABC):
     requires: ClassVar[tuple[str, str] | None] = None
     #: Whether views on this store may restrict rows per person.
     supports_row_filters: ClassVar[bool] = True
-    #: Whether the store keeps JSON documents (docs_put, docs_get, docs_list, docs_delete).
-    supports_docs: ClassVar[bool] = False
     #: How view SQL on this store binds its parameters.
     dialect: ClassVar[Dialect]
 
@@ -288,22 +278,6 @@ class Store(ABC):
     def write(self, slug: str, dataset: str, entry: dict[str, Any]) -> None:
         """Store an entry: its metadata keys, and its "rows" when it has them."""
         self.restore(slug, dataset, DatasetMeta.from_entry(entry), entry.get("rows"))
-
-    def docs_put(self, kind: str, key: str, body: dict) -> None:
-        """Store `body` as the document `key` of `kind`, replacing any there, with `updated_at` set to now."""
-        raise StoreError(f"store {self.name} cannot keep documents")
-
-    def docs_get(self, kind: str, key: str) -> dict | None:
-        """The document `key` of `kind`, or None when there is none."""
-        raise StoreError(f"store {self.name} cannot keep documents")
-
-    def docs_list(self, kind: str, prefix: str = "") -> list[tuple[str, str]]:
-        """The (key, updated_at) of each document of `kind` whose key starts with `prefix`, newest first."""
-        raise StoreError(f"store {self.name} cannot keep documents")
-
-    def docs_delete(self, kind: str, key: str) -> None:
-        """Remove the document `key` of `kind`; nothing happens when there is none."""
-        raise StoreError(f"store {self.name} cannot keep documents")
 
     def close(self) -> None:  # noqa: B027 - optional hook
         """Release connections; called once when the app stops."""
