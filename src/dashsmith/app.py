@@ -241,6 +241,7 @@ def create_app(
                 tasks.append(asyncio.create_task(refresher.worker()))
                 if settings.scheduler:
                     tasks.append(asyncio.create_task(refresher.scheduler()))
+                    tasks.append(asyncio.create_task(refresher.first_evaluations()))
             log.info("dashsmith %s serving %d dashboards: %s", __version__, len(dashboards), ", ".join(dashboards))
             yield
         finally:

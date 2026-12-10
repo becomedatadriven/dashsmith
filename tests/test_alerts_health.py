@@ -1,6 +1,7 @@
 """GET /health/alerts: whether each alert was evaluated when its inputs' schedules say it should have been."""
 
 import textwrap
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -257,3 +258,66 @@ def test_api_alerts_keeps_its_fields(tmp_path):
         settle(c)
         [alert] = c.get(f"/api/dashboards/{SLUG}/alerts").json()["alerts"]
     assert set(alert) == {"name", "title", "description", "firing", "error", "delivery_failing", "instances"}
+
+
+def cached_then_alerted(tmp_path, rows):
+    """The cloud-costs project, its cache filled by a first start that had no alert, then its alert added."""
+    fake = project(tmp_path, rows)
+    alert_file = tmp_path / "dashboards" / SLUG / "alerts" / f"{ALERT}.py"
+    alert_body = alert_file.read_text()
+    alert_file.unlink()
+    yml = tmp_path / "dashboards" / SLUG / "dashboard.yml"
+    with_alert = yml.read_text()
+    yml.write_text("\n".join(line for line in with_alert.splitlines() if not line.startswith("alerts:")) + "\n")
+    with client_for(tmp_path, fake) as c:
+        drain(c.app.state.refresher)
+    alert_file.write_text(alert_body)
+    yml.write_text(with_alert)
+    fake.calls.clear()
+    return fake
+
+
+def first_pass(c):
+    """Wait for the start-up refresh and the first evaluation of the alerts never evaluated."""
+    refresher = c.app.state.refresher
+    for _ in range(100):
+        if refresher.first_evaluations_done:
+            return c.app.state.engine
+        time.sleep(0.05)
+    raise AssertionError("the first evaluations never finished")
+
+
+def test_a_new_alert_on_fresh_inputs_is_evaluated_at_start_up(tmp_path):
+    fake = cached_then_alerted(tmp_path, [{"provider": "AWS", "amount": 150}])
+    with client_for(tmp_path, fake, scheduler=True) as c:
+        engine = first_pass(c)
+        assert fake.calls == []
+        assert engine.states.read_meta(SLUG, ALERT)["last_evaluated_at"] is not None
+        assert engine.states.load((SLUG, ALERT, "AWS")).state == FIRING
+        r = c.get("/health/alerts")
+    assert r.status_code == 200
+    assert only(r.json())["status"] == "ok"
+
+
+def test_an_alert_evaluated_before_is_not_evaluated_at_start_up(tmp_path):
+    fake = project(tmp_path, [])
+    with client_for(tmp_path, fake, scheduler=True) as c:
+        first_pass(c)
+        before = c.app.state.engine.states.read_meta(SLUG, ALERT)["last_evaluated_at"]
+    assert before is not None
+    fake.calls.clear()
+    with client_for(tmp_path, fake, scheduler=True) as c:
+        engine = first_pass(c)
+        assert fake.calls == []
+        assert engine.states.read_meta(SLUG, ALERT)["last_evaluated_at"] == before
+
+
+def test_scheduler_off_does_not_evaluate_new_alerts_at_start_up(tmp_path):
+    fake = cached_then_alerted(tmp_path, [{"provider": "AWS", "amount": 150}])
+    with client_for(tmp_path, fake) as c:
+        drain(c.app.state.refresher)
+        time.sleep(0.3)
+        engine = c.app.state.engine
+        assert c.app.state.refresher.first_evaluations_done is False
+        assert engine.states.read_meta(SLUG, ALERT)["last_evaluated_at"] is None
+        assert engine.states.load((SLUG, ALERT, "AWS")) is None

@@ -112,7 +112,9 @@ A notifier `notify` names that `dashsmith.yml` does not define is a `validate` e
 ## When it runs
 
 After a refresh in which at least one of the alert's inputs ran (on its cron, at start-up or on "Refresh now"),
-once that refresh's transforms are done. An alert has no schedule of its own.
+once that refresh's transforms are done. An alert has no schedule of its own. With the scheduler on, an alert
+that has never been evaluated (one just added to a dashboard whose results are fresh) is also evaluated at
+start-up, on the stored rows, once the start-up refresh is done; that first evaluation notifies like any other.
 
 The refresher's scheduler, every 30 seconds, also works from the stored state without running `check`: it sends
 reminders that are due and retries messages that a notifier did not accept. With the scheduler off
@@ -243,8 +245,8 @@ When several apply, the first of `error`, `delivery_failing`, then `late` or `ne
 delivery shows even when the scheduler is off. A refresh whose query or transform fails still leads to an
 evaluation, and that evaluation is an error, so the alert shows `error`. A refresh pass that stops on an
 unexpected failure (in the log as `refresh of <folder> stopped`) evaluates nothing, and the alert shows `late`.
-An alert added to a dashboard whose results are fresh at start-up shows `never` until its inputs' next
-scheduled refresh.
+An alert that has never been evaluated is evaluated at start-up, once the start-up refresh is done, so a new
+alert shows `never` only until then.
 
 | Parameter | Value | Bad or unknown value |
 |---|---|---|

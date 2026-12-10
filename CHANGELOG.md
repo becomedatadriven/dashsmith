@@ -5,6 +5,9 @@
   `last_evaluated_at`. It answers 200 when every alert is ok or unscheduled and 503 otherwise, so a scheduler
   task polling it fails when an alert did not run. `dashboard` and `alert` narrow it, `late_after` sets the
   grace in minutes (default 30). It is public like `/health` and returns no values or error text.
+- With the scheduler on, an alert that has never been evaluated is evaluated at start-up on the stored rows,
+  once the start-up refresh is done: a new alert on fresh results does not wait for its inputs' next
+  scheduled refresh. Alerts evaluated before are left alone.
 
 # dashsmith 0.11.0
 

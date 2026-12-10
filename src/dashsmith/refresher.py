@@ -2,7 +2,8 @@
 
 A query runs on its data source; a Python transform runs here on the stored rows of its inputs, after them.
 After a pass, the alerts that read a dataset of the pass are evaluated; every scheduler tick lets the alert
-engine retry deliveries and send due reminders.
+engine retry deliveries and send due reminders. With the scheduler on, once the start-up refresh is done, the
+alerts never evaluated before are evaluated on the stored rows.
 """
 
 from __future__ import annotations
@@ -84,6 +85,8 @@ class Refresher:
         self._pending: dict[str, set[str]] = {}
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._next: dict[tuple[str, str], datetime] = {}
+        #: True once `first_evaluations` has evaluated the alerts never evaluated before.
+        self.first_evaluations_done = False
         # Refreshes and alert work run on these threads, which nothing else uses: a request waiting on a view can
         # never hold the thread a refresh needs.
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="dashsmith-refresh")
@@ -222,6 +225,15 @@ class Refresher:
             stale = self.outdated(dashboard, at)
             if stale:
                 self.enqueue(slug, stale, reason="startup")
+
+    async def first_evaluations(self) -> None:
+        """Once the queue is empty (the start-up refresh has run), evaluate the alerts that have never been
+        evaluated, on their inputs' stored rows: an alert whose inputs were fresh at start-up is not left waiting
+        for their next scheduled refresh."""
+        await self._queue.join()
+        if self.engine is not None:
+            await self._in_thread(self.engine.evaluate_unevaluated)
+        self.first_evaluations_done = True
 
     async def scheduler(self, tick_seconds: float = 30) -> None:
         """Runs each dataset on its cron, from now on, and ticks the alert engine."""
