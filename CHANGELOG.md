@@ -1,4 +1,4 @@
-# Unreleased
+# dashsmith 0.13.0
 
 - `fire_after` and `resolve_after` on an alert's entry in `dashboard.yml`: an instance fires only after that
   many scheduled refreshes in a row return its key, and resolves only after that many in a row do not. Before
