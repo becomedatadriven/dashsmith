@@ -72,7 +72,9 @@ What the agent can use:
 - Never `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch` or `NotebookEdit`; any other built-in tool is denied.
 
 `workdir` holds skills only: dashsmith refuses to start the agent when `workdir/.claude/settings.json` or
-`workdir/.claude/settings.local.json` exists, because settings can run hooks and change permissions.
+`workdir/.claude/settings.local.json` exists, because settings can run hooks and change permissions. Skills are instructions only: their inline shell blocks
+are turned off, and a skill whose `SKILL.md` frontmatter defines `hooks` is refused. These checks run at start-up
+and again before every turn, which then ends in `Failed`.
 
 The agent process inherits the dashsmith server's environment, which is where the SDK's usual credentials come
 from when `api_key` is unset. With skills on, `CLAUDE.md` files in `workdir` and in the folders above it can

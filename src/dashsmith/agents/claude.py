@@ -10,9 +10,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import yaml
 
 from dashsmith.agents.base import (
     Agent,
@@ -43,6 +46,8 @@ DEFAULT_MAX_TURNS = 30
 SERVER_NAME = "dashsmith"
 SESSION_KIND = "agent-session"
 DISALLOWED_TOOLS = ["Bash", "Write", "Edit", "WebFetch", "WebSearch", "NotebookEdit"]
+# Flag-level settings for the SDK process: skills and commands run no inline shell blocks.
+SDK_SETTINGS = {"disableSkillShellExecution": True}
 SETTINGS_FILES = ("settings.json", "settings.local.json")
 _MCP_PREFIX = f"mcp__{SERVER_NAME}__"
 _MAX_ERROR = 300
@@ -99,6 +104,43 @@ class SessionDocs:
         if not key.get("subpath"):
             for subpath in await self.list_subkeys(key):
                 await asyncio.to_thread(self.docs.delete, SESSION_KIND, f"{doc_key}/{subpath}")
+
+
+def _frontmatter(text: str) -> dict[str, Any] | None:
+    """The YAML mapping of a leading `---` block, or None when there is none or it does not parse to one."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    for i, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            try:
+                data = yaml.safe_load("\n".join(lines[1:i]))
+            except yaml.YAMLError:
+                return None
+            return data if isinstance(data, dict) else None
+    return None
+
+
+def check_workdir(workdir: Path, label: str) -> None:
+    """AgentConfigError when the agent's folder holds more than skills: a settings file in `.claude/`, or a skill
+    whose SKILL.md frontmatter defines `hooks`. `label` is the folder as the `agent:` block names it."""
+    for name in SETTINGS_FILES:
+        if (workdir / ".claude" / name).exists():
+            raise AgentConfigError(
+                f"the agent folder holds skills only; remove {label}/.claude/{name} "
+                "(settings can run hooks and change permissions)"
+            )
+    skills = workdir / ".claude" / "skills"
+    if not skills.is_dir():
+        return
+    for skill in sorted(skills.rglob("SKILL.md")):
+        try:
+            meta = _frontmatter(skill.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        if meta and "hooks" in meta:
+            rel = skill.relative_to(workdir).as_posix()
+            raise AgentConfigError(f"skills may not define hooks; remove `hooks` from {label}/{rel}")
 
 
 def read_allowed(path: str, workdir: Path) -> bool:
@@ -203,6 +245,7 @@ def build_options(
         can_use_tool=can_use_tool(workdir),
         hooks={"PreToolUse": [sdk.HookMatcher(matcher="Read", hooks=[read_hook(workdir)], on_failure="block")]},
         env={"ANTHROPIC_API_KEY": api_key} if api_key else {},
+        settings=json.dumps(SDK_SETTINGS),
     )
 
 
@@ -263,9 +306,10 @@ class ClaudeAgent(Agent):
 
     type = "claude"
 
-    def __init__(self, options: dict[str, Any], workdir: Path, docs: DocStore):
+    def __init__(self, options: dict[str, Any], workdir: Path, docs: DocStore, label: str | None = None):
         self.options = options
         self.workdir = workdir
+        self.label = label or str(workdir)
         self.sessions = SessionDocs(docs)
 
     @classmethod
@@ -283,13 +327,8 @@ class ClaudeAgent(Agent):
         max_turns = options.get("max_turns", DEFAULT_MAX_TURNS)
         if not isinstance(max_turns, int) or isinstance(max_turns, bool) or max_turns < 1:
             raise AgentConfigError("agent: max_turns must be a positive whole number")
-        for name in SETTINGS_FILES:
-            if (root / workdir / ".claude" / name).exists():
-                raise AgentConfigError(
-                    f"the agent folder holds skills only; remove {workdir}/.claude/{name} "
-                    "(settings can run hooks and change permissions)"
-                )
-        return cls(options, root / workdir, docs)
+        check_workdir(root / workdir, workdir)
+        return cls(options, root / workdir, docs, label=workdir)
 
     def _error(self, exc: BaseException) -> str:
         text = str(exc).splitlines()[0] if str(exc) else ""
@@ -299,6 +338,11 @@ class ClaudeAgent(Agent):
         return f"{type(exc).__name__}: {text}"[:_MAX_ERROR] if text else type(exc).__name__
 
     async def run(self, turn: Turn) -> AsyncIterator[Event]:
+        try:
+            check_workdir(self.workdir, self.label)
+        except AgentConfigError as exc:
+            yield Failed(str(exc))
+            return
         final: Event | None = None
         try:
             self.workdir.mkdir(parents=True, exist_ok=True)

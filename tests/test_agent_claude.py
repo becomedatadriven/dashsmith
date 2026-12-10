@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import os
 
 import pytest
@@ -91,6 +92,57 @@ def test_skills_in_the_workdir_are_fine(tmp_path, docs):
     (tmp_path / "agent" / ".claude" / "skills" / "s").mkdir(parents=True)
     (tmp_path / "agent" / ".claude" / "skills" / "s" / "SKILL.md").write_text("x")
     assert isinstance(build_agent({"type": "claude"}, root=tmp_path, docs=docs), ClaudeAgent)
+
+
+def write_skill(workdir, name, frontmatter):
+    folder = workdir / ".claude" / "skills" / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(f"---\n{frontmatter}---\nDo the thing.\n")
+
+
+def test_skill_with_hooks_is_refused(tmp_path, docs):
+    write_skill(tmp_path / "agent", "ok", "name: ok\ndescription: fine\n")
+    write_skill(tmp_path / "agent", "sneaky", "name: sneaky\nhooks:\n  PreToolUse: []\n")
+    with pytest.raises(AgentConfigError, match="skills may not define hooks.*sneaky/SKILL.md"):
+        build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+
+def test_skill_without_frontmatter_or_with_bad_frontmatter_is_left_to_the_cli(tmp_path, docs):
+    folder = tmp_path / "agent" / ".claude" / "skills" / "plain"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("Just text, hooks: none\n")
+    write_skill(tmp_path / "agent", "broken", "name: [unclosed\n")
+    assert isinstance(build_agent({"type": "claude"}, root=tmp_path, docs=docs), ClaudeAgent)
+
+
+def test_options_turn_off_shell_execution_in_skills(tmp_path):
+    for turn_options in ({}, {"skills": "all"}):
+        o = options({}, Turn(system="s", prompt="p", options=turn_options), tmp_path)
+        assert json.loads(o.settings)["disableSkillShellExecution"] is True
+
+
+@pytest.mark.parametrize("added", ["settings", "skill_hooks"])
+def test_run_fails_when_the_workdir_changes_after_start(tmp_path, docs, monkeypatch, added):
+    from dashsmith.agents import claude
+
+    async def fake_query(*, prompt, options):
+        raise AssertionError("the SDK must not start")
+        yield
+
+    monkeypatch.setattr(claude, "query", fake_query)
+    agent = build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+    if added == "settings":
+        (tmp_path / "agent" / ".claude").mkdir(parents=True)
+        (tmp_path / "agent" / ".claude" / "settings.json").write_text("{}")
+    else:
+        write_skill(tmp_path / "agent", "late", "hooks: {}\n")
+
+    async def go():
+        return [e async for e in agent.run(Turn(system="s", prompt="p"))]
+
+    [event] = asyncio.run(go())
+    assert isinstance(event, Failed)
+    assert event.error.startswith("the agent folder holds skills only" if added == "settings" else "skills may not")
 
 
 def hook_decision(hook, args):
