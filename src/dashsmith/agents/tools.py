@@ -38,6 +38,10 @@ SAMPLE_MAX = 50
 SAMPLE_DEFAULT = 20
 TRY_MAX = 1000
 TRY_DEFAULT = 200
+#: The store dialects on which a person a row filter covers may run SQL they write: views there run with external
+#: access off and no function that runs SQL from a string, so the row-filter CTEs hold.
+CUSTOM_SQL_DIALECTS = frozenset({"duckdb"})
+ROW_FILTERED_SQL = "custom SQL is not available to people with row filters on this store; use the dashboard's views"
 #: The most characters of an engine error an uncovered person's error result carries.
 DETAIL_MAX = 300
 _URL = re.compile(r"https?://\S+")
@@ -114,12 +118,15 @@ async def _run_sql(ctx: ToolContext, name: str, sql: str, max_rows: int, cap: in
 
 def _sql_problem(ctx: ToolContext, sql: str) -> str | None:
     """Why the model's `sql` may not run as a view of the dashboard: checked in the dialect of the store it would run
-    on, then in every lexer of LEXERS, so a quote or comment one engine reads differently hides no table."""
+    on, then in every lexer of LEXERS, so a quote or comment one engine reads differently hides no table. A person a
+    row filter covers runs SQL they write only on a store of CUSTOM_SQL_DIALECTS."""
     datasets = set(ctx.dashboard.datasets)
     try:
         store, _ = view_store(ctx.stores, ctx.dashboard, View(name="_try", sql=sql))
     except ViewError as exc:
         return str(exc)
+    if store.dialect.name not in CUSTOM_SQL_DIALECTS and ctx.runner.access.row_restricted(ctx.identity):
+        return ROW_FILTERED_SQL
     for dialect in (store.dialect, *LEXERS):
         problem = view_sql_problem(sql, datasets, dialect)
         if problem is not None:

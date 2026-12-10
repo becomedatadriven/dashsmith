@@ -293,3 +293,22 @@ def test_view_sql_allows_lookalike_postgres_names_and_other_dialects():
     assert view_sql_problem("SELECT lo_gettext, query_to_xmlish(a) FROM big", {"big"}, PostgresDialect()) is None
     assert view_sql_problem("SELECT current_setting FROM big", {"big"}, PostgresDialect()) is None
     assert view_sql_problem("SELECT current_setting('x') FROM big", {"big"}) is None
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT U&\"query\\005fto_xml\"('select * from ' || 'explorer__deliveries', true, false, '') FROM big",
+        'SELECT u&"route" FROM big',
+        "SELECT * FROM ts_stat('select to_tsvector(route) from ' || 'explorer__deliveries')",
+        "SELECT ts_stat('select 1') FROM big",
+        "SELECT ts_rewrite(query, 'select a, b from aliases') FROM big",
+        "SELECT pg_catalog.TS_REWRITE(query, 'select 1') FROM big",
+    ],
+)
+def test_view_sql_refuses_postgres_unicode_names_and_text_search_queries(sql):
+    assert view_sql_problem(sql, {"big"}, PostgresDialect()) is not None
+
+
+def test_view_sql_allows_a_bitwise_and_before_a_quoted_name_on_postgres():
+    assert view_sql_problem('SELECT u & "flags" FROM big', {"big"}, PostgresDialect()) is None

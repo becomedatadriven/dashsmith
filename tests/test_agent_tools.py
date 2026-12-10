@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import pytest
 
 from dashsmith.agents.tools import ToolContext, platform_tools
-from dashsmith.sql.dialects import ClickHouseDialect
+from dashsmith.sql.dialects import ClickHouseDialect, PostgresDialect
 from dashsmith.stores import Stores
 from tests.test_app import drain, make_client
 from tests.test_row_access import PROXY
@@ -267,3 +267,44 @@ def test_sample_rows_accepts_an_integral_float_limit(tmp_path):
         half = call(context(state), "sample_rows", {"dataset": "big", "limit": 2.5})
     assert len(body["rows"]) == 2
     assert half.is_error
+
+
+class StoreOf:
+    """A store that only names its dialect."""
+
+    def __init__(self, dialect):
+        self.name = dialect.name
+        self.dialect = dialect
+
+
+@pytest.mark.parametrize("dialect", [PostgresDialect(), ClickHouseDialect()])
+def test_try_view_refuses_custom_sql_to_a_covered_person_on_a_server_store(tmp_path, dialect):
+    with row_state(tmp_path) as state:
+        dashboard = state.dashboards["explorer"]
+        stores = Stores({dialect.name: StoreOf(dialect)}, {}, dialect.name)
+
+        def tried(identity):
+            runner = NeverRunner(state.access)
+            values = state.views.resolve(dashboard, [], identity)
+            ctx = ToolContext(dashboard, identity, values, runner, stores)
+            return call(ctx, "try_view", {"sql": "SELECT route FROM deliveries"}), runner.calls
+
+        covered, covered_calls = tried("x@north.example.com")
+        admin, admin_calls = tried("boss@example.com")
+    assert covered.is_error and covered_calls == 0
+    assert (
+        covered.text
+        == "custom SQL is not available to people with row filters on this store; use the dashboard's views"
+    )
+    assert admin_calls == 1
+
+
+def test_sample_rows_still_works_for_a_covered_person_on_a_server_store(tmp_path):
+    with row_state(tmp_path) as state:
+        dashboard = state.dashboards["explorer"]
+        runner = NeverRunner(state.access)
+        identity = "x@north.example.com"
+        values = state.views.resolve(dashboard, [], identity)
+        stores = Stores({"postgres": StoreOf(PostgresDialect())}, {}, "postgres")
+        call(ToolContext(dashboard, identity, values, runner, stores), "sample_rows", {"dataset": "deliveries"})
+    assert runner.calls == 1

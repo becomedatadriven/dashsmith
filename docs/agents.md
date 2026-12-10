@@ -17,6 +17,8 @@ Without an `agent:` block the project has no agent. `dashsmith validate` reports
 
 An agent sees nothing of the project, its stores or its sources on its own. Everything it can read or do is a `Tool` that dashsmith puts in the `Turn`: a name (`[a-z_]+`), a description, the JSON Schema of its input and an async handler that returns a `ToolResult` (`text`, `is_error`). A tool that fails returns `is_error=True`; the agent decides what to do next.
 
+The platform tools (`describe_dashboard`, `sample_rows`, `try_view`, `filter_values`) read data only as views, so row filters apply to every row an agent sees. A person a row filter covers can run SQL the agent writes with `try_view` only on DuckDB stores; on other stores they get the dashboard's views and `sample_rows`.
+
 ## The turn and its events
 
 `Turn` fields: `system`, `prompt`, `images` (media type and bytes), `tools`, `state` and `options`. `state` is what the harness returned in its last `Finished` for the conversation, and `None` starts a new one; the harness keeps nothing between turns beyond it. `options` are per-call harness options (such as `model`, `skills` or `mcp_servers`) applied on top of the `agent:` block.

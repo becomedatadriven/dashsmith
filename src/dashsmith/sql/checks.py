@@ -94,6 +94,8 @@ QUERY_ESCAPES: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
                 "lo_open",
                 "current_setting",
                 "set_config",
+                "ts_stat",
+                "ts_rewrite",
             }
         ),
         ("schema_to_xml", "database_to_xml", "dblink"),
@@ -437,8 +439,11 @@ def source_sql_problem(sql: str, dialect: str) -> str | None:
 def view_sql_problem(sql: str, datasets: set[str], dialect: Dialect | None = None) -> str | None:
     """Why `sql` may not run as a view over `datasets`, or None: it is one read-only SELECT statement, and every
     table it reads is a dataset, by name and without a schema, or a CTE it declares; it calls no table function, nor
-    any of the dialect's QUERY_ESCAPES."""
+    any of the dialect's QUERY_ESCAPES. On Postgres it holds no Unicode-escaped name (U&"..."), whose escapes could
+    spell any of them."""
     code = _code(sql, dialect)
+    if dialect is not None and dialect.name == "postgres" and _unicode_name(code):
+        return 'view SQL uses a Unicode-escaped name (U&"..."), which is not allowed here'
     if not _starts_select(code) or statement_count(sql, dialect) != 1:
         return "view SQL must be one SELECT statement"
     if (word := _writes(code)) is not None:
@@ -459,6 +464,22 @@ def view_sql_problem(sql: str, datasets: set[str], dialect: Dialect | None = Non
     if dialect is not None and (escaping := _query_escape(code, dialect.name)) is not None:
         return f"view calls {escaping}, which reads outside the query"
     return None
+
+
+def _unicode_name(code: list[Token]) -> bool:
+    """`code` holds a Postgres U&"..." name: a U, an & and a quoted name with nothing between them."""
+    for i in range(len(code) - 2):
+        u, amp, name = code[i], code[i + 1], code[i + 2]
+        if (
+            _is(u, "U")
+            and _punct(amp, "&")
+            and name.kind == "ident"
+            and name.text.startswith('"')
+            and u.end == amp.start
+            and amp.end == name.start
+        ):
+            return True
+    return False
 
 
 def _query_escape(code: list[Token], dialect: str) -> str | None:
