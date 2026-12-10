@@ -11,6 +11,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -48,7 +49,6 @@ SESSION_KIND = "agent-session"
 DISALLOWED_TOOLS = ["Bash", "Write", "Edit", "WebFetch", "WebSearch", "NotebookEdit"]
 # Flag-level settings for the SDK process: skills and commands run no inline shell blocks.
 SDK_SETTINGS = {"disableSkillShellExecution": True}
-SETTINGS_FILES = ("settings.json", "settings.local.json")
 _MCP_PREFIX = f"mcp__{SERVER_NAME}__"
 _MAX_ERROR = 300
 
@@ -122,18 +122,32 @@ def _frontmatter(text: str) -> dict[str, Any] | None:
 
 
 def check_workdir(workdir: Path, label: str) -> None:
-    """AgentConfigError when the agent's folder holds more than skills: a settings file in `.claude/`, or a skill
-    whose SKILL.md frontmatter defines `hooks`. `label` is the folder as the `agent:` block names it."""
-    for name in SETTINGS_FILES:
-        if (workdir / ".claude" / name).exists():
-            raise AgentConfigError(
-                f"the agent folder holds skills only; remove {label}/.claude/{name} "
-                "(settings can run hooks and change permissions)"
-            )
-    skills = workdir / ".claude" / "skills"
-    if not skills.is_dir():
+    """AgentConfigError unless the agent folder's `.claude/` holds nothing but a `skills/` directory with no
+    symlink anywhere in it, and no SKILL.md whose frontmatter defines `hooks`. `label` is the folder as the
+    `agent:` block names it, used in the messages."""
+    claude_dir = workdir / ".claude"
+    if claude_dir.is_symlink():
+        raise AgentConfigError(f"symlinks are not allowed in the agent folder: {label}/.claude")
+    if not claude_dir.exists():
         return
-    for skill in sorted(skills.rglob("SKILL.md")):
+    for entry in sorted(claude_dir.iterdir()):
+        if entry.is_symlink():
+            raise AgentConfigError(f"symlinks are not allowed in the agent folder: {label}/.claude/{entry.name}")
+        if entry.name != "skills" or not entry.is_dir():
+            raise AgentConfigError(f"the agent folder holds skills only; remove {label}/.claude/{entry.name}")
+    skills = claude_dir / "skills"
+    if not skills.exists():
+        return
+    found: list[Path] = []
+    for folder, dirs, files in os.walk(skills, followlinks=False):
+        for name in sorted(dirs) + sorted(files):
+            path = Path(folder) / name
+            if path.is_symlink():
+                rel = path.relative_to(workdir).as_posix()
+                raise AgentConfigError(f"symlinks are not allowed in the agent folder: {label}/{rel}")
+            if name == "SKILL.md" and name in files:
+                found.append(path)
+    for skill in sorted(found):
         try:
             meta = _frontmatter(skill.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):

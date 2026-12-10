@@ -71,8 +71,9 @@ What the agent can use:
   skills off, no built-in tool.
 - Never `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch` or `NotebookEdit`; any other built-in tool is denied.
 
-`workdir` holds skills only: dashsmith refuses to start the agent when `workdir/.claude/settings.json` or
-`workdir/.claude/settings.local.json` exists, because settings can run hooks and change permissions. Skills are instructions only: their inline shell blocks
+`workdir` holds skills only: its `.claude/` may contain nothing but `skills/`, with no symlinks anywhere in it.
+Anything else there (settings files, `commands/`, `agents/`) keeps the agent from starting, because those can run
+hooks and change permissions. Skills are instructions only: their inline shell blocks
 are turned off, and a skill whose `SKILL.md` frontmatter defines `hooks` is refused. These checks run at start-up
 and again before every turn, which then ends in `Failed`.
 

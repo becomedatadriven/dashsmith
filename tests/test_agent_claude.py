@@ -145,6 +145,78 @@ def test_run_fails_when_the_workdir_changes_after_start(tmp_path, docs, monkeypa
     assert event.error.startswith("the agent folder holds skills only" if added == "settings" else "skills may not")
 
 
+@pytest.mark.parametrize("entry", ["commands", "agents", "hooks", "settings.json", "notes.txt"])
+def test_claude_folder_holds_only_skills(tmp_path, docs, entry):
+    claude_dir = tmp_path / "agent" / ".claude"
+    claude_dir.mkdir(parents=True)
+    if "." in entry:
+        (claude_dir / entry).write_text("{}")
+    else:
+        (claude_dir / entry).mkdir()
+        (claude_dir / entry / "x.md").write_text("---\nname: x\n---\n")
+    with pytest.raises(AgentConfigError, match=f"holds skills only; remove agent/.claude/{entry}$"):
+        build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+
+def test_symlinked_skill_folder_is_refused(tmp_path, docs):
+    (tmp_path / "ext" / "s").mkdir(parents=True)
+    (tmp_path / "ext" / "s" / "SKILL.md").write_text("---\nhooks: {}\n---\n")
+    (tmp_path / "agent" / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / "agent" / ".claude" / "skills" / "s").symlink_to(tmp_path / "ext" / "s")
+    with pytest.raises(AgentConfigError, match="symlinks are not allowed in the agent folder: agent/.claude/skills/s$"):
+        build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+
+def test_symlinked_skill_file_is_refused(tmp_path, docs):
+    (tmp_path / "ext.md").write_text("---\nname: s\n---\n")
+    (tmp_path / "agent" / ".claude" / "skills" / "s").mkdir(parents=True)
+    (tmp_path / "agent" / ".claude" / "skills" / "s" / "SKILL.md").symlink_to(tmp_path / "ext.md")
+    with pytest.raises(AgentConfigError, match="symlinks are not allowed .*skills/s/SKILL.md$"):
+        build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+
+def test_symlinked_claude_folder_is_refused(tmp_path, docs):
+    (tmp_path / "ext").mkdir()
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "agent" / ".claude").symlink_to(tmp_path / "ext")
+    with pytest.raises(AgentConfigError, match="symlinks are not allowed .*agent/.claude$"):
+        build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+
+
+def test_plain_skills_tree_is_accepted(tmp_path, docs):
+    write_skill(tmp_path / "agent", "one", "name: one\ndescription: d\n")
+    (tmp_path / "agent" / ".claude" / "skills" / "one" / "reference").mkdir()
+    (tmp_path / "agent" / ".claude" / "skills" / "one" / "reference" / "notes.md").write_text("x")
+    (tmp_path / "agent" / "CLAUDE.md").write_text("x")
+    assert isinstance(build_agent({"type": "claude"}, root=tmp_path, docs=docs), ClaudeAgent)
+
+
+@pytest.mark.parametrize("added", ["commands", "symlink"])
+def test_run_fails_on_entries_added_after_start(tmp_path, docs, monkeypatch, added):
+    from dashsmith.agents import claude
+
+    async def fake_query(*, prompt, options):
+        raise AssertionError("the SDK must not start")
+        yield
+
+    monkeypatch.setattr(claude, "query", fake_query)
+    agent = build_agent({"type": "claude"}, root=tmp_path, docs=docs)
+    skills = tmp_path / "agent" / ".claude" / "skills"
+    skills.mkdir(parents=True)
+    if added == "commands":
+        (tmp_path / "agent" / ".claude" / "commands").mkdir()
+    else:
+        (tmp_path / "ext").mkdir()
+        (skills / "s").symlink_to(tmp_path / "ext")
+
+    async def go():
+        return [e async for e in agent.run(Turn(system="s", prompt="p"))]
+
+    [event] = asyncio.run(go())
+    assert isinstance(event, Failed)
+    assert event.error.startswith("the agent folder holds skills only" if added == "commands" else "symlinks")
+
+
 def hook_decision(hook, args):
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": args, "tool_use_id": "t"}
     out = asyncio.run(hook(payload, "t", {"signal": None}))
