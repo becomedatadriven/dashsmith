@@ -17,7 +17,7 @@ from dashsmith.agents.base import (
     ToolStarted,
     Turn,
 )
-from dashsmith.config import load_settings
+from dashsmith.config import Settings, load_settings
 from dashsmith.docs import DocStore
 from dashsmith.validate import validate
 from tests.conftest import write_dashboard
@@ -69,10 +69,44 @@ def test_entry_point_that_is_not_an_agent_is_an_error(monkeypatch):
         available()
 
 
-def test_builtin_types_load_lazily_and_plugins_may_replace_them(monkeypatch):
+def test_builtin_types_load_lazily(monkeypatch):
     monkeypatch.setitem(agents._BUILTIN, "fake", "tests.fake_agent:FakeAgent")
     monkeypatch.setattr(agents, "entry_points", lambda group: [])
     assert available()["fake"] is FakeAgent
+
+
+def test_plugin_replaces_a_builtin_of_the_same_type(monkeypatch):
+    class Replacement(FakeAgent):
+        type = "fake"
+
+    monkeypatch.setitem(agents._BUILTIN, "fake", "tests.fake_agent:FakeAgent")
+    fake_entry_points(monkeypatch, Replacement)
+    assert available()["fake"] is Replacement
+
+
+@pytest.mark.parametrize("kind", [["a"], {"a": "b"}, 3])
+def test_non_string_type_is_an_error(tmp_path, docs, kind):
+    with pytest.raises(AgentConfigError, match="agent: type must be a string"):
+        build_agent({"type": kind}, root=tmp_path, docs=docs)
+
+
+def test_validate_reports_non_string_type(tmp_path, capsys):
+    write_dashboard(tmp_path / "dashboards", "d", queries={"rows": "SELECT 1"}, title="D")
+    settings = Settings(
+        root=tmp_path,
+        dashboards_dir=tmp_path / "dashboards",
+        cache_dir=tmp_path / "c",
+        default_source="w",
+        sources={"w": {"type": "fake"}},
+        agent={"type": ["a"]},
+    )
+    assert validate(settings, []) == 1
+    assert "agent: type must be a string" in capsys.readouterr().err
+
+
+def test_fake_agent_names_an_unknown_tool():
+    with pytest.raises(KeyError, match="no_such_tool"):
+        collect(FakeAgent([("call", "no_such_tool", {})]), Turn(system="", prompt=""))
 
 
 def test_build_agent_passes_options_without_the_type(monkeypatch, tmp_path, docs):
@@ -117,8 +151,6 @@ def test_settings_without_agent_block(tmp_path):
 
 
 def test_validate_reports_bad_agent_type(tmp_path, capsys):
-    from dashsmith.config import Settings
-
     write_dashboard(tmp_path / "dashboards", "d", queries={"rows": "SELECT 1"}, title="D")
     settings = Settings(
         root=tmp_path,
@@ -133,8 +165,6 @@ def test_validate_reports_bad_agent_type(tmp_path, capsys):
 
 
 def test_validate_reports_missing_extra(tmp_path, capsys, monkeypatch):
-    from dashsmith.config import Settings
-
     class NeedsExtra(FakeAgent):
         type = "needs_extra"
 

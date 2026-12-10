@@ -69,6 +69,8 @@ def agent_type(config: dict[str, Any], types: dict[str, type[Agent]] | None = No
     kind = config.get("type")
     if not kind:
         raise AgentConfigError("agent: needs a 'type'")
+    if not isinstance(kind, str):
+        raise AgentConfigError("agent: type must be a string")
     if kind not in types:
         raise AgentConfigError(
             f"agent: unknown agent type '{kind}'; installed types are {sorted(types)}. "

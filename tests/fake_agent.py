@@ -28,7 +28,9 @@ class FakeAgent(Agent):
         for item in self.script:
             if isinstance(item, tuple):
                 _, name, args = item
-                tool = next(t for t in turn.tools if t.name == name)
+                tool = next((t for t in turn.tools if t.name == name), None)
+                if tool is None:
+                    raise KeyError(f"the turn has no tool named '{name}'")
                 yield ToolStarted(name, args)
                 result = await tool.handler(args)
                 self.results.append(result)
