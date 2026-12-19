@@ -1,3 +1,12 @@
+# Unreleased
+
+- `auth.proxy.cloudflare.gateway_audience`: the Access audience of an API gateway that forwards its callers'
+  tokens. dashsmith accepts those tokens too and reads the caller's email from them. A gateway request reads
+  freely; any other method needs `X-Gateway-Write: 1` (403 without it), which also stands in for the same-origin
+  check on acknowledging an alert. Unset, nothing changes. See docs/auth.md.
+- Acknowledging an alert accepts a JSON body (`{"key", "reason"}`) and answers it in JSON: 200 with the
+  acknowledgement, or the error's status with `{"detail"}`. The page's form works as before.
+
 # dashsmith 0.13.0
 
 - `fire_after` and `resolve_after` on an alert's entry in `dashboard.yml`: an instance fires only after that

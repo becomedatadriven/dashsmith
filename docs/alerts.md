@@ -256,6 +256,11 @@ starts unacknowledged.
   `anonymous`.
 - It applies to the episode firing when the form is sent. An instance that is no longer firing answers "Nothing
   to acknowledge".
+- The form is accepted only from the app's own page (same `Origin` or `Referer`), or through an API gateway as
+  a write (see [auth](auth.md#through-an-api-gateway)). Through the gateway, send JSON:
+  `POST /d/<folder>/alerts/<alert>/ack` with `{"key": "AWS", "reason": "..."}`. A JSON request gets JSON back:
+  200 with `{"acknowledged": true, "dashboard", "alert", "key", "by"}`, or the error's status (400, 403, 404,
+  409, 413) with `{"detail"}`.
 
 ### Source links
 

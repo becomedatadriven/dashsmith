@@ -3,7 +3,9 @@
 - none:  everyone (local development, or a network that is already private).
 - proxy: a reverse proxy signs people in and passes their email in a header. Behind Cloudflare Access the
          signed JWT it adds is verified too, since a header alone can be forged by anyone who reaches the app
-         without going through the proxy.
+         without going through the proxy. A gateway audience also admits tokens minted for another Access
+         application that forwards its callers' tokens here (an API gateway): those requests read freely and
+         change state only with X-Gateway-Write: 1.
 - oidc:  the app signs people in itself with any OpenID Connect provider (Google, Okta, Entra ID, ...); the
          session is a signed cookie. Needs the `oidc` extra.
 
@@ -28,10 +30,23 @@ log = logging.getLogger("dashsmith.auth")
 # Paths anyone may reach: the load balancer's probe, the page assets, the sign-in flow itself.
 PUBLIC_PREFIXES = ("/health", "/static/", "/auth/")
 
+# The header a gateway sets on a request its caller asked to send as a write.
+GATEWAY_WRITE_HEADER = "X-Gateway-Write"
+# Methods a gateway request may use without it.
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
 
 @dataclass(frozen=True)
 class User:
     email: str
+    # True when the token was accepted only for the gateway audience: the request came through the gateway.
+    via_gateway: bool = False
+
+
+def gateway_write(request: Request) -> bool:
+    """True when the request came through the gateway and its caller sent it as a write."""
+    user = getattr(request.state, "user", None)
+    return bool(user and user.via_gateway and request.headers.get(GATEWAY_WRITE_HEADER) == "1")
 
 
 class Unauthenticated(Exception):
@@ -50,21 +65,25 @@ def allowed(config: AuthConfig, email: str) -> bool:
 
 
 class CloudflareVerifier:
-    """Checks the Cf-Access-Jwt-Assertion token against the team's signing keys and the application's audience."""
+    """Checks the Cf-Access-Jwt-Assertion token against the team's signing keys and the application's audience, or
+    the gateway's audience when one is set."""
 
-    def __init__(self, team_domain: str, audience: str):
+    def __init__(self, team_domain: str, audience: str, gateway_audience: str = ""):
         import jwt
 
         self._jwt = jwt
         team = team_domain.removeprefix("https://").rstrip("/")
         self.issuer = f"https://{team}"
         self.audience = audience
+        self.gateway_audience = gateway_audience
         self._keys = jwt.PyJWKClient(f"{self.issuer}/cdn-cgi/access/certs", cache_keys=True)
 
-    def email(self, token: str) -> str:
+    def identify(self, token: str) -> tuple[str, bool]:
+        """The token's email and whether it was accepted only for the gateway audience."""
+        audiences = [a for a in (self.audience, self.gateway_audience) if a]
         try:
             key = self._keys.get_signing_key_from_jwt(token)
-            claims = self._jwt.decode(token, key.key, algorithms=["RS256"], audience=self.audience, issuer=self.issuer)
+            claims = self._jwt.decode(token, key.key, algorithms=["RS256"], audience=audiences, issuer=self.issuer)
         except self._jwt.PyJWTError as exc:
             raise Unauthenticated(f"Cloudflare Access token rejected: {exc}") from exc
         email = claims.get("email")
@@ -73,7 +92,12 @@ class CloudflareVerifier:
             email = claims.get("common_name") or ""
         if not email:
             raise Unauthenticated("Cloudflare Access token carries no email")
-        return email
+        aud = claims.get("aud")
+        aud = {aud} if isinstance(aud, str) else set(aud or ())
+        return email, self.audience not in aud
+
+    def email(self, token: str) -> str:
+        return self.identify(token)[0]
 
 
 def signed_in_email(claims: dict, email_claims: tuple[str, ...]) -> str:
@@ -92,7 +116,9 @@ class Auth:
     def __init__(self, config: AuthConfig):
         self.config = config
         self.cloudflare = (
-            CloudflareVerifier(config.cloudflare_team_domain, config.cloudflare_audience)
+            CloudflareVerifier(
+                config.cloudflare_team_domain, config.cloudflare_audience, config.cloudflare_gateway_audience
+            )
             if config.mode == "proxy" and config.cloudflare_team_domain
             else None
         )
@@ -116,12 +142,13 @@ class Auth:
         mode = self.config.mode
         if mode == "none":
             return None
+        via_gateway = False
         if mode == "proxy":
             if self.cloudflare:
                 token = request.headers.get("cf-access-jwt-assertion") or request.cookies.get("CF_Authorization")
                 if not token:
                     raise Unauthenticated("no Cloudflare Access token")
-                email = self.cloudflare.email(token)
+                email, via_gateway = self.cloudflare.identify(token)
             else:
                 email = request.headers.get(self.config.email_header, "")
                 if not email:
@@ -132,7 +159,7 @@ class Auth:
                 raise Unauthenticated("not signed in")
         if not allowed(self.config, email):
             raise Forbidden(email)
-        return User(email=email)
+        return User(email=email, via_gateway=via_gateway)
 
     def install(self, app: FastAPI, forbidden_page: Callable[[Request, str], Response] | None = None) -> None:
         """The access check on every request, and for oidc the session and the /auth routes.
@@ -160,6 +187,16 @@ class Auth:
             except Forbidden as exc:
                 log.info("forbidden %s for %s", path, exc)
                 return forbidden(request, str(exc))
+            user = request.state.user
+            if user and user.via_gateway and request.method not in SAFE_METHODS and not gateway_write(request):
+                log.info(
+                    "refused %s %s through the gateway for %s: not sent as a write", request.method, path, user.email
+                )
+                detail = (
+                    f"{request.method} changes state: through the gateway it needs {GATEWAY_WRITE_HEADER}: 1. "
+                    "Send it again as a write: the gateway sets that header for callers allowed to write."
+                )
+                return JSONResponse({"detail": detail}, status_code=403)
             return await call_next(request)
 
         if self.oauth is None:
