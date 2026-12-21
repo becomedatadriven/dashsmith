@@ -1,4 +1,4 @@
-# Unreleased
+# dashsmith 0.14.0
 
 - `auth.proxy.cloudflare.gateway_audience`: the Access audience of an API gateway that forwards its callers'
   tokens. dashsmith accepts those tokens too and reads the caller's email from them. A gateway request reads
