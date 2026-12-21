@@ -42,6 +42,34 @@ auth:
 
 A service token signs in with no email; its common name stands in for one, so list it in `allowed_emails`.
 
+#### Through an API gateway
+
+An API gateway in front of several apps can sign people in through its own Access application and forward
+each caller's token to the app. `gateway_audience` is that application's audience tag: dashsmith then accepts
+tokens minted for it too, and reads the caller's email from them.
+
+```yaml
+auth:
+  mode: proxy
+  proxy:
+    cloudflare:
+      team_domain: acme.cloudflareaccess.com
+      audience: ${CF_ACCESS_AUD}
+      gateway_audience: ${CF_ACCESS_GATEWAY_AUD}   # the gateway's own Access application
+```
+
+A request whose token carries the gateway's audience and not the app's is a gateway request:
+
+- `GET`, `HEAD` and `OPTIONS` pass like any signed-in request, under the same access rules.
+- Any other method needs the header `X-Gateway-Write: 1`, which the gateway sets only for callers it lets
+  write; without it the answer is 403. A gateway request has no `Origin`, so this header stands in for the
+  same-origin check where the app makes one (acknowledging an alert).
+- A browser token never counts as a gateway request, with or without the header.
+
+The app checks the token, not the network path: a gateway token sent straight to the app's port is accepted
+the same way, so keep the port reachable only from the load balancer and the gateway. Without
+`gateway_audience`, tokens of other Access applications are refused (401).
+
 ## oidc
 
 dashsmith signs people in itself with an OpenID Connect provider: Google, Okta, Microsoft Entra ID, Auth0,

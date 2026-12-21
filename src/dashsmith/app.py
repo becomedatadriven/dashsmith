@@ -24,7 +24,7 @@ from dashsmith.access import Access, AccessError, load_access
 from dashsmith.alerting.engine import AlertEngine
 from dashsmith.alerting.files import FileStateStore
 from dashsmith.alerting.lifecycle import EPISODE_STATES, PENDING, InstanceState, NotFiring
-from dashsmith.auth import Auth
+from dashsmith.auth import Auth, gateway_write
 from dashsmith.config import Settings
 from dashsmith.notifiers import build_notifiers
 from dashsmith.refresher import Refresher, alert_due, now_utc
@@ -686,31 +686,53 @@ def create_app(
 
     @app.post("/d/{slug}/alerts/{alert}/ack")
     async def acknowledge(request: Request, slug: str, alert: str):
+        """Acknowledges a firing instance: from the alerts page's form, or as JSON ({"key", "reason"}) through the
+        gateway as a write. A JSON request gets JSON answers: 200 with the acknowledgement, or the error's status
+        with {"detail"}; the form gets the page and a redirect back to it."""
         user = user_email(request)
-        if not same_origin(request, settings.public_url):
-            text = "An acknowledgement is accepted only from this app's own alerts page."
-            return message_page(request, 403, "Request refused", text, True, user)
+        as_json = request.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
+
+        def refuse(status: int, heading: str, text: str, back: tuple[str, str] | None = None) -> Response:
+            if as_json:
+                return JSONResponse({"detail": text}, status_code=status)
+            return message_page(request, status, heading, text, True, user, back)
+
+        if not (same_origin(request, settings.public_url) or gateway_write(request)):
+            text = (
+                "An acknowledgement is accepted only from this app's own alerts page, "
+                "or through the gateway as a write."
+            )
+            return refuse(403, "Request refused", text)
         try:
             dashboard = get_dashboard(request, slug)
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
-            return not_found_page(request)
+            return refuse(404, "Not found", "Dashboard not found.") if as_json else not_found_page(request)
         engine = alert_engine(request)
         if engine is None or alert not in dashboard.alerts:
-            return not_found_page(request)
+            return refuse(404, "Not found", "Alert not found.") if as_json else not_found_page(request)
         declared = request.headers.get("content-length", "")
         too_large = "The acknowledgement form is larger than this app accepts."
         if declared.isdigit() and int(declared) > MAX_ACK_BODY:
-            return message_page(request, 413, "Request too large", too_large, True, user)
+            return refuse(413, "Request too large", too_large)
         body = b""
         async for chunk in request.stream():
             body += chunk
             if len(body) > MAX_ACK_BODY:
-                return message_page(request, 413, "Request too large", too_large, True, user)
-        form = parse_qs(body.decode("utf-8", "replace"))
-        key = (form.get("key") or [""])[0]
-        reason = (form.get("reason") or [""])[0].strip()
+                return refuse(413, "Request too large", too_large)
+        if as_json:
+            try:
+                payload = json.loads(body or b"{}")
+            except ValueError:
+                payload = None
+            if not isinstance(payload, dict):
+                return refuse(400, "Bad request", 'The body must be a JSON object: {"key": ..., "reason": ...}.')
+            key, reason = str(payload.get("key") or ""), str(payload.get("reason") or "").strip()
+        else:
+            form = parse_qs(body.decode("utf-8", "replace"))
+            key = (form.get("key") or [""])[0]
+            reason = (form.get("reason") or [""])[0].strip()
         page_url = f"/d/{slug}/alerts/"
         back = (page_url, "Back to the alerts")
         if not reason or len(reason) > MAX_ACK_REASON:
@@ -718,15 +740,17 @@ def create_app(
                 f"Say why you acknowledge it, in up to {MAX_ACK_REASON} characters: "
                 "the reason goes to the alert's channel."
             )
-            return message_page(request, 400, "A reason is required", text, True, user, back)
+            return refuse(400, "A reason is required", text, back)
         by = viewer(request) or "anonymous"
         try:
             # acknowledge holds the alert's lock while it tells the notifiers: off the event loop.
             await asyncio.to_thread(engine.acknowledge, dashboard, alert, key, by, reason)
         except NotFiring:
             text = "This alert is not firing now, so there is nothing to acknowledge."
-            return message_page(request, 409, "Nothing to acknowledge", text, True, user, back)
+            return refuse(409, "Nothing to acknowledge", text, back)
         log.info("%s/%s/%s acknowledged by %s", slug, alert, key, by)
+        if as_json:
+            return JSONResponse({"acknowledged": True, "dashboard": slug, "alert": alert, "key": key, "by": by})
         return RedirectResponse(f"{page_url}#{alert}/{quote(key, safe='')}", status_code=303)
 
     @app.get("/api/dashboards/{slug}/alerts")

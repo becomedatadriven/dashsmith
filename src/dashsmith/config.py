@@ -78,6 +78,9 @@ class AuthConfig:
     # proxy behind Cloudflare Access: verify its signed JWT, not only the header.
     cloudflare_team_domain: str = ""
     cloudflare_audience: str = ""
+    # The audience of an API gateway that forwards its callers' Access tokens: its requests read freely and change
+    # state only with X-Gateway-Write: 1. Empty: tokens of other applications are refused.
+    cloudflare_gateway_audience: str = ""
     # oidc
     issuer: str = ""
     client_id: str = ""
@@ -242,6 +245,7 @@ def load_settings(
         email_header=str(proxy.get("email_header", AuthConfig.email_header)),
         cloudflare_team_domain=str(cloudflare.get("team_domain", "")),
         cloudflare_audience=str(cloudflare.get("audience", "")),
+        cloudflare_gateway_audience=str(cloudflare.get("gateway_audience", "")),
         issuer=str(oidc.get("issuer", "")),
         client_id=str(oidc.get("client_id", "")),
         client_secret=str(oidc.get("client_secret", "")),
@@ -253,6 +257,10 @@ def load_settings(
         raise ConfigError(f"{path}: auth.oidc needs issuer, client_id, client_secret and session_secret")
     if bool(auth.cloudflare_team_domain) != bool(auth.cloudflare_audience):
         raise ConfigError(f"{path}: auth.proxy.cloudflare needs both team_domain and audience")
+    if auth.cloudflare_gateway_audience and not auth.cloudflare_audience:
+        raise ConfigError(f"{path}: auth.proxy.cloudflare.gateway_audience needs team_domain and audience")
+    if auth.cloudflare_gateway_audience and auth.cloudflare_gateway_audience == auth.cloudflare_audience:
+        raise ConfigError(f"{path}: auth.proxy.cloudflare.gateway_audience must differ from audience")
 
     theme = str(raw.get("theme") or Settings.theme).strip().lower()
     if theme not in THEMES:
